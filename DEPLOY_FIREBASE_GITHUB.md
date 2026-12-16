@@ -19,7 +19,12 @@
 - الاسم (Name): `FIREBASE_SERVICE_ACCOUNT`
 - القيمة (Secret): محتوى ملف JSON لحساب الخدمة كاملاً.
 
-*(ملاحظة أمنية: لا ترفع ملف JSON الخاص بالمفتاح السري إلى ملفات المستودع أبداً؛ يُضاف فقط داخل GitHub Secrets.)*
+*(ملاحظات مهمة عند أول نشر:)*
+1. فعّل خدمة **Firebase Hosting** مرة واحدة بالضغط على **Get started** من:  
+   `https://console.firebase.google.com/project/ssss-35f83/hosting/sites`
+2. تأكد أن حساب الخدمة `firebase-adminsdk-fbsvc@ssss-35f83.iam.gserviceaccount.com` يمتلك صلاحية **Firebase Hosting Admin** في Google Cloud IAM:  
+   `https://console.cloud.google.com/iam-admin/iam?project=ssss-35f83`
+3. لا ترفع ملف JSON الخاص بالمفتاح السري إلى ملفات المستودع أبداً؛ يُضاف فقط داخل GitHub Secrets.
 
 ---
 
