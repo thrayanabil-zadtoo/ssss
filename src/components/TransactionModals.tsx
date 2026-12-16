@@ -1,0 +1,1519 @@
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, FileText, Image as ImageIcon, RotateCcw, X } from 'lucide-react';
+import { api } from '../lib/api.ts';
+import {
+  calculatePercentageProfit,
+  formatPercentFromThousandths,
+  formatPiasters,
+  getCairoNow,
+  parseEgpToPiasters,
+  parsePercentToThousandths,
+} from '../shared/money.ts';
+import { userHasPermission } from '../shared/permissions_client.ts';
+import {
+  CHANNEL_LABELS,
+  PROFIT_METHOD_LABELS,
+  type AppSettings,
+  type AuthUser,
+  type IncomingTransaction,
+  type OutgoingTransaction,
+  type ProfitMethod,
+  type RecipientRecord,
+  type TransferChannel,
+  type WalletRecord,
+} from '../shared/types.ts';
+
+function readImageAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (file.size > 1_800_000) {
+      reject(new Error('حجم الصورة يتجاوز 1.8 ميجابايت'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/* ==================== NEW INCOMING MODAL ==================== */
+interface NewIncomingModalProps {
+  user: AuthUser;
+  wallets: WalletRecord[];
+  settings: AppSettings;
+  onClose: () => void;
+  onCreated: () => void;
+}
+
+export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallets, settings, onClose, onCreated }) => {
+  const activeWallets = wallets.filter((w) => w.isActive);
+  const canSetProfit = userHasPermission(user, 'fin.profit.set');
+  const canUpload = userHasPermission(user, 'op.attachments.upload');
+  const canApproveDirectly = userHasPermission(user, 'op.incoming.approve') && (!settings.dualApprovalEnabled || user.isSuperAdmin);
+
+  const defaultPctStr = formatPercentFromThousandths(settings.defaultProfitPercentThousandths).replace('%', '');
+
+  const [step, setStep] = useState<'form' | 'review'>('form');
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+
+  const [amountStr, setAmountStr] = useState('');
+  const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
+  const [channel, setChannel] = useState<TransferChannel>('instapay');
+  const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
+  const [senderName, setSenderName] = useState('');
+  const [senderPhone, setSenderPhone] = useState('');
+  const [referenceNumber, setReferenceNumber] = useState('');
+  const [notes, setNotes] = useState('');
+  const [attachmentData, setAttachmentData] = useState<string | null>(null);
+
+  const [profitMethod, setProfitMethod] = useState<ProfitMethod>('percentage');
+  const [percentStr, setPercentStr] = useState(defaultPctStr);
+  const [fixedProfitStr, setFixedProfitStr] = useState('');
+  const [noProfitReason, setNoProfitReason] = useState('');
+
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const amountPiasters = parseEgpToPiasters(amountStr);
+  const percentThousandths = parsePercentToThousandths(percentStr);
+  const fixedProfitPiasters = parseEgpToPiasters(fixedProfitStr);
+
+  const computedProfit = useMemo(() => {
+    if (!Number.isInteger(amountPiasters) || amountPiasters <= 0) return null;
+    if (profitMethod === 'percentage') {
+      if (!Number.isInteger(percentThousandths)) return null;
+      return calculatePercentageProfit(amountPiasters, percentThousandths);
+    }
+    if (profitMethod === 'fixed') {
+      if (!Number.isInteger(fixedProfitPiasters) || fixedProfitPiasters < 0) return null;
+      return {
+        profitPiasters: fixedProfitPiasters,
+        rawProfitEgpStr: formatPiasters(fixedProfitPiasters, false),
+        roundedProfitEgpStr: formatPiasters(fixedProfitPiasters, false),
+        formulaText: `مبلغ ربح ثابت: ${formatPiasters(fixedProfitPiasters)}`,
+      };
+    }
+    return {
+      profitPiasters: 0,
+      rawProfitEgpStr: '0',
+      roundedProfitEgpStr: '0',
+      formulaText: noProfitReason.trim() ? `بدون ربح (${noProfitReason.trim()})` : 'بدون ربح (0 ج.م)',
+    };
+  }, [amountPiasters, profitMethod, percentThousandths, fixedProfitPiasters, noProfitReason]);
+
+  const selectedWallet = wallets.find((w) => w.id === walletId);
+
+  const goToReview = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!Number.isInteger(amountPiasters) || amountPiasters <= 0) {
+      setError('يرجى إدخال مبلغ وارد صحيح أكبر من صفر');
+      return;
+    }
+    if (!walletId) {
+      setError('يرجى اختيار المحفظة أو الحساب المستلم');
+      return;
+    }
+    if (profitMethod === 'percentage' && !Number.isInteger(percentThousandths)) {
+      setError('يرجى إدخال نسبة ربح مئوية صحيحة');
+      return;
+    }
+    if (profitMethod === 'fixed' && (!Number.isInteger(fixedProfitPiasters) || fixedProfitPiasters < 0)) {
+      setError('يرجى إدخال مبلغ ربح ثابت صحيح');
+      return;
+    }
+    setStep('review');
+  };
+
+  const handleConfirm = async (approveImmediately: boolean) => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await api.createIncoming({
+        idempotencyKey,
+        amountPiasters,
+        txDateCairo: txDateCairo.trim() || undefined,
+        channel,
+        senderName,
+        senderPhone,
+        walletId,
+        referenceNumber,
+        attachmentData,
+        notes,
+        profitMethod,
+        profitPercentThousandths: profitMethod === 'percentage' ? percentThousandths : null,
+        profitFixedPiasters: profitMethod === 'fixed' ? fixedProfitPiasters : null,
+        noProfitReason: profitMethod === 'none' ? noProfitReason : null,
+        approveImmediately,
+      });
+      onCreated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'تعذر حفظ عملية الوارد');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-xl">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">تسجيل عملية وارد جديدة</h2>
+            <p className="text-xs text-slate-500 mt-0.5">يُحسب ربح هذه العملية بصورة مستقلة دون تغيير العمليات السابقة</p>
+          </div>
+          <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer" aria-label="إغلاق">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {step === 'form' ? (
+          <form onSubmit={goToReview} className="p-6 space-y-5">
+            {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">المبلغ الوارد (جنيه مصري) *</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={amountStr}
+                  onChange={(e) => setAmountStr(e.target.value)}
+                  placeholder="مثال: 10000"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">تاريخ ووقت الاستلام (توقيت القاهرة)</label>
+                <input
+                  type="text"
+                  value={txDateCairo}
+                  onChange={(e) => setTxDateCairo(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">وسيلة الاستلام *</label>
+                <select
+                  value={channel}
+                  onChange={(e) => setChannel(e.target.value as TransferChannel)}
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                >
+                  {Object.entries(CHANNEL_LABELS).map(([k, label]) => (
+                    <option key={k} value={k}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">الحساب أو المحفظة المستلمة *</label>
+                <select
+                  value={walletId}
+                  onChange={(e) => setWalletId(Number(e.target.value))}
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                >
+                  {activeWallets.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}{w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} ({formatPiasters(w.bookBalancePiasters)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">اسم المرسل (اختياري)</label>
+                <input
+                  type="text"
+                  value={senderName}
+                  onChange={(e) => setSenderName(e.target.value)}
+                  placeholder="اسم المحول"
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">رقم هاتف المرسل (اختياري)</label>
+                <input
+                  type="text"
+                  value={senderPhone}
+                  onChange={(e) => setSenderPhone(e.target.value)}
+                  placeholder="01xxxxxxxxx"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">الرقم المرجعي (إن وجد)</label>
+                <input
+                  type="text"
+                  value={referenceNumber}
+                  onChange={(e) => setReferenceNumber(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+              </div>
+
+              {canUpload && (
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1.5">صورة الإيصال (اختياري)</label>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) {
+                        setAttachmentData(null);
+                        return;
+                      }
+                      try {
+                        const url = await readImageAsDataUrl(f);
+                        setAttachmentData(url);
+                      } catch (err: any) {
+                        setError(err.message);
+                      }
+                    }}
+                    className="w-full text-xs text-slate-600 file:ml-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-slate-300 file:text-xs file:font-medium file:bg-slate-50 hover:file:bg-slate-100"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Mandatory Profit Section */}
+            <div className="border border-indigo-200 bg-indigo-50/40 rounded-xl p-4 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">طريقة احتساب ربح هذه العملية *</h3>
+                {!canSetProfit && (
+                  <span className="text-xs text-amber-700">تستخدم النسبة الافتراضية لعدم وجود صلاحية تعديل الربح</span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {(['percentage', 'fixed', 'none'] as ProfitMethod[]).map((method) => (
+                  <button
+                    key={method}
+                    type="button"
+                    disabled={!canSetProfit && method !== 'percentage'}
+                    onClick={() => setProfitMethod(method)}
+                    className={`px-3.5 py-2.5 rounded-lg text-sm font-medium border text-right transition-colors cursor-pointer disabled:opacity-40 ${
+                      profitMethod === method
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    {PROFIT_METHOD_LABELS[method]}
+                  </button>
+                ))}
+              </div>
+
+              {profitMethod === 'percentage' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      نسبة الربح لهذه العملية (%) — الافتراضي المقترح {defaultPctStr}%
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      disabled={!canSetProfit}
+                      value={percentStr}
+                      onChange={(e) => setPercentStr(e.target.value)}
+                      placeholder="2.5"
+                      className="w-full px-3.5 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600/20 disabled:bg-slate-100"
+                    />
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2">
+                    <div className="text-xs text-slate-500">ربح هذه العملية (مقرب لأقرب جنيه)</div>
+                    <div className="text-base font-bold text-indigo-700 font-mono-num mt-0.5">
+                      {computedProfit ? formatPiasters(computedProfit.profitPiasters) : '—'}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {profitMethod === 'fixed' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">قيمة الربح الثابت (جنيه مصري) *</label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      required
+                      value={fixedProfitStr}
+                      onChange={(e) => setFixedProfitStr(e.target.value)}
+                      placeholder="مثال: 150"
+                      className="w-full px-3.5 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
+                    />
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2">
+                    <div className="text-xs text-slate-500">الربح الثابت المحفوظ</div>
+                    <div className="text-base font-bold text-indigo-700 font-mono-num mt-0.5">
+                      {computedProfit ? formatPiasters(computedProfit.profitPiasters) : '—'}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {profitMethod === 'none' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">سبب اختيار بدون ربح (اختياري)</label>
+                  <input
+                    type="text"
+                    value={noProfitReason}
+                    onChange={(e) => setNoProfitReason(e.target.value)}
+                    placeholder="مثال: إيداع شخصي / تحويل داخلي بدون عمولة"
+                    className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
+                  />
+                </div>
+              )}
+
+              {computedProfit && (
+                <div className="text-xs text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                  المعادلة: {computedProfit.formulaText}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">ملاحظات</label>
+              <textarea
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
+              >
+                مراجعة العملية قبل الحفظ
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="p-6 space-y-5">
+            {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3 text-sm">
+              <h3 className="font-bold text-slate-900">مراجعة بيانات الوارد قبل الاعتماد</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <span className="text-slate-500 block text-xs">مبلغ الوارد</span>
+                  <span className="font-bold text-emerald-700 font-mono-num text-base">{formatPiasters(amountPiasters)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">الحساب المستلم</span>
+                  <span className="font-semibold text-slate-900">{selectedWallet?.name}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">رصيد الحساب قبل العملية</span>
+                  <span className="font-mono-num text-slate-700">{formatPiasters(selectedWallet?.bookBalancePiasters ?? 0)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">رصيد الحساب بعد العملية</span>
+                  <span className="font-mono-num font-bold text-slate-900">
+                    {formatPiasters((selectedWallet?.bookBalancePiasters ?? 0) + amountPiasters)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">طريقة احتساب الربح</span>
+                  <span className="font-medium text-slate-900">{PROFIT_METHOD_LABELS[profitMethod]}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">الربح المستحق الناتج</span>
+                  <span className="font-bold text-indigo-700 font-mono-num text-base">
+                    {formatPiasters(computedProfit?.profitPiasters ?? 0)}
+                  </span>
+                </div>
+              </div>
+              {computedProfit && (
+                <div className="text-xs text-slate-600 border-t border-slate-200 pt-2.5">
+                  {computedProfit.formulaText}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setStep('form')}
+                className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                رجوع للتعديل
+              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleConfirm(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  حفظ كقيد معلق للاعتماد
+                </button>
+                {canApproveDirectly && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleConfirm(true)}
+                    className="px-5 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {submitting ? 'جارٍ الحفظ...' : 'اعتماد وحفظ العملية'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ==================== NEW OUTGOING MODAL ==================== */
+interface NewOutgoingModalProps {
+  user: AuthUser;
+  wallets: WalletRecord[];
+  recipients: RecipientRecord[];
+  settings: AppSettings;
+  onClose: () => void;
+  onCreated: () => void;
+}
+
+export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallets, recipients, settings, onClose, onCreated }) => {
+  const activeWallets = wallets.filter((w) => w.isActive);
+  const canUpload = userHasPermission(user, 'op.attachments.upload');
+  const canApproveDirectly = userHasPermission(user, 'op.outgoing.approve') && (!settings.dualApprovalEnabled || user.isSuperAdmin);
+
+  const [step, setStep] = useState<'form' | 'review'>('form');
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+
+  const [amountStr, setAmountStr] = useState('');
+  const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
+  const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
+  const [channel, setChannel] = useState<TransferChannel>('instapay');
+  const [recipientName, setRecipientName] = useState('');
+  const [recipientPhone, setRecipientPhone] = useState('');
+  const [referenceNumber, setReferenceNumber] = useState('');
+  const [notes, setNotes] = useState('');
+  const [attachmentData, setAttachmentData] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const amountPiasters = parseEgpToPiasters(amountStr);
+  const selectedWallet = wallets.find((w) => w.id === walletId);
+  const availablePiasters = selectedWallet?.bookBalancePiasters ?? 0;
+  const insufficient = Number.isInteger(amountPiasters) && amountPiasters > availablePiasters;
+
+  const goToReview = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!Number.isInteger(amountPiasters) || amountPiasters <= 0) {
+      setError('يرجى إدخال مبلغ تحويل صحيح أكبر من صفر');
+      return;
+    }
+    if (!recipientName.trim()) {
+      setError('اسم المستلم مطلوب');
+      return;
+    }
+    if (!walletId) {
+      setError('يرجى اختيار الحساب المصدر للتحويل');
+      return;
+    }
+    if (amountPiasters > availablePiasters) {
+      setError(`الرصيد المتاح في "${selectedWallet?.name}" (${formatPiasters(availablePiasters)}) غير كافٍ لتنفيذ التحويل`);
+      return;
+    }
+    setStep('review');
+  };
+
+  const handleConfirm = async (approveImmediately: boolean) => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await api.createOutgoing({
+        idempotencyKey,
+        amountPiasters,
+        txDateCairo: txDateCairo.trim() || undefined,
+        recipientName: recipientName.trim(),
+        recipientPhone: recipientPhone.trim(),
+        channel,
+        walletId,
+        referenceNumber,
+        attachmentData,
+        notes,
+        approveImmediately,
+      });
+      onCreated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'تعذر تسجيل التحويل الصادر');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-xl">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">تسجيل تحويل صادر جديد</h2>
+            <p className="text-xs text-slate-500 mt-0.5">يُخصم من رصيد الحساب المحدد ولا يؤثر على إجمالي الوارد أو أرباحه</p>
+          </div>
+          <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer" aria-label="إغلاق">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {step === 'form' ? (
+          <form onSubmit={goToReview} className="p-6 space-y-5">
+            {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
+
+            {recipients.length > 0 && (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">اختيار سريع من المستلمين المسجلين</label>
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const rec = recipients.find((r) => r.id === Number(e.target.value));
+                    if (rec) {
+                      setRecipientName(rec.name);
+                      setRecipientPhone(rec.phone);
+                      setChannel(rec.preferredChannel);
+                    }
+                  }}
+                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50"
+                >
+                  <option value="">-- اختر مستلماً مسجلاً أو أدخل مستلماً جديداً بالأسفل --</option>
+                  {recipients.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} {r.phone ? `(${r.phone})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">المبلغ المحول (جنيه مصري) *</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={amountStr}
+                  onChange={(e) => setAmountStr(e.target.value)}
+                  placeholder="مثال: 10000"
+                  className={`w-full px-3.5 py-2.5 text-sm font-mono-num border rounded-lg focus:outline-none focus:ring-2 ${
+                    insufficient
+                      ? 'border-rose-400 focus:ring-rose-500/20'
+                      : 'border-slate-300 focus:ring-rose-600/20 focus:border-rose-600'
+                  }`}
+                />
+                {insufficient && (
+                  <p className="text-xs text-rose-600 mt-1">
+                    يتجاوز رصيد الحساب المتاح ({formatPiasters(availablePiasters)})
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">الحساب أو المحفظة المصدر *</label>
+                <select
+                  value={walletId}
+                  onChange={(e) => setWalletId(Number(e.target.value))}
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  {activeWallets.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}{w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} — المتاح: {formatPiasters(w.bookBalancePiasters)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">اسم المستلم *</label>
+                <input
+                  type="text"
+                  required
+                  value={recipientName}
+                  onChange={(e) => setRecipientName(e.target.value)}
+                  placeholder="اسم المستلم"
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">رقم هاتف المستلم</label>
+                <input
+                  type="text"
+                  value={recipientPhone}
+                  onChange={(e) => setRecipientPhone(e.target.value)}
+                  placeholder="01xxxxxxxxx"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">وسيلة التحويل *</label>
+                <select
+                  value={channel}
+                  onChange={(e) => setChannel(e.target.value as TransferChannel)}
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  {Object.entries(CHANNEL_LABELS).map(([k, label]) => (
+                    <option key={k} value={k}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">تاريخ ووقت التحويل</label>
+                <input
+                  type="text"
+                  value={txDateCairo}
+                  onChange={(e) => setTxDateCairo(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">الرقم المرجعي (إن وجد)</label>
+                <input
+                  type="text"
+                  value={referenceNumber}
+                  onChange={(e) => setReferenceNumber(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              {canUpload && (
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1.5">صورة إيصال التحويل (اختيارية)</label>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) {
+                        setAttachmentData(null);
+                        return;
+                      }
+                      try {
+                        setAttachmentData(await readImageAsDataUrl(f));
+                      } catch (err: any) {
+                        setError(err.message);
+                      }
+                    }}
+                    className="w-full text-xs text-slate-600 file:ml-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-slate-300 file:text-xs file:font-medium file:bg-slate-50"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">ملاحظات</label>
+              <textarea
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+              <button type="button" onClick={onClose} className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                disabled={insufficient}
+                className="px-5 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 rounded-lg cursor-pointer"
+              >
+                مراجعة التحويل قبل الاعتماد
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="p-6 space-y-5">
+            {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3 text-sm">
+              <h3 className="font-bold text-slate-900">مراجعة التحويل الصادر</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <span className="text-slate-500 block text-xs">المبلغ المحول</span>
+                  <span className="font-bold text-rose-700 font-mono-num text-base">{formatPiasters(amountPiasters)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">المستلم</span>
+                  <span className="font-semibold text-slate-900">{recipientName}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">رصيد {selectedWallet?.name} قبل التحويل</span>
+                  <span className="font-mono-num text-slate-700">{formatPiasters(availablePiasters)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">رصيد {selectedWallet?.name} بعد التحويل</span>
+                  <span className="font-mono-num font-bold text-slate-900">{formatPiasters(availablePiasters - amountPiasters)}</span>
+                </div>
+              </div>
+              <div className="text-xs text-slate-600 border-t border-slate-200 pt-2.5">
+                تنبيه محاسبي: يخفض هذا التحويل الرصيد الدفتري المتاح فقط ولا يخفض إجمالي الوارد أو أرباح عمليات الوارد السابقة.
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+              <button type="button" onClick={() => setStep('form')} className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+                رجوع للتعديل
+              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleConfirm(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  حفظ كقيد معلق
+                </button>
+                {canApproveDirectly && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleConfirm(true)}
+                    className="px-5 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {submitting ? 'جارٍ التنفيذ...' : 'اعتماد وتنفيذ التحويل'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ==================== COLLECT PROFIT MODAL ==================== */
+interface CollectProfitModalProps {
+  wallets: WalletRecord[];
+  uncollectedProfitPiasters: number;
+  onClose: () => void;
+  onCollected: () => void;
+}
+
+export const CollectProfitModal: React.FC<CollectProfitModalProps> = ({ wallets, uncollectedProfitPiasters, onClose, onCollected }) => {
+  const activeWallets = wallets.filter((w) => w.isActive);
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const [amountStr, setAmountStr] = useState('');
+  const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
+  const [collectionMethod, setCollectionMethod] = useState('إنستاباي / تحويل مباشر');
+  const [referenceNumber, setReferenceNumber] = useState('');
+  const [collectedAtCairo, setCollectedAtCairo] = useState(() => getCairoNow().cairoDisplay);
+  const [notes, setNotes] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const amountPiasters = parseEgpToPiasters(amountStr);
+    if (!Number.isInteger(amountPiasters) || amountPiasters <= 0) {
+      setError('يرجى إدخال مبلغ تحصيل صحيح أكبر من صفر');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api.collectProfit({
+        idempotencyKey,
+        amountPiasters,
+        walletId,
+        collectionMethod,
+        referenceNumber,
+        notes,
+        collectedAtCairo,
+      });
+      onCollected();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'تعذر تسجيل تحصيل الربح');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg shadow-xl">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">تسجيل تحصيل ربح فعلي</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              الربح غير المحصل حالياً: <span className="font-mono-num font-semibold">{formatPiasters(uncollectedProfitPiasters)}</span>
+            </p>
+          </div>
+          <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer" aria-label="إغلاق">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
+
+          <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs leading-relaxed">
+            يُحفظ هذا القيد في دفتر تحصيل الأرباح المستقل ولا يدخل في إجمالي الوارد حتى لا يُحتسب ربح على الربح.
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">المبلغ المحصل (جنيه مصري) *</label>
+            <input
+              type="text"
+              inputMode="decimal"
+              required
+              value={amountStr}
+              onChange={(e) => setAmountStr(e.target.value)}
+              placeholder="مثال: 600"
+              className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">الحساب / المحفظة المستقبلة للربح *</label>
+            <select
+              value={walletId}
+              onChange={(e) => setWalletId(Number(e.target.value))}
+              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
+            >
+              {activeWallets.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">طريقة التحصيل</label>
+              <input
+                type="text"
+                value={collectionMethod}
+                onChange={(e) => setCollectionMethod(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1.5">الرقم المرجعي</label>
+              <input
+                type="text"
+                value={referenceNumber}
+                onChange={(e) => setReferenceNumber(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">تاريخ ووقت التحصيل</label>
+            <input
+              type="text"
+              value={collectedAtCairo}
+              onChange={(e) => setCollectedAtCairo(e.target.value)}
+              className="w-full px-3.5 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1.5">ملاحظات</label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+            <button type="button" onClick={onClose} className="px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+              إلغاء
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-5 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              {submitting ? 'جارٍ التسجيل...' : 'حفظ تحصيل الربح'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+/* ==================== INCOMING DETAIL MODAL ==================== */
+interface IncomingDetailModalProps {
+  tx: IncomingTransaction;
+  allIncoming: IncomingTransaction[];
+  user: AuthUser;
+  onClose: () => void;
+  onUpdated: () => void;
+}
+
+export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({ tx, allIncoming, user, onClose, onUpdated }) => {
+  const [mode, setMode] = useState<'view' | 'reverse' | 'editProfit'>('view');
+  const [reason, setReason] = useState('');
+  const [profitMethod, setProfitMethod] = useState<ProfitMethod>(tx.profitMethod);
+  const [percentStr, setPercentStr] = useState(
+    tx.profitPercentThousandths !== null ? formatPercentFromThousandths(tx.profitPercentThousandths).replace('%', '') : '2.5'
+  );
+  const [fixedStr, setFixedStr] = useState(tx.profitFixedPiasters !== null ? String(tx.profitFixedPiasters / 100) : '');
+  const [noProfitReason, setNoProfitReason] = useState(tx.noProfitReason || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const linkedReversal = allIncoming.find((item) => item.reversedTxId === tx.id);
+  const canApprove = tx.status === 'pending' && userHasPermission(user, 'op.incoming.approve');
+  const canEditProfit = tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.profit.edit_method');
+  const canReverse = tx.status === 'approved' && tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.reversal.create');
+
+  const handleApprove = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      await api.approveIncoming(tx.id);
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReverse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await api.reverseIncoming(tx.id, reason);
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveProfitEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await api.editIncomingProfit(tx.id, {
+        profitMethod,
+        profitPercentThousandths: profitMethod === 'percentage' ? parsePercentToThousandths(percentStr) : null,
+        profitFixedPiasters: profitMethod === 'fixed' ? parseEgpToPiasters(fixedStr) : null,
+        noProfitReason: profitMethod === 'none' ? noProfitReason : null,
+        reason,
+      });
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-xl">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-bold text-slate-900">تفاصيل عملية الوارد</h2>
+              <span className="font-mono-num text-sm text-slate-500">{tx.txCode}</span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {tx.entryKind === 'reversal' ? 'قيد عكسي لتصحيح عملية سابقة' : tx.status === 'approved' ? 'عملية معتمدة' : 'بانتظار الاعتماد'}
+              {tx.hasReversal ? ' · تم إنشاء قيد عكسي مرتبط' : ''}
+            </p>
+          </div>
+          <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer" aria-label="إغلاق">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-5 text-sm">
+          {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700">{error}</div>}
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 border border-slate-200 rounded-xl p-4 bg-slate-50/70">
+            <div>
+              <span className="text-xs text-slate-500 block">مبلغ الوارد</span>
+              <span className="font-bold text-emerald-700 font-mono-num text-base">{formatPiasters(tx.amountPiasters)}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">الربح الناتج</span>
+              <span className="font-bold text-indigo-700 font-mono-num text-base">{formatPiasters(tx.profitPiasters)}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">تاريخ الاستلام</span>
+              <span className="font-mono-num text-slate-900">{tx.txDateCairo}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">الحساب المستلم</span>
+              <span className="font-medium text-slate-900">{tx.walletName}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">وسيلة الاستلام</span>
+              <span className="text-slate-900">{CHANNEL_LABELS[tx.channel]}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">المرسل والرقم المرجعي</span>
+              <span className="text-slate-900">
+                {tx.senderName || '—'} {tx.senderPhone ? `(${tx.senderPhone})` : ''} {tx.referenceNumber ? `· ${tx.referenceNumber}` : ''}
+              </span>
+            </div>
+          </div>
+
+          {/* Profit calculation transparency */}
+          <div className="border border-indigo-200 rounded-xl p-4 bg-indigo-50/30 space-y-2">
+            <h3 className="font-bold text-slate-900">تفاصيل معادلة احتساب الربح</h3>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <span className="text-slate-500">طريقة الاحتساب: </span>
+                <span className="font-semibold text-slate-900">{PROFIT_METHOD_LABELS[tx.profitMethod]}</span>
+              </div>
+              {tx.profitMethod === 'percentage' && (
+                <div>
+                  <span className="text-slate-500">النسبة المحددة: </span>
+                  <span className="font-mono-num font-semibold text-slate-900">{formatPercentFromThousandths(tx.profitPercentThousandths)}</span>
+                </div>
+              )}
+              {tx.profitMethod === 'fixed' && (
+                <div>
+                  <span className="text-slate-500">الربح الثابت المدخل: </span>
+                  <span className="font-mono-num font-semibold text-slate-900">{formatPiasters(tx.profitFixedPiasters)}</span>
+                </div>
+              )}
+              {tx.rawProfitDisplay && (
+                <div>
+                  <span className="text-slate-500">القيمة قبل التقريب: </span>
+                  <span className="font-mono-num text-slate-900">{tx.rawProfitDisplay} ج.م</span>
+                </div>
+              )}
+              <div>
+                <span className="text-slate-500">القيمة المعتمدة بعد التقريب: </span>
+                <span className="font-mono-num font-bold text-indigo-700">{formatPiasters(tx.profitPiasters)}</span>
+              </div>
+            </div>
+            {tx.profitFormulaText && (
+              <div className="text-xs text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                {tx.profitFormulaText}
+              </div>
+            )}
+          </div>
+
+          {/* Before / After Snapshots */}
+          {tx.status === 'approved' && (
+            <div className="border border-slate-200 rounded-xl p-4 space-y-2.5">
+              <h3 className="font-bold text-slate-900">الأثر المحاسبي قبل العملية وبعدها</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-2.5 bg-slate-50 rounded-lg">
+                  <div className="text-slate-500">رصيد الحساب المستلم</div>
+                  <div className="font-mono-num mt-1">
+                    {formatPiasters(tx.walletBalanceBeforePiasters)} ← <strong>{formatPiasters(tx.walletBalanceAfterPiasters)}</strong>
+                  </div>
+                </div>
+                <div className="p-2.5 bg-slate-50 rounded-lg">
+                  <div className="text-slate-500">إجمالي الوارد التراكمي</div>
+                  <div className="font-mono-num mt-1">
+                    {formatPiasters(tx.cumulativeIncomingBeforePiasters)} ← <strong>{formatPiasters(tx.cumulativeIncomingAfterPiasters)}</strong>
+                  </div>
+                </div>
+                <div className="p-2.5 bg-slate-50 rounded-lg">
+                  <div className="text-slate-500">إجمالي الأرباح المستحقة</div>
+                  <div className="font-mono-num mt-1">
+                    {formatPiasters(tx.cumulativeProfitBeforePiasters)} ← <strong>{formatPiasters(tx.cumulativeProfitAfterPiasters)}</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* User Trail & Notes */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-600 border-t border-slate-200 pt-3">
+            <div>أُدخلت بواسطة: <strong className="text-slate-900">{tx.createdByUsername}</strong> ({tx.createdAtCairo})</div>
+            <div>
+              اعتماد: {tx.approvedByUsername ? <strong className="text-slate-900">{tx.approvedByUsername} ({tx.approvedAtCairo})</strong> : 'بانتظار الاعتماد'}
+            </div>
+            {tx.notes && (
+              <div className="sm:col-span-2 flex items-start gap-2 text-slate-700">
+                <FileText className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                <span>{tx.notes}</span>
+              </div>
+            )}
+          </div>
+
+          {tx.attachmentData && (
+            <div className="border border-slate-200 rounded-xl p-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-slate-700 mb-2">
+                <ImageIcon className="w-4 h-4" />
+                <span>صورة الإيصال المرفقة</span>
+              </div>
+              <img src={tx.attachmentData} alt="إيصال التحويل" className="max-h-72 rounded-lg border border-slate-200 object-contain mx-auto" />
+            </div>
+          )}
+
+          {linkedReversal && (
+            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+              <div className="font-bold">تم عكس هذه العملية بالقيد العكسي: {linkedReversal.txCode}</div>
+              <div>السبب: {linkedReversal.reversalReason}</div>
+              <div>بواسطة: {linkedReversal.createdByUsername} في {linkedReversal.createdAtCairo}</div>
+            </div>
+          )}
+
+          {mode === 'reverse' && (
+            <form onSubmit={handleReverse} className="border border-rose-200 bg-rose-50/50 rounded-xl p-4 space-y-3">
+              <h4 className="font-bold text-rose-900 text-sm">إنشاء قيد عكسي لهذه العملية</h4>
+              <p className="text-xs text-rose-800">
+                لن يتم حذف السجل الأصلي نهائياً؛ سيتم إنشاء قيد عكسي سالب مرتبط بها يخصم مبلغها وربحها من الإجماليات.
+              </p>
+              <input
+                type="text"
+                required
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="سبب إنشاء القيد العكسي (إلزامي)..."
+                className="w-full px-3.5 py-2 text-sm bg-white border border-rose-300 rounded-lg"
+              />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setMode('view')} className="px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+                  إلغاء
+                </button>
+                <button type="submit" disabled={busy} className="px-4 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer">
+                  {busy ? 'جارٍ التنفيذ...' : 'تأكيد القيد العكسي'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {mode === 'editProfit' && (
+            <form onSubmit={handleSaveProfitEdit} className="border border-indigo-200 bg-indigo-50/50 rounded-xl p-4 space-y-3">
+              <h4 className="font-bold text-slate-900 text-sm">تعديل طريقة احتساب ربح هذه العملية بعد الاعتماد</h4>
+              <div className="grid grid-cols-3 gap-2">
+                {(['percentage', 'fixed', 'none'] as ProfitMethod[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setProfitMethod(m)}
+                    className={`py-2 px-3 rounded-lg text-xs font-medium border cursor-pointer ${
+                      profitMethod === m ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    {PROFIT_METHOD_LABELS[m]}
+                  </button>
+                ))}
+              </div>
+              {profitMethod === 'percentage' && (
+                <input
+                  type="text"
+                  value={percentStr}
+                  onChange={(e) => setPercentStr(e.target.value)}
+                  placeholder="النسبة %"
+                  className="w-full px-3.5 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-lg"
+                />
+              )}
+              {profitMethod === 'fixed' && (
+                <input
+                  type="text"
+                  value={fixedStr}
+                  onChange={(e) => setFixedStr(e.target.value)}
+                  placeholder="مبلغ الربح الثابت بالجنيه"
+                  className="w-full px-3.5 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-lg"
+                />
+              )}
+              {profitMethod === 'none' && (
+                <input
+                  type="text"
+                  value={noProfitReason}
+                  onChange={(e) => setNoProfitReason(e.target.value)}
+                  placeholder="سبب بدون ربح"
+                  className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                />
+              )}
+              <input
+                type="text"
+                required
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="سبب تعديل الربح (إلزامي للتدقيق)..."
+                className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+              />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setMode('view')} className="px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+                  إلغاء
+                </button>
+                <button type="submit" disabled={busy} className="px-4 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer">
+                  {busy ? 'جارٍ الحفظ...' : 'حفظ التعديل في سجل التدقيق'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Action Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+            <div className="flex flex-wrap items-center gap-2">
+              {canApprove && (
+                <button
+                  onClick={handleApprove}
+                  disabled={busy}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>اعتماد العملية</span>
+                </button>
+              )}
+              {canEditProfit && mode === 'view' && (
+                <button
+                  onClick={() => setMode('editProfit')}
+                  className="px-3.5 py-2 text-xs font-medium text-indigo-700 border border-indigo-200 hover:bg-indigo-50 rounded-lg cursor-pointer"
+                >
+                  تعديل طريقة الربح
+                </button>
+              )}
+              {canReverse && mode === 'view' && (
+                <button
+                  onClick={() => setMode('reverse')}
+                  className="px-3.5 py-2 text-xs font-medium text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>إنشاء قيد عكسي</span>
+                </button>
+              )}
+            </div>
+            <button onClick={onClose} className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+              إغلاق
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ==================== OUTGOING DETAIL MODAL ==================== */
+interface OutgoingDetailModalProps {
+  tx: OutgoingTransaction;
+  allOutgoing: OutgoingTransaction[];
+  user: AuthUser;
+  onClose: () => void;
+  onUpdated: () => void;
+}
+
+export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({ tx, allOutgoing, user, onClose, onUpdated }) => {
+  const [mode, setMode] = useState<'view' | 'reverse'>('view');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const linkedReversal = allOutgoing.find((item) => item.reversedTxId === tx.id);
+  const canApprove = tx.status === 'pending' && userHasPermission(user, 'op.outgoing.approve');
+  const canReverse = tx.status === 'approved' && tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.reversal.create');
+
+  const handleApprove = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      await api.approveOutgoing(tx.id);
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReverse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await api.reverseOutgoing(tx.id, reason);
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-xl">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-bold text-slate-900">تفاصيل التحويل الصادر</h2>
+              <span className="font-mono-num text-sm text-slate-500">{tx.txCode}</span>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {tx.entryKind === 'reversal' ? 'قيد عكسي لتحويل صادر' : tx.status === 'approved' ? 'تحويل معتمد' : 'بانتظار الاعتماد'}
+            </p>
+          </div>
+          <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer" aria-label="إغلاق">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-5 text-sm">
+          {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700">{error}</div>}
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 border border-slate-200 rounded-xl p-4 bg-slate-50/70">
+            <div>
+              <span className="text-xs text-slate-500 block">المبلغ المحول</span>
+              <span className="font-bold text-rose-700 font-mono-num text-base">{formatPiasters(tx.amountPiasters)}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">المستلم</span>
+              <span className="font-semibold text-slate-900">{tx.recipientName}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">هاتف المستلم</span>
+              <span className="font-mono-num text-slate-900">{tx.recipientPhone || '—'}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">الحساب المصدر</span>
+              <span className="font-medium text-slate-900">{tx.walletName}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">وسيلة التحويل</span>
+              <span className="text-slate-900">{CHANNEL_LABELS[tx.channel]}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">التاريخ والوقت</span>
+              <span className="font-mono-num text-slate-900">{tx.txDateCairo}</span>
+            </div>
+          </div>
+
+          {tx.status === 'approved' && (
+            <div className="border border-slate-200 rounded-xl p-4 space-y-2.5">
+              <h3 className="font-bold text-slate-900">الأثر المالي قبل التحويل وبعده</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-2.5 bg-slate-50 rounded-lg">
+                  <div className="text-slate-500">رصيد الحساب المحدد</div>
+                  <div className="font-mono-num mt-1">
+                    {formatPiasters(tx.walletBalanceBeforePiasters)} ← <strong>{formatPiasters(tx.walletBalanceAfterPiasters)}</strong>
+                  </div>
+                </div>
+                <div className="p-2.5 bg-slate-50 rounded-lg">
+                  <div className="text-slate-500">إجمالي الرصيد المتاح</div>
+                  <div className="font-mono-num mt-1">
+                    {formatPiasters(tx.totalBalanceBeforePiasters)} ← <strong>{formatPiasters(tx.totalBalanceAfterPiasters)}</strong>
+                  </div>
+                </div>
+                <div className="p-2.5 bg-slate-50 rounded-lg">
+                  <div className="text-slate-500">إجمالي الوارد التراكمي وقتها</div>
+                  <div className="font-mono-num mt-1 font-bold">{formatPiasters(tx.cumulativeIncomingAtTxPiasters)}</div>
+                </div>
+              </div>
+              <p className="text-xs text-slate-600 pt-1">
+                توضيح محاسبي: خفض هذا التحويل الرصيد الدفتري المتاح فقط ولم يخفض إجمالي الوارد أو الربح المستحق.
+              </p>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-600 border-t border-slate-200 pt-3">
+            <div>سُجل بواسطة: <strong className="text-slate-900">{tx.createdByUsername}</strong> ({tx.createdAtCairo})</div>
+            <div>اعتماد: {tx.approvedByUsername ? <strong className="text-slate-900">{tx.approvedByUsername} ({tx.approvedAtCairo})</strong> : 'بانتظار الاعتماد'}</div>
+            {tx.notes && <div className="sm:col-span-2 text-slate-700">ملاحظات: {tx.notes}</div>}
+          </div>
+
+          {tx.attachmentData && (
+            <div className="border border-slate-200 rounded-xl p-3">
+              <img src={tx.attachmentData} alt="إيصال التحويل الصادر" className="max-h-72 rounded-lg border border-slate-200 object-contain mx-auto" />
+            </div>
+          )}
+
+          {linkedReversal && (
+            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+              <div className="font-bold">تم عكس هذا التحويل بالقيد العكسي: {linkedReversal.txCode}</div>
+              <div>السبب: {linkedReversal.reversalReason}</div>
+            </div>
+          )}
+
+          {mode === 'reverse' && (
+            <form onSubmit={handleReverse} className="border border-rose-200 bg-rose-50/50 rounded-xl p-4 space-y-3">
+              <h4 className="font-bold text-rose-900 text-sm">إنشاء قيد عكسي للتحويل الصادر</h4>
+              <input
+                type="text"
+                required
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="سبب القيد العكسي (إلزامي)..."
+                className="w-full px-3.5 py-2 text-sm bg-white border border-rose-300 rounded-lg"
+              />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setMode('view')} className="px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+                  إلغاء
+                </button>
+                <button type="submit" disabled={busy} className="px-4 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer">
+                  {busy ? 'جارٍ التنفيذ...' : 'تأكيد القيد العكسي'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-200">
+            <div className="flex items-center gap-2">
+              {canApprove && (
+                <button
+                  onClick={handleApprove}
+                  disabled={busy}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>اعتماد التحويل</span>
+                </button>
+              )}
+              {canReverse && mode === 'view' && (
+                <button
+                  onClick={() => setMode('reverse')}
+                  className="px-3.5 py-2 text-xs font-medium text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>إنشاء قيد عكسي</span>
+                </button>
+              )}
+            </div>
+            <button onClick={onClose} className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+              إغلاق
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,25 @@
+runConfig:
+  minInstances: 0
+  maxInstances: 3
+  concurrency: 80
+  cpu: 1
+  memoryMiB: 512
+
+env:
+  - variable: NODE_ENV
+    value: production
+    availability:
+      - RUNTIME
+  - variable: APP_URL
+    value: https://s.zadtoo.com
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: ALLOWED_ORIGINS
+    value: https://s.zadtoo.com
+    availability:
+      - RUNTIME
+  - variable: ADMIN_USERNAME
+    value: zadtoo
+    availability:
+      - RUNTIME

@@ -1,0 +1,6 @@
+{
+  "name": "تحويلات",
+  "description": "نظام محاسبي عربي متكامل لإدارة الأموال الواردة والصادرة وحساب الأرباح المستقلة لكل عملية وإدارة المحافظ والمشرفين",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

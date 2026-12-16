@@ -1,0 +1,217 @@
+import type { PermissionKey } from './permissions.ts';
+
+export type WalletType = 'instapay' | 'vodafone_cash' | 'orange_cash' | 'etisalat_cash' | 'bank_account' | 'usdt' | 'other';
+export type TransferChannel = WalletType;
+export type ProfitMethod = 'percentage' | 'fixed' | 'none';
+export type TxStatus = 'approved' | 'pending';
+export type AccountScope = 'shared_main' | 'isolated_branch';
+
+export const CHANNEL_LABELS: Record<TransferChannel, string> = {
+  instapay: 'إنستاباي (InstaPay)',
+  vodafone_cash: 'فودافون كاش',
+  orange_cash: 'أورنج كاش',
+  etisalat_cash: 'اتصالات كاش',
+  bank_account: 'حساب بنكي',
+  usdt: 'عملات مشفرة (USDT)',
+  other: 'وسيلة أخرى',
+};
+
+export const PROFIT_METHOD_LABELS: Record<ProfitMethod, string> = {
+  percentage: 'نسبة مئوية',
+  fixed: 'مبلغ ربح ثابت',
+  none: 'بدون ربح',
+};
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  fullName: string;
+  contactInfo: string;
+  isSuperAdmin: boolean;
+  isActive: boolean;
+  mustChangePassword: boolean;
+  accountScope: AccountScope;
+  workspaceId: number;
+  permissions: PermissionKey[];
+  lastLoginCairo: string | null;
+  createdAtCairo: string;
+}
+
+export interface WalletRecord {
+  id: number;
+  workspaceId: number;
+  name: string;
+  walletType: WalletType;
+  bankOrNetwork: string;
+  ownerName: string;
+  accountIdentifier: string;
+  openingBalancePiasters: number;
+  totalIncomingPiasters: number;
+  totalOutgoingPiasters: number;
+  totalAdjustmentsPiasters: number;
+  bookBalancePiasters: number;
+  collectedProfitPiasters: number;
+  isActive: boolean;
+  createdAtCairo: string;
+}
+
+export interface IncomingTransaction {
+  id: number;
+  txCode: string;
+  entryKind: 'normal' | 'reversal';
+  reversedTxId: number | null;
+  reversalReason: string | null;
+  amountPiasters: number;
+  txDateCairo: string;
+  channel: TransferChannel;
+  senderName: string;
+  senderPhone: string;
+  walletId: number;
+  walletName: string;
+  referenceNumber: string;
+  attachmentData: string | null;
+  notes: string;
+  profitMethod: ProfitMethod;
+  profitPercentThousandths: number | null;
+  profitFixedPiasters: number | null;
+  rawProfitDisplay: string | null;
+  profitFormulaText: string | null;
+  profitPiasters: number;
+  noProfitReason: string | null;
+  status: TxStatus;
+  walletBalanceBeforePiasters: number | null;
+  walletBalanceAfterPiasters: number | null;
+  cumulativeIncomingBeforePiasters: number | null;
+  cumulativeIncomingAfterPiasters: number | null;
+  cumulativeProfitBeforePiasters: number | null;
+  cumulativeProfitAfterPiasters: number | null;
+  createdByUserId: number;
+  createdByUsername: string;
+  createdAtCairo: string;
+  approvedByUserId: number | null;
+  approvedByUsername: string | null;
+  approvedAtCairo: string | null;
+  hasReversal: boolean;
+}
+
+export interface OutgoingTransaction {
+  id: number;
+  txCode: string;
+  entryKind: 'normal' | 'reversal';
+  reversedTxId: number | null;
+  reversalReason: string | null;
+  amountPiasters: number;
+  txDateCairo: string;
+  recipientName: string;
+  recipientPhone: string;
+  channel: TransferChannel;
+  walletId: number;
+  walletName: string;
+  referenceNumber: string;
+  attachmentData: string | null;
+  notes: string;
+  status: TxStatus;
+  walletBalanceBeforePiasters: number | null;
+  walletBalanceAfterPiasters: number | null;
+  totalBalanceBeforePiasters: number | null;
+  totalBalanceAfterPiasters: number | null;
+  cumulativeIncomingAtTxPiasters: number | null;
+  createdByUserId: number;
+  createdByUsername: string;
+  createdAtCairo: string;
+  approvedByUserId: number | null;
+  approvedByUsername: string | null;
+  approvedAtCairo: string | null;
+  hasReversal: boolean;
+}
+
+export interface ProfitCollection {
+  id: number;
+  collectionCode: string;
+  amountPiasters: number;
+  walletId: number;
+  walletName: string;
+  collectionMethod: string;
+  referenceNumber: string;
+  notes: string;
+  collectedAtCairo: string;
+  createdByUserId: number;
+  createdByUsername: string;
+  createdAtCairo: string;
+}
+
+export interface ReconciliationAdjustment {
+  id: number;
+  adjustmentCode: string;
+  walletId: number;
+  walletName: string;
+  bookBalanceAtCheckPiasters: number;
+  actualBalancePiasters: number;
+  differencePiasters: number;
+  adjustmentPiasters: number;
+  reason: string;
+  status: TxStatus;
+  createdByUserId: number;
+  createdByUsername: string;
+  createdAtCairo: string;
+  approvedByUserId: number | null;
+  approvedByUsername: string | null;
+  approvedAtCairo: string | null;
+}
+
+export interface RecipientRecord {
+  id: number;
+  name: string;
+  phone: string;
+  preferredChannel: TransferChannel;
+  notes: string;
+  totalSentPiasters: number;
+  transferCount: number;
+  createdAtCairo: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  userId: number | null;
+  username: string;
+  actionType: string;
+  targetType: string;
+  targetRef: string;
+  beforeJson: string | null;
+  afterJson: string | null;
+  reason: string | null;
+  clientInfo: string;
+  outcome: 'success' | 'denied';
+  createdAtCairo: string;
+}
+
+export interface AppSettings {
+  defaultProfitPercentThousandths: number;
+  dualApprovalEnabled: boolean;
+  roundingRuleDoc: string;
+}
+
+export interface DashboardSummary {
+  totalOpeningBalancePiasters: number;
+  totalIncomingPiasters: number;
+  totalOutgoingPiasters: number;
+  totalAdjustmentsPiasters: number;
+  availableBookBalancePiasters: number;
+  totalProfitDuePiasters: number;
+  totalProfitCollectedPiasters: number;
+  uncollectedProfitPiasters: number;
+  overCollectedWarning: boolean;
+  incomingCount: number;
+  outgoingCount: number;
+  pendingIncomingCount: number;
+  pendingOutgoingCount: number;
+  pendingAdjustmentsCount: number;
+  profitStats: {
+    todayProfitPiasters: number;
+    monthProfitPiasters: number;
+    yearProfitPiasters: number;
+    percentageCount: number;
+    fixedCount: number;
+    noneCount: number;
+  };
+}
