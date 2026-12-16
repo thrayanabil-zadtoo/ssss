@@ -27,7 +27,9 @@ import { ReportsView } from './components/ReportsView.tsx';
 import { SupervisorsView } from './components/SupervisorsView.tsx';
 import { CollectProfitModal, NewIncomingModal, NewOutgoingModal } from './components/TransactionModals.tsx';
 import { WalletsView } from './components/WalletsView.tsx';
+import { onAuthStateChanged } from 'firebase/auth';
 import { api, setActiveWorkspaceId, setAuthToken } from './lib/api.ts';
+import { auth } from './lib/firebase.ts';
 import type { PrintableReportData } from './lib/exportUtils.ts';
 import { userHasPermission } from './shared/permissions_client.ts';
 import type {
@@ -68,6 +70,7 @@ const EMPTY_SUMMARY: DashboardSummary = {
 };
 
 export default function App() {
+  const [authChecking, setAuthChecking] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [nav, setNav] = useState<NavTarget>({ page: 'dashboard' });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -92,6 +95,35 @@ export default function App() {
   const [showCollectProfit, setShowCollectProfit] = useState(false);
   const [printReport, setPrintReport] = useState<PrintableReportData | null>(null);
   const [inspectedBranch, setInspectedBranch] = useState<AuthUser | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!active) return;
+      if (!fbUser) {
+        setAuthToken(null);
+        setUser(null);
+        setAuthChecking(false);
+        return;
+      }
+      try {
+        setAuthToken(fbUser.uid);
+        const res = await api.me();
+        if (!active) return;
+        setUser(res.user);
+      } catch {
+        if (!active) return;
+        setAuthToken(null);
+        setUser(null);
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   const getDefaultNavForUser = (u: AuthUser): NavTarget => {
     if (userHasPermission(u, 'view.dashboard')) return { page: 'dashboard' };
@@ -225,6 +257,14 @@ export default function App() {
       window.print();
     }, 150);
   };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 text-sm text-slate-600">
+        جارٍ التحقق من الجلسة والاتصال بقاعدة البيانات...
+      </div>
+    );
+  }
 
   if (!user || user.mustChangePassword) {
     return <LoginScreen onAuthenticated={handleAuthenticated} mustChangeUser={user?.mustChangePassword ? user : null} />;

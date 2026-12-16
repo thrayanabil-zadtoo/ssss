@@ -1,0 +1,550 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVES & IDENTITY HELPERS ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function userExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUser() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return userExists() && currentUser().isActive == true;
+    }
+
+    function isSuperAdmin() {
+      return isActiveUser() && currentUser().isSuperAdmin == true;
+    }
+
+    function hasPerm(perm) {
+      return isSuperAdmin() || (isActiveUser() && currentUser().permissions is list && perm in currentUser().permissions);
+    }
+
+    function canAccessWorkspace(wsDocId) {
+      return isActiveUser() && (
+        isSuperAdmin() ||
+        ('ws_' + string(currentUser().workspaceId)) == wsDocId
+      );
+    }
+
+    function validChannel(ch) {
+      return ch in ['instapay', 'vodafone_cash', 'orange_cash', 'etisalat_cash', 'bank_account', 'usdt', 'other'];
+    }
+
+    function validNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function validNullableInt(val) {
+      return val == null || val is int;
+    }
+
+    // ==================== ENTITY VALIDATION BLUEPRINTS ====================
+    function isValidBootstrap(d) {
+      return d.keys().hasAll(['initialized', 'defaultUsername', 'createdAtCairo'])
+        && d.keys().hasOnly(['initialized', 'defaultUsername', 'createdAtCairo'])
+        && d.initialized == true
+        && d.defaultUsername is string && d.defaultUsername.size() >= 1 && d.defaultUsername.size() <= 64
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
+    }
+
+    function isValidSystemMeta(d) {
+      return d.keys().hasAll(['nextUserNumericId', 'nextWorkspaceId'])
+        && d.keys().hasOnly(['nextUserNumericId', 'nextWorkspaceId'])
+        && d.nextUserNumericId is int && d.nextUserNumericId >= 1
+        && d.nextWorkspaceId is int && d.nextWorkspaceId >= 2;
+    }
+
+    function isValidAppSettings(d) {
+      return d.keys().hasAll(['defaultProfitPercentThousandths', 'dualApprovalEnabled', 'roundingRuleDoc'])
+        && d.keys().hasOnly(['defaultProfitPercentThousandths', 'dualApprovalEnabled', 'roundingRuleDoc', 'updatedAtCairo'])
+        && d.defaultProfitPercentThousandths is int && d.defaultProfitPercentThousandths >= 0 && d.defaultProfitPercentThousandths <= 100000
+        && d.dualApprovalEnabled is bool
+        && d.roundingRuleDoc is string && d.roundingRuleDoc.size() <= 500
+        && (!('updatedAtCairo' in d) || (d.updatedAtCairo is string && d.updatedAtCairo.size() <= 32));
+    }
+
+    function isValidUserProfile(d, uid) {
+      return d.keys().hasAll(['uid', 'numericId', 'username', 'fullName', 'contactInfo', 'isSuperAdmin', 'isActive', 'mustChangePassword', 'accountScope', 'workspaceId', 'permissions', 'lastLoginCairo', 'createdAtCairo'])
+        && d.keys().hasOnly(['uid', 'numericId', 'username', 'fullName', 'contactInfo', 'isSuperAdmin', 'isActive', 'mustChangePassword', 'accountScope', 'workspaceId', 'permissions', 'lastLoginCairo', 'createdAtCairo'])
+        && d.uid == uid
+        && d.numericId is int && d.numericId >= 1
+        && d.username is string && d.username.size() >= 3 && d.username.size() <= 50 && d.username.matches('^[a-zA-Z0-9_.\\-]+$')
+        && d.fullName is string && d.fullName.size() >= 1 && d.fullName.size() <= 120
+        && d.contactInfo is string && d.contactInfo.size() <= 200
+        && d.isSuperAdmin is bool
+        && d.isActive is bool
+        && d.mustChangePassword is bool
+        && d.accountScope in ['shared_main', 'isolated_branch']
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.permissions is list && d.permissions.size() <= 40
+        && (d.permissions.size() == 0 || d.permissions[0] is string)
+        && validNullableString(d.lastLoginCairo, 32)
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
+    }
+
+    function isValidWorkspaceMeta(d) {
+      return d.keys().hasAll(['workspaceId', 'name', 'ownerUid', 'nextWalletId', 'nextRecipientId', 'nextIncomingId', 'nextOutgoingId', 'nextCollectionId', 'nextAdjustmentId', 'nextAuditLogId', 'createdAtCairo'])
+        && d.keys().hasOnly(['workspaceId', 'name', 'ownerUid', 'nextWalletId', 'nextRecipientId', 'nextIncomingId', 'nextOutgoingId', 'nextCollectionId', 'nextAdjustmentId', 'nextAuditLogId', 'createdAtCairo'])
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && isValidId(d.ownerUid)
+        && d.nextWalletId is int && d.nextWalletId >= 1
+        && d.nextRecipientId is int && d.nextRecipientId >= 1
+        && d.nextIncomingId is int && d.nextIncomingId >= 1
+        && d.nextOutgoingId is int && d.nextOutgoingId >= 1
+        && d.nextCollectionId is int && d.nextCollectionId >= 1
+        && d.nextAdjustmentId is int && d.nextAdjustmentId >= 1
+        && d.nextAuditLogId is int && d.nextAuditLogId >= 1
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
+    }
+
+    function isValidWallet(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'name', 'walletType', 'bankOrNetwork', 'ownerName', 'accountIdentifier', 'openingBalancePiasters', 'isActive', 'createdAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'name', 'walletType', 'bankOrNetwork', 'ownerName', 'accountIdentifier', 'openingBalancePiasters', 'isActive', 'createdAtCairo'])
+        && d.id is int && d.id >= 1
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && validChannel(d.walletType)
+        && d.bankOrNetwork is string && d.bankOrNetwork.size() <= 160
+        && d.ownerName is string && d.ownerName.size() <= 120
+        && d.accountIdentifier is string && d.accountIdentifier.size() <= 200
+        && d.openingBalancePiasters is int
+        && d.isActive is bool
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
+    }
+
+    function isValidRecipient(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'name', 'phone', 'preferredChannel', 'notes', 'createdAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'name', 'phone', 'preferredChannel', 'notes', 'createdAtCairo'])
+        && d.id is int && d.id >= 1
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && d.phone is string && d.phone.size() <= 64
+        && validChannel(d.preferredChannel)
+        && d.notes is string && d.notes.size() <= 500
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
+    }
+
+    function isValidIncomingTx(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'txCode', 'entryKind', 'reversedTxId', 'reversalReason', 'hasReversal', 'amountPiasters', 'txDateCairo', 'channel', 'senderName', 'senderPhone', 'walletId', 'walletName', 'referenceNumber', 'attachmentData', 'notes', 'profitMethod', 'profitPercentThousandths', 'profitFixedPiasters', 'rawProfitDisplay', 'profitFormulaText', 'profitPiasters', 'noProfitReason', 'status', 'walletBalanceBeforePiasters', 'walletBalanceAfterPiasters', 'cumulativeIncomingBeforePiasters', 'cumulativeIncomingAfterPiasters', 'cumulativeProfitBeforePiasters', 'cumulativeProfitAfterPiasters', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'txCode', 'entryKind', 'reversedTxId', 'reversalReason', 'hasReversal', 'amountPiasters', 'txDateCairo', 'channel', 'senderName', 'senderPhone', 'walletId', 'walletName', 'referenceNumber', 'attachmentData', 'notes', 'profitMethod', 'profitPercentThousandths', 'profitFixedPiasters', 'rawProfitDisplay', 'profitFormulaText', 'profitPiasters', 'noProfitReason', 'status', 'walletBalanceBeforePiasters', 'walletBalanceAfterPiasters', 'cumulativeIncomingBeforePiasters', 'cumulativeIncomingAfterPiasters', 'cumulativeProfitBeforePiasters', 'cumulativeProfitAfterPiasters', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
+        && d.id is int && d.id >= 1
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.txCode is string && d.txCode.size() >= 1 && d.txCode.size() <= 40
+        && d.entryKind in ['normal', 'reversal']
+        && validNullableInt(d.reversedTxId)
+        && validNullableString(d.reversalReason, 300)
+        && d.hasReversal is bool
+        && d.amountPiasters is int
+        && d.txDateCairo is string && d.txDateCairo.size() >= 1 && d.txDateCairo.size() <= 32
+        && validChannel(d.channel)
+        && d.senderName is string && d.senderName.size() <= 120
+        && d.senderPhone is string && d.senderPhone.size() <= 64
+        && d.walletId is int && d.walletId >= 1
+        && d.walletName is string && d.walletName.size() <= 120
+        && d.referenceNumber is string && d.referenceNumber.size() <= 120
+        && validNullableString(d.attachmentData, 750000)
+        && d.notes is string && d.notes.size() <= 1000
+        && d.profitMethod in ['percentage', 'fixed', 'none']
+        && validNullableInt(d.profitPercentThousandths)
+        && validNullableInt(d.profitFixedPiasters)
+        && validNullableString(d.rawProfitDisplay, 120)
+        && validNullableString(d.profitFormulaText, 300)
+        && d.profitPiasters is int
+        && validNullableString(d.noProfitReason, 300)
+        && d.status in ['approved', 'pending']
+        && validNullableInt(d.walletBalanceBeforePiasters)
+        && validNullableInt(d.walletBalanceAfterPiasters)
+        && validNullableInt(d.cumulativeIncomingBeforePiasters)
+        && validNullableInt(d.cumulativeIncomingAfterPiasters)
+        && validNullableInt(d.cumulativeProfitBeforePiasters)
+        && validNullableInt(d.cumulativeProfitAfterPiasters)
+        && d.createdByUserId is int && d.createdByUserId >= 1
+        && d.createdByUsername is string && d.createdByUsername.size() >= 1 && d.createdByUsername.size() <= 64
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && validNullableInt(d.approvedByUserId)
+        && validNullableString(d.approvedByUsername, 64)
+        && validNullableString(d.approvedAtCairo, 32);
+    }
+
+    function isValidOutgoingTx(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'txCode', 'entryKind', 'reversedTxId', 'reversalReason', 'hasReversal', 'amountPiasters', 'txDateCairo', 'recipientName', 'recipientPhone', 'channel', 'walletId', 'walletName', 'referenceNumber', 'attachmentData', 'notes', 'status', 'walletBalanceBeforePiasters', 'walletBalanceAfterPiasters', 'totalBalanceBeforePiasters', 'totalBalanceAfterPiasters', 'cumulativeIncomingAtTxPiasters', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'txCode', 'entryKind', 'reversedTxId', 'reversalReason', 'hasReversal', 'amountPiasters', 'txDateCairo', 'recipientName', 'recipientPhone', 'channel', 'walletId', 'walletName', 'referenceNumber', 'attachmentData', 'notes', 'status', 'walletBalanceBeforePiasters', 'walletBalanceAfterPiasters', 'totalBalanceBeforePiasters', 'totalBalanceAfterPiasters', 'cumulativeIncomingAtTxPiasters', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
+        && d.id is int && d.id >= 1
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.txCode is string && d.txCode.size() >= 1 && d.txCode.size() <= 40
+        && d.entryKind in ['normal', 'reversal']
+        && validNullableInt(d.reversedTxId)
+        && validNullableString(d.reversalReason, 300)
+        && d.hasReversal is bool
+        && d.amountPiasters is int
+        && d.txDateCairo is string && d.txDateCairo.size() >= 1 && d.txDateCairo.size() <= 32
+        && d.recipientName is string && d.recipientName.size() >= 1 && d.recipientName.size() <= 120
+        && d.recipientPhone is string && d.recipientPhone.size() <= 64
+        && validChannel(d.channel)
+        && d.walletId is int && d.walletId >= 1
+        && d.walletName is string && d.walletName.size() <= 120
+        && d.referenceNumber is string && d.referenceNumber.size() <= 120
+        && validNullableString(d.attachmentData, 750000)
+        && d.notes is string && d.notes.size() <= 1000
+        && d.status in ['approved', 'pending']
+        && validNullableInt(d.walletBalanceBeforePiasters)
+        && validNullableInt(d.walletBalanceAfterPiasters)
+        && validNullableInt(d.totalBalanceBeforePiasters)
+        && validNullableInt(d.totalBalanceAfterPiasters)
+        && validNullableInt(d.cumulativeIncomingAtTxPiasters)
+        && d.createdByUserId is int && d.createdByUserId >= 1
+        && d.createdByUsername is string && d.createdByUsername.size() >= 1 && d.createdByUsername.size() <= 64
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && validNullableInt(d.approvedByUserId)
+        && validNullableString(d.approvedByUsername, 64)
+        && validNullableString(d.approvedAtCairo, 32);
+    }
+
+    function isValidProfitCollection(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'collectionCode', 'amountPiasters', 'walletId', 'walletName', 'collectionMethod', 'referenceNumber', 'notes', 'collectedAtCairo', 'createdByUserId', 'createdByUsername', 'createdAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'collectionCode', 'amountPiasters', 'walletId', 'walletName', 'collectionMethod', 'referenceNumber', 'notes', 'collectedAtCairo', 'createdByUserId', 'createdByUsername', 'createdAtCairo'])
+        && d.id is int && d.id >= 1
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.collectionCode is string && d.collectionCode.size() >= 1 && d.collectionCode.size() <= 40
+        && d.amountPiasters is int && d.amountPiasters > 0
+        && d.walletId is int && d.walletId >= 1
+        && d.walletName is string && d.walletName.size() <= 120
+        && d.collectionMethod is string && d.collectionMethod.size() >= 1 && d.collectionMethod.size() <= 80
+        && d.referenceNumber is string && d.referenceNumber.size() <= 120
+        && d.notes is string && d.notes.size() <= 1000
+        && d.collectedAtCairo is string && d.collectedAtCairo.size() >= 1 && d.collectedAtCairo.size() <= 32
+        && d.createdByUserId is int && d.createdByUserId >= 1
+        && d.createdByUsername is string && d.createdByUsername.size() >= 1 && d.createdByUsername.size() <= 64
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
+    }
+
+    function isValidReconciliationAdj(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'adjustmentCode', 'walletId', 'walletName', 'bookBalanceAtCheckPiasters', 'actualBalancePiasters', 'differencePiasters', 'adjustmentPiasters', 'reason', 'status', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'adjustmentCode', 'walletId', 'walletName', 'bookBalanceAtCheckPiasters', 'actualBalancePiasters', 'differencePiasters', 'adjustmentPiasters', 'reason', 'status', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
+        && d.id is int && d.id >= 1
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.adjustmentCode is string && d.adjustmentCode.size() >= 1 && d.adjustmentCode.size() <= 40
+        && d.walletId is int && d.walletId >= 1
+        && d.walletName is string && d.walletName.size() <= 120
+        && d.bookBalanceAtCheckPiasters is int
+        && d.actualBalancePiasters is int
+        && d.differencePiasters is int
+        && d.adjustmentPiasters is int
+        && d.reason is string && d.reason.size() >= 1 && d.reason.size() <= 500
+        && d.status in ['approved', 'pending']
+        && d.createdByUserId is int && d.createdByUserId >= 1
+        && d.createdByUsername is string && d.createdByUsername.size() >= 1 && d.createdByUsername.size() <= 64
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && validNullableInt(d.approvedByUserId)
+        && validNullableString(d.approvedByUsername, 64)
+        && validNullableString(d.approvedAtCairo, 32);
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'userId', 'username', 'actionType', 'targetType', 'targetRef', 'beforeJson', 'afterJson', 'reason', 'clientInfo', 'outcome', 'createdAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'userId', 'username', 'actionType', 'targetType', 'targetRef', 'beforeJson', 'afterJson', 'reason', 'clientInfo', 'outcome', 'createdAtCairo'])
+        && d.id is int && d.id >= 1
+        && d.workspaceId is int && d.workspaceId >= 1
+        && validNullableInt(d.userId)
+        && d.username is string && d.username.size() <= 64
+        && d.actionType is string && d.actionType.size() >= 1 && d.actionType.size() <= 80
+        && d.targetType is string && d.targetType.size() >= 1 && d.targetType.size() <= 80
+        && d.targetRef is string && d.targetRef.size() <= 120
+        && validNullableString(d.beforeJson, 20000)
+        && validNullableString(d.afterJson, 20000)
+        && validNullableString(d.reason, 500)
+        && d.clientInfo is string && d.clientInfo.size() <= 200
+        && d.outcome in ['success', 'denied']
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // 1. One-time bootstrap sentinel (contains no PII; bound atomically to superAdmin user creation)
+    match /system/bootstrap {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && !exists(/databases/$(database)/documents/system/bootstrap)
+        && isValidBootstrap(incoming())
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
+      allow update, delete: if false;
+    }
+
+    // 2. Global system allocation counters
+    match /system/meta {
+      allow get: if isSuperAdmin();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidSystemMeta(incoming())
+        && (
+          !exists(/databases/$(database)/documents/system/bootstrap)
+          || isSuperAdmin()
+        );
+      allow update: if isSuperAdmin() && isValidSystemMeta(incoming());
+      allow delete: if false;
+    }
+
+    // 3. Global application settings
+    match /settings/global {
+      allow get: if isActiveUser();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidAppSettings(incoming())
+        && (
+          !exists(/databases/$(database)/documents/system/bootstrap)
+          || isSuperAdmin()
+        );
+      allow update: if isSuperAdmin() && isValidAppSettings(incoming());
+      allow delete: if false;
+    }
+
+    // 4. User profiles (PII & RBAC strictly protected)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (uid == request.auth.uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid)
+        && isSignedIn()
+        && isValidUserProfile(incoming(), uid)
+        && (
+          (
+            uid == request.auth.uid
+            && !exists(/databases/$(database)/documents/system/bootstrap)
+            && incoming().isSuperAdmin == true
+            && incoming().isActive == true
+            && incoming().workspaceId == 1
+            && incoming().accountScope == 'shared_main'
+          ) || (
+            isSuperAdmin()
+            && incoming().isSuperAdmin == false
+          )
+        );
+      allow update: if isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && (
+          (
+            isSuperAdmin()
+            && incoming().uid == existing().uid
+            && incoming().numericId == existing().numericId
+            && incoming().username == existing().username
+          ) || (
+            uid == request.auth.uid
+            && isActiveUser()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginCairo', 'mustChangePassword'])
+            && incoming().isSuperAdmin == existing().isSuperAdmin
+            && incoming().isActive == existing().isActive
+            && incoming().workspaceId == existing().workspaceId
+            && incoming().accountScope == existing().accountScope
+            && incoming().permissions == existing().permissions
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 5. Workspace roots & isolated accounting subcollections
+    match /workspaces/{wsDocId} {
+      allow get: if isValidId(wsDocId) && canAccessWorkspace(wsDocId);
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(wsDocId)
+        && isSignedIn()
+        && isValidWorkspaceMeta(incoming())
+        && ('ws_' + string(incoming().workspaceId)) == wsDocId
+        && (
+          (
+            !exists(/databases/$(database)/documents/system/bootstrap)
+            && wsDocId == 'ws_1'
+            && incoming().ownerUid == request.auth.uid
+          ) || isSuperAdmin()
+        );
+      allow update: if isValidId(wsDocId)
+        && canAccessWorkspace(wsDocId)
+        && isValidWorkspaceMeta(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAtCairo == existing().createdAtCairo
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nextWalletId', 'nextRecipientId', 'nextIncomingId', 'nextOutgoingId', 'nextCollectionId', 'nextAdjustmentId', 'nextAuditLogId']);
+      allow delete: if false;
+
+      match /wallets/{walletDocId} {
+        allow get: if isValidId(walletDocId) && canAccessWorkspace(wsDocId);
+        allow list: if canAccessWorkspace(wsDocId) && ('ws_' + string(resource.data.workspaceId)) == wsDocId;
+        allow create: if isValidId(walletDocId)
+          && isValidWallet(incoming())
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId
+          && (
+            (
+              !exists(/databases/$(database)/documents/system/bootstrap)
+              && wsDocId == 'ws_1'
+            ) || (
+              canAccessWorkspace(wsDocId) && hasPerm('fin.wallets.manage')
+            ) || isSuperAdmin()
+          );
+        allow update: if isValidId(walletDocId)
+          && canAccessWorkspace(wsDocId)
+          && hasPerm('fin.wallets.manage')
+          && isValidWallet(incoming())
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdAtCairo == existing().createdAtCairo;
+        allow delete: if isValidId(walletDocId) && isSuperAdmin();
+      }
+
+      match /recipients/{recipientDocId} {
+        allow get: if isValidId(recipientDocId) && canAccessWorkspace(wsDocId);
+        allow list: if canAccessWorkspace(wsDocId) && ('ws_' + string(resource.data.workspaceId)) == wsDocId;
+        allow create: if isValidId(recipientDocId)
+          && canAccessWorkspace(wsDocId)
+          && (hasPerm('op.recipient.manage') || hasPerm('op.outgoing.create'))
+          && isValidRecipient(incoming())
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId;
+        allow update: if isValidId(recipientDocId)
+          && canAccessWorkspace(wsDocId)
+          && (hasPerm('op.recipient.manage') || hasPerm('op.outgoing.create'))
+          && isValidRecipient(incoming())
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId;
+        allow delete: if isValidId(recipientDocId) && isSuperAdmin();
+      }
+
+      match /incomingTransactions/{txDocId} {
+        allow get: if isValidId(txDocId)
+          && canAccessWorkspace(wsDocId)
+          && (hasPerm('view.incoming') || hasPerm('view.dashboard') || hasPerm('view.profits') || hasPerm('view.wallets') || hasPerm('view.reports'));
+        allow list: if canAccessWorkspace(wsDocId)
+          && ('ws_' + string(resource.data.workspaceId)) == wsDocId
+          && (hasPerm('view.incoming') || hasPerm('view.dashboard') || hasPerm('view.profits') || hasPerm('view.wallets') || hasPerm('view.reports'));
+        allow create: if isValidId(txDocId)
+          && canAccessWorkspace(wsDocId)
+          && (hasPerm('op.incoming.create') || hasPerm('fin.reversal.create'))
+          && isValidIncomingTx(incoming())
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId;
+        allow update: if isValidId(txDocId)
+          && canAccessWorkspace(wsDocId)
+          && isValidIncomingTx(incoming())
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().txCode == existing().txCode
+          && incoming().createdByUserId == existing().createdByUserId
+          && incoming().createdByUsername == existing().createdByUsername
+          && incoming().createdAtCairo == existing().createdAtCairo
+          && (
+            isSuperAdmin()
+            || (existing().status == 'pending' && hasPerm('op.incoming.edit_pending'))
+            || (existing().status == 'pending' && incoming().status == 'approved' && hasPerm('op.incoming.approve'))
+            || (existing().entryKind == 'normal' && !existing().hasReversal && hasPerm('fin.profit.edit_method') && incoming().diff(existing()).affectedKeys().hasOnly(['profitMethod', 'profitPercentThousandths', 'profitFixedPiasters', 'rawProfitDisplay', 'profitFormulaText', 'profitPiasters', 'noProfitReason']))
+            || (existing().entryKind == 'normal' && !existing().hasReversal && hasPerm('fin.reversal.create') && incoming().diff(existing()).affectedKeys().hasOnly(['hasReversal']))
+          );
+        allow delete: if isValidId(txDocId) && isSuperAdmin();
+      }
+
+      match /outgoingTransactions/{txDocId} {
+        allow get: if isValidId(txDocId)
+          && canAccessWorkspace(wsDocId)
+          && (hasPerm('view.outgoing') || hasPerm('view.dashboard') || hasPerm('view.wallets') || hasPerm('view.reports'));
+        allow list: if canAccessWorkspace(wsDocId)
+          && ('ws_' + string(resource.data.workspaceId)) == wsDocId
+          && (hasPerm('view.outgoing') || hasPerm('view.dashboard') || hasPerm('view.wallets') || hasPerm('view.reports'));
+        allow create: if isValidId(txDocId)
+          && canAccessWorkspace(wsDocId)
+          && (hasPerm('op.outgoing.create') || hasPerm('fin.reversal.create'))
+          && isValidOutgoingTx(incoming())
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId;
+        allow update: if isValidId(txDocId)
+          && canAccessWorkspace(wsDocId)
+          && isValidOutgoingTx(incoming())
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().txCode == existing().txCode
+          && incoming().createdByUserId == existing().createdByUserId
+          && incoming().createdByUsername == existing().createdByUsername
+          && incoming().createdAtCairo == existing().createdAtCairo
+          && (
+            isSuperAdmin()
+            || (existing().status == 'pending' && incoming().status == 'approved' && hasPerm('op.outgoing.approve'))
+            || (existing().entryKind == 'normal' && !existing().hasReversal && hasPerm('fin.reversal.create') && incoming().diff(existing()).affectedKeys().hasOnly(['hasReversal']))
+          );
+        allow delete: if isValidId(txDocId) && isSuperAdmin();
+      }
+
+      match /profitCollections/{colDocId} {
+        allow get: if isValidId(colDocId)
+          && canAccessWorkspace(wsDocId)
+          && (hasPerm('view.profits') || hasPerm('view.dashboard') || hasPerm('view.wallets') || hasPerm('view.reports') || hasPerm('fin.profits.view_totals'));
+        allow list: if canAccessWorkspace(wsDocId)
+          && ('ws_' + string(resource.data.workspaceId)) == wsDocId
+          && (hasPerm('view.profits') || hasPerm('view.dashboard') || hasPerm('view.wallets') || hasPerm('view.reports') || hasPerm('fin.profits.view_totals'));
+        allow create: if isValidId(colDocId)
+          && canAccessWorkspace(wsDocId)
+          && hasPerm('op.profit.collect')
+          && isValidProfitCollection(incoming())
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId;
+        allow update: if false;
+        allow delete: if isValidId(colDocId) && isSuperAdmin();
+      }
+
+      match /reconciliationAdjustments/{adjDocId} {
+        allow get: if isValidId(adjDocId)
+          && canAccessWorkspace(wsDocId)
+          && (hasPerm('view.wallets') || hasPerm('view.dashboard') || hasPerm('view.reports') || hasPerm('fin.reversal.create') || hasPerm('fin.adjustment.approve'));
+        allow list: if canAccessWorkspace(wsDocId)
+          && ('ws_' + string(resource.data.workspaceId)) == wsDocId
+          && (hasPerm('view.wallets') || hasPerm('view.dashboard') || hasPerm('view.reports') || hasPerm('fin.reversal.create') || hasPerm('fin.adjustment.approve'));
+        allow create: if isValidId(adjDocId)
+          && canAccessWorkspace(wsDocId)
+          && hasPerm('fin.reversal.create')
+          && isValidReconciliationAdj(incoming())
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId;
+        allow update: if isValidId(adjDocId)
+          && canAccessWorkspace(wsDocId)
+          && hasPerm('fin.adjustment.approve')
+          && isValidReconciliationAdj(incoming())
+          && existing().status == 'pending'
+          && incoming().status == 'approved'
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().walletId == existing().walletId
+          && incoming().adjustmentPiasters == existing().adjustmentPiasters
+          && incoming().createdByUserId == existing().createdByUserId
+          && incoming().createdAtCairo == existing().createdAtCairo;
+        allow delete: if isValidId(adjDocId) && isSuperAdmin();
+      }
+
+      match /auditLogs/{logDocId} {
+        allow get: if isValidId(logDocId) && canAccessWorkspace(wsDocId) && hasPerm('view.audit');
+        allow list: if canAccessWorkspace(wsDocId) && hasPerm('view.audit') && ('ws_' + string(resource.data.workspaceId)) == wsDocId;
+        allow create: if isValidId(logDocId)
+          && canAccessWorkspace(wsDocId)
+          && isValidAuditLog(incoming())
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId;
+        allow update: if false;
+        allow delete: if isValidId(logDocId) && isSuperAdmin();
+      }
+    }
+  }
+}

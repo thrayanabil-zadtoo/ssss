@@ -24,10 +24,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, mustC
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [providerDisabled, setProviderDisabled] = useState(false);
 
-  useEffect(() => {
-    if (mustChangeUser) return;
+  const checkStatus = React.useCallback(() => {
+    if (mustChangeUser) return () => {};
     let active = true;
+    setStatusLoading(true);
+    setStatusError(null);
     api
       .authStatus()
       .then((res) => {
@@ -37,6 +41,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, mustC
       })
       .catch(() => {
         if (!active) return;
+        setStatusError('تعذر الاتصال بقاعدة البيانات السحابية. يرجى التحقق من اتصال الإنترنت ثم إعادة المحاولة.');
       })
       .finally(() => {
         if (active) setStatusLoading(false);
@@ -46,15 +51,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, mustC
     };
   }, [mustChangeUser]);
 
+  useEffect(() => {
+    return checkStatus();
+  }, [checkStatus]);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setProviderDisabled(false);
     setSubmitting(true);
     try {
       const res = await api.login(username.trim(), password);
       setAuthToken(res.token);
       onAuthenticated(res.user);
     } catch (err: any) {
+      if (err?.code === 'AUTH_PROVIDER_DISABLED') setProviderDisabled(true);
       setError(err.message || 'تعذر تسجيل الدخول');
     } finally {
       setSubmitting(false);
@@ -64,6 +75,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, mustC
   const handleBootstrap = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setProviderDisabled(false);
     if (password.length < 6) {
       setError('كلمة المرور يجب أن تكون 6 أحرف على الأقل');
       return;
@@ -78,6 +90,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, mustC
       setAuthToken(res.token);
       onAuthenticated(res.user);
     } catch (err: any) {
+      if (err?.code === 'AUTH_PROVIDER_DISABLED') setProviderDisabled(true);
       setError(err.message || 'تعذر تفعيل حساب المدير');
     } finally {
       setSubmitting(false);
@@ -119,8 +132,38 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, mustC
           </p>
         </div>
 
+        {providerDisabled && (
+          <div className="mb-4 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-xs leading-relaxed space-y-2">
+            <div className="font-semibold">تفعيل المصادقة بالبريد وكلمة المرور في Firebase مطلوب لمرة واحدة:</div>
+            <div>
+              افتح صفحة المصادقة في مشروعك، ثم فعّل خيار <strong>Email/Password</strong> واضغط Save، ثم أعد المحاولة هنا:
+            </div>
+            <a
+              href="https://console.firebase.google.com/project/ssss-35f83/authentication/providers"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-block font-semibold underline text-amber-900"
+            >
+              فتح إعدادات Authentication في مشروع ssss-35f83
+            </a>
+          </div>
+        )}
+
         {statusLoading ? (
           <div className="py-10 text-center text-sm text-slate-500">جارٍ التحقق من حالة النظام...</div>
+        ) : statusError ? (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm leading-relaxed">
+              {statusError}
+            </div>
+            <button
+              type="button"
+              onClick={checkStatus}
+              className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+            >
+              إعادة المحاولة
+            </button>
+          </div>
         ) : mustChangeUser ? (
           <form onSubmit={handleChangeInitialPassword} className="space-y-4">
             <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">

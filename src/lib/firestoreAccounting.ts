@@ -1,0 +1,2523 @@
+import { deleteApp, initializeApp } from 'firebase/app';
+import {
+  EmailAuthProvider,
+  createUserWithEmailAndPassword,
+  getAuth,
+  reauthenticateWithCredential,
+  signInWithEmailAndPassword,
+  signOut,
+  updatePassword,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { calculatePercentageProfit, getCairoNow } from '../shared/money.ts';
+import { ALL_PERMISSION_KEYS, type PermissionKey } from '../shared/permissions.ts';
+import { userHasPermission } from '../shared/permissions_client.ts';
+import type {
+  AccountScope,
+  AppSettings,
+  AuditLogEntry,
+  AuthUser,
+  DashboardSummary,
+  IncomingTransaction,
+  OutgoingTransaction,
+  ProfitCollection,
+  ProfitMethod,
+  RecipientRecord,
+  ReconciliationAdjustment,
+  TransferChannel,
+  WalletRecord,
+  WalletType,
+} from '../shared/types.ts';
+import {
+  OperationType,
+  auth,
+  db,
+  firebaseConfig,
+  handleFirestoreError,
+  usernameToAuthEmail,
+} from './firebase.ts';
+
+export class BusinessError extends Error {
+  status: number;
+  mustChangePassword?: boolean;
+  code?: string;
+
+  constructor(message: string, status = 400, opts?: { mustChangePassword?: boolean; code?: string }) {
+    super(message);
+    this.status = status;
+    this.mustChangePassword = opts?.mustChangePassword;
+    this.code = opts?.code;
+  }
+}
+
+function isFirestorePermissionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return msg.includes('permission') || msg.includes('insufficient') || msg.includes('permission-denied');
+}
+
+function throwWrapped(err: unknown, op: OperationType, path: string): never {
+  if (err instanceof BusinessError) throw err;
+  if (isFirestorePermissionError(err)) {
+    handleFirestoreError(err, op, path);
+  }
+  throw err;
+}
+
+const VALID_CHANNELS: TransferChannel[] = [
+  'instapay',
+  'vodafone_cash',
+  'orange_cash',
+  'etisalat_cash',
+  'bank_account',
+  'usdt',
+  'other',
+];
+
+function wsDocId(workspaceId: number): string {
+  return `ws_${workspaceId}`;
+}
+
+function padCode(prefix: string, id: number): string {
+  return `${prefix}-${String(id).padStart(4, '0')}`;
+}
+
+function mapUserDoc(d: any): AuthUser {
+  return {
+    id: Number(d.numericId || 1),
+    username: String(d.username || ''),
+    fullName: String(d.fullName || ''),
+    contactInfo: String(d.contactInfo || ''),
+    isSuperAdmin: Boolean(d.isSuperAdmin),
+    isActive: Boolean(d.isActive),
+    mustChangePassword: Boolean(d.mustChangePassword),
+    accountScope: d.accountScope === 'isolated_branch' ? 'isolated_branch' : 'shared_main',
+    workspaceId: Number(d.workspaceId || 1),
+    permissions: Array.isArray(d.permissions) ? (d.permissions as PermissionKey[]) : [],
+    lastLoginCairo: d.lastLoginCairo ? String(d.lastLoginCairo) : null,
+    createdAtCairo: String(d.createdAtCairo || ''),
+  };
+}
+
+interface RawUserDoc extends ReturnType<typeof mapUserDoc> {
+  uid: string;
+  numericId: number;
+}
+
+async function getCurrentActorDoc(): Promise<RawUserDoc> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) {
+    throw new BusinessError('يرجى تسجيل الدخول أولاً', 401);
+  }
+  const path = `users/${fbUser.uid}`;
+  try {
+    const snap = await getDocFromServer(doc(db, 'users', fbUser.uid));
+    if (!snap.exists()) {
+      throw new BusinessError('الحساب غير مسجل في قاعدة البيانات', 403);
+    }
+    const data = snap.data() as any;
+    const mapped = mapUserDoc(data);
+    if (!mapped.isActive) {
+      throw new BusinessError('هذا الحساب موقوف حالياً، تواصل مع المدير الرئيسي', 403);
+    }
+    return { ...mapped, uid: fbUser.uid, numericId: mapped.id };
+  } catch (err) {
+    throwWrapped(err, OperationType.GET, path);
+  }
+}
+
+function resolveWorkspaceId(actor: AuthUser, requestedWorkspaceId: number | null): number {
+  if (!actor.isSuperAdmin) return actor.workspaceId;
+  if (requestedWorkspaceId && Number.isInteger(requestedWorkspaceId) && requestedWorkspaceId > 0) {
+    return requestedWorkspaceId;
+  }
+  return actor.workspaceId;
+}
+
+function assertPerm(actor: AuthUser, perms: PermissionKey[]): void {
+  if (!perms.some((p) => userHasPermission(actor, p))) {
+    throw new BusinessError('ليس لديك الصلاحية المطلوبة لتنفيذ هذا الإجراء', 403);
+  }
+}
+
+function validateAttachmentData(data: string | null | undefined): string | null {
+  if (!data) return null;
+  const trimmed = data.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 740_000) {
+    throw new BusinessError('حجم صورة الإيصال يتجاوز الحد المسموح للتخزين السحابي (500 كيلوبايت)');
+  }
+  if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    throw new BusinessError('صيغة المرفق غير مدعومة (يُسمح فقط بصور PNG / JPG / WebP)');
+  }
+  return trimmed;
+}
+
+function computeProfitDetails(params: {
+  amountPiasters: number;
+  profitMethod: ProfitMethod;
+  profitPercentThousandths?: number | null;
+  profitFixedPiasters?: number | null;
+  noProfitReason?: string | null;
+}) {
+  if (params.profitMethod === 'percentage') {
+    const pct = params.profitPercentThousandths;
+    if (pct === null || pct === undefined || !Number.isInteger(pct) || pct < 0 || pct > 100000) {
+      throw new BusinessError('يرجى إدخال نسبة ربح صحيحة بين 0% و 100%');
+    }
+    const res = calculatePercentageProfit(params.amountPiasters, pct);
+    return {
+      profitMethod: 'percentage' as ProfitMethod,
+      profitPercentThousandths: pct,
+      profitFixedPiasters: null,
+      rawProfitDisplay: res.rawProfitEgpStr,
+      profitFormulaText: res.formulaText,
+      profitPiasters: res.profitPiasters,
+      noProfitReason: null,
+    };
+  }
+  if (params.profitMethod === 'fixed') {
+    const fixed = params.profitFixedPiasters;
+    if (fixed === null || fixed === undefined || !Number.isInteger(fixed) || fixed < 0) {
+      throw new BusinessError('يرجى إدخال مبلغ ربح ثابت صحيح (صفر أو أكبر)');
+    }
+    return {
+      profitMethod: 'fixed' as ProfitMethod,
+      profitPercentThousandths: null,
+      profitFixedPiasters: fixed,
+      rawProfitDisplay: null,
+      profitFormulaText: `مبلغ ربح ثابت محفوظ مباشرة: ${(fixed / 100).toLocaleString('en-US')} ج.م`,
+      profitPiasters: fixed,
+      noProfitReason: null,
+    };
+  }
+  if (params.profitMethod === 'none') {
+    const reason = (params.noProfitReason || '').trim().slice(0, 300);
+    return {
+      profitMethod: 'none' as ProfitMethod,
+      profitPercentThousandths: null,
+      profitFixedPiasters: null,
+      rawProfitDisplay: null,
+      profitFormulaText: reason ? `بدون ربح (${reason})` : 'بدون ربح (0 ج.م)',
+      profitPiasters: 0,
+      noProfitReason: reason || null,
+    };
+  }
+  throw new BusinessError('طريقة احتساب الربح غير صالحة');
+}
+
+function truncateJson(obj: unknown): string | null {
+  if (obj === undefined) return null;
+  try {
+    const str = JSON.stringify(obj);
+    return str.length > 19500 ? `${str.slice(0, 19450)}...` : str;
+  } catch {
+    return null;
+  }
+}
+
+async function appendAuditLog(params: {
+  workspaceId: number;
+  userId: number | null;
+  username: string;
+  actionType: string;
+  targetType: string;
+  targetRef: string;
+  before?: unknown;
+  after?: unknown;
+  reason?: string | null;
+  outcome?: 'success' | 'denied';
+}): Promise<void> {
+  const wsId = wsDocId(params.workspaceId);
+  const wsRef = doc(db, 'workspaces', wsId);
+  const nowCairo = getCairoNow().cairoDisplay;
+  try {
+    await runTransaction(db, async (tx) => {
+      const wsSnap = await tx.get(wsRef);
+      if (!wsSnap.exists()) return;
+      const wsData = wsSnap.data() as any;
+      const nextId = Number(wsData.nextAuditLogId || 1);
+      const logDoc = {
+        id: nextId,
+        workspaceId: params.workspaceId,
+        userId: params.userId,
+        username: (params.username || '').slice(0, 64),
+        actionType: params.actionType.slice(0, 80),
+        targetType: params.targetType.slice(0, 80),
+        targetRef: (params.targetRef || '').slice(0, 120),
+        beforeJson: truncateJson(params.before),
+        afterJson: truncateJson(params.after),
+        reason: params.reason ? String(params.reason).slice(0, 500) : null,
+        clientInfo: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 180) : 'web',
+        outcome: params.outcome || 'success',
+        createdAtCairo: nowCairo,
+      };
+      tx.set(doc(db, 'workspaces', wsId, 'auditLogs', String(nextId)), logDoc);
+      tx.update(wsRef, { nextAuditLogId: nextId + 1 });
+    });
+  } catch {
+    // Do not block primary UX if auxiliary audit log fails
+  }
+}
+
+function mapFirebaseAuthError(err: any): never {
+  const code = err?.code || '';
+  if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+    throw new BusinessError(
+      'يجب تفعيل طريقة الدخول بالبريد وكلمة المرور (Email/Password) مرة واحدة من لوحة تحكم Firebase Authentication قبل تسجيل الدخول.',
+      400,
+      { code: 'AUTH_PROVIDER_DISABLED' }
+    );
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found' ||
+    code === 'auth/invalid-email'
+  ) {
+    throw new BusinessError('اسم المستخدم أو كلمة المرور غير صحيحة', 401);
+  }
+  if (code === 'auth/too-many-requests') {
+    throw new BusinessError('تم تجاوز عدد المحاولات المسموح بها مؤقتاً، يرجى الانتظار قليلاً ثم المحاولة مرة أخرى', 429);
+  }
+  if (code === 'auth/email-already-in-use') {
+    throw new BusinessError('اسم المستخدم مسجل مسبقاً', 409, { code: 'EMAIL_EXISTS' });
+  }
+  if (code === 'auth/weak-password') {
+    throw new BusinessError('كلمة المرور يجب أن تكون 6 أحرف على الأقل', 400);
+  }
+  if (code === 'auth/network-request-failed') {
+    throw new BusinessError('تعذر الاتصال بخادم المصادقة، تأكد من اتصال الإنترنت', 503);
+  }
+  throw err;
+}
+
+// ==================== RAW COLLECTION LOADERS ====================
+
+async function fetchGlobalSettings(): Promise<AppSettings> {
+  const path = 'settings/global';
+  try {
+    const snap = await getDocFromServer(doc(db, 'settings', 'global'));
+    if (!snap.exists()) {
+      return {
+        defaultProfitPercentThousandths: 2500,
+        dualApprovalEnabled: false,
+        roundingRuleDoc: 'تقريب قياسي لأقرب جنيه مصري (0.50 ج.م تُقرّب لأعلى)',
+      };
+    }
+    const d = snap.data() as any;
+    return {
+      defaultProfitPercentThousandths: Number(d.defaultProfitPercentThousandths ?? 2500),
+      dualApprovalEnabled: Boolean(d.dualApprovalEnabled),
+      roundingRuleDoc: String(d.roundingRuleDoc || ''),
+    };
+  } catch (err) {
+    throwWrapped(err, OperationType.GET, path);
+  }
+}
+
+async function fetchRawWallets(workspaceId: number): Promise<any[]> {
+  const path = `workspaces/${wsDocId(workspaceId)}/wallets`;
+  try {
+    const q = query(collection(db, path), orderBy('id', 'asc'), limit(200));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data());
+  } catch (err) {
+    throwWrapped(err, OperationType.LIST, path);
+  }
+}
+
+async function fetchRawIncoming(workspaceId: number): Promise<IncomingTransaction[]> {
+  const path = `workspaces/${wsDocId(workspaceId)}/incomingTransactions`;
+  try {
+    const q = query(collection(db, path), orderBy('id', 'desc'), limit(500));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as IncomingTransaction);
+  } catch (err) {
+    throwWrapped(err, OperationType.LIST, path);
+  }
+}
+
+async function fetchRawOutgoing(workspaceId: number): Promise<OutgoingTransaction[]> {
+  const path = `workspaces/${wsDocId(workspaceId)}/outgoingTransactions`;
+  try {
+    const q = query(collection(db, path), orderBy('id', 'desc'), limit(500));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as OutgoingTransaction);
+  } catch (err) {
+    throwWrapped(err, OperationType.LIST, path);
+  }
+}
+
+async function fetchRawCollections(workspaceId: number): Promise<ProfitCollection[]> {
+  const path = `workspaces/${wsDocId(workspaceId)}/profitCollections`;
+  try {
+    const q = query(collection(db, path), orderBy('id', 'desc'), limit(500));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as ProfitCollection);
+  } catch (err) {
+    throwWrapped(err, OperationType.LIST, path);
+  }
+}
+
+async function fetchRawAdjustments(workspaceId: number): Promise<ReconciliationAdjustment[]> {
+  const path = `workspaces/${wsDocId(workspaceId)}/reconciliationAdjustments`;
+  try {
+    const q = query(collection(db, path), orderBy('id', 'desc'), limit(300));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as ReconciliationAdjustment);
+  } catch (err) {
+    throwWrapped(err, OperationType.LIST, path);
+  }
+}
+
+async function fetchRawRecipients(workspaceId: number): Promise<any[]> {
+  const path = `workspaces/${wsDocId(workspaceId)}/recipients`;
+  try {
+    const q = query(collection(db, path), orderBy('id', 'desc'), limit(300));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data());
+  } catch (err) {
+    throwWrapped(err, OperationType.LIST, path);
+  }
+}
+
+function computeWalletsWithStats(
+  rawWallets: any[],
+  inc: IncomingTransaction[],
+  out: OutgoingTransaction[],
+  adj: ReconciliationAdjustment[],
+  cols: ProfitCollection[]
+): WalletRecord[] {
+  return rawWallets.map((w) => {
+    const wid = Number(w.id);
+    const totalIncomingPiasters = inc
+      .filter((t) => t.walletId === wid && t.status === 'approved')
+      .reduce((acc, t) => acc + t.amountPiasters, 0);
+    const totalOutgoingPiasters = out
+      .filter((t) => t.walletId === wid && t.status === 'approved')
+      .reduce((acc, t) => acc + t.amountPiasters, 0);
+    const totalAdjustmentsPiasters = adj
+      .filter((a) => a.walletId === wid && a.status === 'approved')
+      .reduce((acc, a) => acc + a.adjustmentPiasters, 0);
+    const collectedProfitPiasters = cols
+      .filter((c) => c.walletId === wid)
+      .reduce((acc, c) => acc + c.amountPiasters, 0);
+    const opening = Number(w.openingBalancePiasters || 0);
+    return {
+      id: wid,
+      workspaceId: Number(w.workspaceId || 1),
+      name: String(w.name || ''),
+      walletType: w.walletType as WalletType,
+      bankOrNetwork: String(w.bankOrNetwork || ''),
+      ownerName: String(w.ownerName || ''),
+      accountIdentifier: String(w.accountIdentifier || ''),
+      openingBalancePiasters: opening,
+      totalIncomingPiasters,
+      totalOutgoingPiasters,
+      totalAdjustmentsPiasters,
+      bookBalancePiasters: opening + totalIncomingPiasters - totalOutgoingPiasters + totalAdjustmentsPiasters,
+      collectedProfitPiasters,
+      isActive: Boolean(w.isActive),
+      createdAtCairo: String(w.createdAtCairo || ''),
+    };
+  });
+}
+
+function computeSummaryFromData(
+  wallets: WalletRecord[],
+  inc: IncomingTransaction[],
+  out: OutgoingTransaction[],
+  adj: ReconciliationAdjustment[],
+  cols: ProfitCollection[]
+): DashboardSummary {
+  const { cairoDate } = getCairoNow();
+  const monthPrefix = cairoDate.slice(0, 7);
+  const yearPrefix = cairoDate.slice(0, 4);
+
+  const totalOpeningBalancePiasters = wallets.reduce((a, w) => a + w.openingBalancePiasters, 0);
+  const approvedInc = inc.filter((t) => t.status === 'approved');
+  const approvedOut = out.filter((t) => t.status === 'approved');
+  const approvedAdj = adj.filter((a) => a.status === 'approved');
+
+  const totalIncomingPiasters = approvedInc.reduce((a, t) => a + t.amountPiasters, 0);
+  const totalOutgoingPiasters = approvedOut.reduce((a, t) => a + t.amountPiasters, 0);
+  const totalAdjustmentsPiasters = approvedAdj.reduce((a, t) => a + t.adjustmentPiasters, 0);
+  const availableBookBalancePiasters =
+    totalOpeningBalancePiasters + totalIncomingPiasters - totalOutgoingPiasters + totalAdjustmentsPiasters;
+
+  const totalProfitDuePiasters = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
+  const totalProfitCollectedPiasters = cols.reduce((a, c) => a + c.amountPiasters, 0);
+  const uncollectedProfitPiasters = totalProfitDuePiasters - totalProfitCollectedPiasters;
+
+  const normalApprovedInc = approvedInc.filter((t) => t.entryKind === 'normal' && !t.hasReversal);
+  const normalApprovedOut = approvedOut.filter((t) => t.entryKind === 'normal' && !t.hasReversal);
+
+  return {
+    totalOpeningBalancePiasters,
+    totalIncomingPiasters,
+    totalOutgoingPiasters,
+    totalAdjustmentsPiasters,
+    availableBookBalancePiasters,
+    totalProfitDuePiasters,
+    totalProfitCollectedPiasters,
+    uncollectedProfitPiasters,
+    overCollectedWarning: uncollectedProfitPiasters < 0,
+    incomingCount: normalApprovedInc.length,
+    outgoingCount: normalApprovedOut.length,
+    pendingIncomingCount: inc.filter((t) => t.status === 'pending').length,
+    pendingOutgoingCount: out.filter((t) => t.status === 'pending').length,
+    pendingAdjustmentsCount: adj.filter((a) => a.status === 'pending').length,
+    profitStats: {
+      todayProfitPiasters: approvedInc
+        .filter((t) => t.txDateCairo.slice(0, 10) === cairoDate)
+        .reduce((a, t) => a + t.profitPiasters, 0),
+      monthProfitPiasters: approvedInc
+        .filter((t) => t.txDateCairo.slice(0, 7) === monthPrefix)
+        .reduce((a, t) => a + t.profitPiasters, 0),
+      yearProfitPiasters: approvedInc
+        .filter((t) => t.txDateCairo.slice(0, 4) === yearPrefix)
+        .reduce((a, t) => a + t.profitPiasters, 0),
+      percentageCount: normalApprovedInc.filter((t) => t.profitMethod === 'percentage').length,
+      fixedCount: normalApprovedInc.filter((t) => t.profitMethod === 'fixed').length,
+      noneCount: normalApprovedInc.filter((t) => t.profitMethod === 'none').length,
+    },
+  };
+}
+
+// ==================== PUBLIC API METHODS ====================
+
+export const firestoreApi = {
+  async authStatus(): Promise<{ needsBootstrap: boolean; defaultUsername: string }> {
+    const path = 'system/bootstrap';
+    try {
+      const snap = await getDocFromServer(doc(db, 'system', 'bootstrap'));
+      return {
+        needsBootstrap: !snap.exists(),
+        defaultUsername: snap.exists() ? String(snap.data()?.defaultUsername || 'zadtoo') : 'zadtoo',
+      };
+    } catch (err) {
+      // Fallback to getDoc only if transient offline error occurs during initial boot
+      try {
+        const snap = await getDoc(doc(db, 'system', 'bootstrap'));
+        return {
+          needsBootstrap: !snap.exists(),
+          defaultUsername: snap.exists() ? String(snap.data()?.defaultUsername || 'zadtoo') : 'zadtoo',
+        };
+      } catch {
+        throwWrapped(err, OperationType.GET, path);
+      }
+    }
+  },
+
+  async bootstrapAdmin(body: {
+    username: string;
+    fullName: string;
+    password: string;
+  }): Promise<{ token: string; user: AuthUser }> {
+    const username = (body.username || 'zadtoo').trim();
+    const fullName = (body.fullName || 'المدير الرئيسي').trim().slice(0, 120);
+    const password = body.password || '';
+
+    if (!/^[a-zA-Z0-9_.\-]{3,50}$/.test(username)) {
+      throw new BusinessError('اسم المستخدم يجب أن يكون 3 أحرف على الأقل (أحرف إنجليزية وأرقام فقط)');
+    }
+    if (password.length < 6) {
+      throw new BusinessError('كلمة المرور يجب أن تكون 6 أحرف على الأقل');
+    }
+
+    const bootSnap = await getDocFromServer(doc(db, 'system', 'bootstrap'));
+    if (bootSnap.exists()) {
+      throw new BusinessError('تم إعداد حساب المدير الرئيسي مسبقاً، يرجى تسجيل الدخول باسم المستخدم وكلمة المرور', 403);
+    }
+
+    const email = usernameToAuthEmail(username);
+    let uid: string;
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      uid = cred.user.uid;
+    } catch (err: any) {
+      if (err?.code === 'auth/email-already-in-use') {
+        try {
+          const cred = await signInWithEmailAndPassword(auth, email, password);
+          uid = cred.user.uid;
+        } catch (signErr) {
+          mapFirebaseAuthError(signErr);
+        }
+      } else {
+        mapFirebaseAuthError(err);
+      }
+    }
+
+    const nowCairo = getCairoNow().cairoDisplay;
+    const userDoc = {
+      uid,
+      numericId: 1,
+      username,
+      fullName: fullName || 'المدير الرئيسي',
+      contactInfo: '',
+      isSuperAdmin: true,
+      isActive: true,
+      mustChangePassword: false,
+      accountScope: 'shared_main' as const,
+      workspaceId: 1,
+      permissions: [] as PermissionKey[],
+      lastLoginCairo: nowCairo,
+      createdAtCairo: nowCairo,
+    };
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'users', uid), userDoc);
+      batch.set(doc(db, 'system', 'bootstrap'), {
+        initialized: true,
+        defaultUsername: username,
+        createdAtCairo: nowCairo,
+      });
+      batch.set(doc(db, 'system', 'meta'), {
+        nextUserNumericId: 2,
+        nextWorkspaceId: 2,
+      });
+      batch.set(doc(db, 'settings', 'global'), {
+        defaultProfitPercentThousandths: 2500,
+        dualApprovalEnabled: false,
+        roundingRuleDoc: 'تقريب قياسي لأقرب جنيه مصري (0.50 ج.م تُقرّب لأعلى)',
+        updatedAtCairo: nowCairo,
+      });
+      batch.set(doc(db, 'workspaces', 'ws_1'), {
+        workspaceId: 1,
+        name: 'الحساب الرئيسي',
+        ownerUid: uid,
+        nextWalletId: 2,
+        nextRecipientId: 1,
+        nextIncomingId: 1,
+        nextOutgoingId: 1,
+        nextCollectionId: 1,
+        nextAdjustmentId: 1,
+        nextAuditLogId: 1,
+        createdAtCairo: nowCairo,
+      });
+      batch.set(doc(db, 'workspaces', 'ws_1', 'wallets', '1'), {
+        id: 1,
+        workspaceId: 1,
+        name: 'الخزنة الرئيسية',
+        walletType: 'other',
+        bankOrNetwork: '',
+        ownerName: 'الإدارة',
+        accountIdentifier: '',
+        openingBalancePiasters: 0,
+        isActive: true,
+        createdAtCairo: nowCairo,
+      });
+      await batch.commit();
+      await appendAuditLog({
+        workspaceId: 1,
+        userId: 1,
+        username,
+        actionType: 'auth.bootstrap_admin',
+        targetType: 'user',
+        targetRef: username,
+      });
+      return { token: uid, user: mapUserDoc(userDoc) };
+    } catch (err) {
+      throwWrapped(err, OperationType.WRITE, 'system/bootstrap');
+    }
+  },
+
+  async login(username: string, password: string): Promise<{ token: string; user: AuthUser }> {
+    const cleanUser = (username || '').trim();
+    if (!cleanUser || !password) {
+      throw new BusinessError('يرجى إدخال اسم المستخدم وكلمة المرور');
+    }
+    let uid: string;
+    try {
+      const cred = await signInWithEmailAndPassword(auth, usernameToAuthEmail(cleanUser), password);
+      uid = cred.user.uid;
+    } catch (err) {
+      mapFirebaseAuthError(err);
+    }
+
+    const userPath = `users/${uid}`;
+    try {
+      const snap = await getDocFromServer(doc(db, 'users', uid));
+      if (!snap.exists()) {
+        await signOut(auth);
+        throw new BusinessError('بيانات الحساب غير موجودة في قاعدة البيانات', 403);
+      }
+      const user = mapUserDoc(snap.data());
+      if (!user.isActive) {
+        await signOut(auth);
+        throw new BusinessError('هذا الحساب موقوف حالياً، تواصل مع المدير الرئيسي', 403);
+      }
+      const nowCairo = getCairoNow().cairoDisplay;
+      await updateDoc(doc(db, 'users', uid), { lastLoginCairo: nowCairo });
+      await appendAuditLog({
+        workspaceId: user.workspaceId,
+        userId: user.id,
+        username: user.username,
+        actionType: 'auth.login',
+        targetType: 'session',
+        targetRef: user.username,
+      });
+      return { token: uid, user: { ...user, lastLoginCairo: nowCairo } };
+    } catch (err) {
+      throwWrapped(err, OperationType.GET, userPath);
+    }
+  },
+
+  async me(): Promise<{ user: AuthUser }> {
+    const actor = await getCurrentActorDoc();
+    return { user: actor };
+  },
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<{ user: AuthUser }> {
+    const fbUser = auth.currentUser;
+    if (!fbUser || !fbUser.email) throw new BusinessError('يرجى تسجيل الدخول أولاً', 401);
+    if (newPassword.length < 6) {
+      throw new BusinessError('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل');
+    }
+    const actor = await getCurrentActorDoc();
+    try {
+      const cred = EmailAuthProvider.credential(fbUser.email, currentPassword);
+      await reauthenticateWithCredential(fbUser, cred);
+      await updatePassword(fbUser, newPassword);
+    } catch (err) {
+      mapFirebaseAuthError(err);
+    }
+    try {
+      await updateDoc(doc(db, 'users', fbUser.uid), { mustChangePassword: false });
+      await appendAuditLog({
+        workspaceId: actor.workspaceId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'auth.change_password',
+        targetType: 'user',
+        targetRef: actor.username,
+      });
+      return { user: { ...actor, mustChangePassword: false } };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `users/${fbUser.uid}`);
+    }
+  },
+
+  async logout(): Promise<{ ok: boolean }> {
+    try {
+      const fbUser = auth.currentUser;
+      if (fbUser) {
+        const snap = await getDoc(doc(db, 'users', fbUser.uid)).catch(() => null);
+        if (snap?.exists()) {
+          const u = mapUserDoc(snap.data());
+          await appendAuditLog({
+            workspaceId: u.workspaceId,
+            userId: u.id,
+            username: u.username,
+            actionType: 'auth.logout',
+            targetType: 'session',
+            targetRef: u.username,
+          });
+        }
+      }
+      await signOut(auth);
+      return { ok: true };
+    } catch {
+      return { ok: true };
+    }
+  },
+
+  async dashboard(requestedWsId: number | null): Promise<{
+    summary: DashboardSummary;
+    canViewProfitTotals: boolean;
+    settings: AppSettings;
+    wallets: WalletRecord[];
+  }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['view.dashboard']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const canViewProfitTotals = userHasPermission(actor, 'fin.profits.view_totals');
+    const canViewWallets = userHasPermission(actor, 'view.wallets');
+
+    const [settings, rawWallets, inc, out, adj, cols] = await Promise.all([
+      fetchGlobalSettings(),
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+
+    const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+    const summary = computeSummaryFromData(wallets, inc, out, adj, cols);
+
+    return {
+      summary: canViewProfitTotals
+        ? summary
+        : {
+            ...summary,
+            totalProfitDuePiasters: 0,
+            totalProfitCollectedPiasters: 0,
+            uncollectedProfitPiasters: 0,
+            overCollectedWarning: false,
+            profitStats: {
+              todayProfitPiasters: 0,
+              monthProfitPiasters: 0,
+              yearProfitPiasters: 0,
+              percentageCount: 0,
+              fixedCount: 0,
+              noneCount: 0,
+            },
+          },
+      canViewProfitTotals,
+      settings,
+      wallets: canViewWallets ? wallets : [],
+    };
+  },
+
+  async getSettings(): Promise<{ settings: AppSettings }> {
+    await getCurrentActorDoc();
+    const settings = await fetchGlobalSettings();
+    return { settings };
+  },
+
+  async updateSettings(body: {
+    defaultProfitPercentThousandths?: number;
+    dualApprovalEnabled?: boolean;
+  }): Promise<{ settings: AppSettings }> {
+    const actor = await getCurrentActorDoc();
+    if (actor.accountScope !== 'shared_main') {
+      throw new BusinessError('إعدادات البرنامج العامة متاحة ضمن الحساب الرئيسي فقط', 403);
+    }
+    assertPerm(actor, ['admin.settings']);
+    const current = await fetchGlobalSettings();
+    const nextPct =
+      body.defaultProfitPercentThousandths !== undefined
+        ? Math.round(body.defaultProfitPercentThousandths)
+        : current.defaultProfitPercentThousandths;
+    if (!Number.isInteger(nextPct) || nextPct < 0 || nextPct > 100000) {
+      throw new BusinessError('نسبة الربح الافتراضية غير صالحة');
+    }
+    const nextDual =
+      body.dualApprovalEnabled !== undefined ? Boolean(body.dualApprovalEnabled) : current.dualApprovalEnabled;
+    const updated = {
+      defaultProfitPercentThousandths: nextPct,
+      dualApprovalEnabled: nextDual,
+      roundingRuleDoc: current.roundingRuleDoc,
+      updatedAtCairo: getCairoNow().cairoDisplay,
+    };
+    try {
+      await setDoc(doc(db, 'settings', 'global'), updated);
+      await appendAuditLog({
+        workspaceId: 1,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'settings.update',
+        targetType: 'settings',
+        targetRef: 'global',
+        before: current,
+        after: updated,
+      });
+      return {
+        settings: {
+          defaultProfitPercentThousandths: nextPct,
+          dualApprovalEnabled: nextDual,
+          roundingRuleDoc: current.roundingRuleDoc,
+        },
+      };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, 'settings/global');
+    }
+  },
+
+  async listIncoming(requestedWsId: number | null): Promise<{ transactions: IncomingTransaction[] }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['view.incoming', 'view.profits', 'view.reports']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const rows = await fetchRawIncoming(wsId);
+    rows.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
+    return { transactions: rows };
+  },
+
+  async createIncoming(
+    requestedWsId: number | null,
+    body: {
+      idempotencyKey?: string;
+      amountPiasters: number;
+      txDateCairo?: string;
+      channel: TransferChannel;
+      senderName?: string;
+      senderPhone?: string;
+      walletId: number;
+      referenceNumber?: string;
+      attachmentData?: string | null;
+      notes?: string;
+      profitMethod: ProfitMethod;
+      profitPercentThousandths?: number | null;
+      profitFixedPiasters?: number | null;
+      noProfitReason?: string | null;
+      approveImmediately: boolean;
+    }
+  ): Promise<{ transaction: IncomingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.incoming.create']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
+      throw new BusinessError('مبلغ الوارد يجب أن يكون أكبر من صفر');
+    }
+    if (!VALID_CHANNELS.includes(body.channel)) {
+      throw new BusinessError('وسيلة التحويل غير صالحة');
+    }
+    const attachment = validateAttachmentData(body.attachmentData);
+    if (attachment && !userHasPermission(actor, 'op.attachments.upload')) {
+      throw new BusinessError('ليس لديك صلاحية رفع الإيصالات والمرفقات', 403);
+    }
+    const settings = await fetchGlobalSettings();
+    let profitInfo: ReturnType<typeof computeProfitDetails>;
+    if (userHasPermission(actor, 'fin.profit.set')) {
+      profitInfo = computeProfitDetails({
+        amountPiasters: body.amountPiasters,
+        profitMethod: body.profitMethod,
+        profitPercentThousandths: body.profitPercentThousandths,
+        profitFixedPiasters: body.profitFixedPiasters,
+        noProfitReason: body.noProfitReason,
+      });
+    } else {
+      profitInfo = computeProfitDetails({
+        amountPiasters: body.amountPiasters,
+        profitMethod: 'percentage',
+        profitPercentThousandths: settings.defaultProfitPercentThousandths,
+      });
+    }
+
+    const canApproveDirectly =
+      !settings.dualApprovalEnabled ||
+      (Boolean(body.approveImmediately) && userHasPermission(actor, 'op.incoming.approve'));
+    const status = canApproveDirectly ? 'approved' : 'pending';
+
+    const [rawWallets, existingInc, existingOut, existingAdj, existingCols] = await Promise.all([
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+    const wallets = computeWalletsWithStats(rawWallets, existingInc, existingOut, existingAdj, existingCols);
+    const wallet = wallets.find((w) => w.id === body.walletId);
+    if (!wallet || !wallet.isActive) {
+      throw new BusinessError('المحفظة أو الحساب المختار غير متاح');
+    }
+
+    const summaryBefore = computeSummaryFromData(wallets, existingInc, existingOut, existingAdj, existingCols);
+    const walletBefore = status === 'approved' ? wallet.bookBalancePiasters : null;
+    const walletAfter = status === 'approved' && walletBefore !== null ? walletBefore + body.amountPiasters : null;
+    const cumIncBefore = status === 'approved' ? summaryBefore.totalIncomingPiasters : null;
+    const cumIncAfter = status === 'approved' && cumIncBefore !== null ? cumIncBefore + body.amountPiasters : null;
+    const cumProfBefore = status === 'approved' ? summaryBefore.totalProfitDuePiasters : null;
+    const cumProfAfter = status === 'approved' && cumProfBefore !== null ? cumProfBefore + profitInfo.profitPiasters : null;
+
+    const nowCairo = getCairoNow().cairoDisplay;
+    const txDateCairo = (body.txDateCairo || nowCairo).slice(0, 32);
+    const wsKey = wsDocId(wsId);
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const wsData = wsSnap.data() as any;
+        const nextId = Number(wsData.nextIncomingId || 1);
+        const txCode = padCode('INC', nextId);
+        const docData: IncomingTransaction & { workspaceId: number } = {
+          id: nextId,
+          workspaceId: wsId,
+          txCode,
+          entryKind: 'normal',
+          reversedTxId: null,
+          reversalReason: null,
+          hasReversal: false,
+          amountPiasters: body.amountPiasters,
+          txDateCairo,
+          channel: body.channel,
+          senderName: (body.senderName || '').trim().slice(0, 120),
+          senderPhone: (body.senderPhone || '').trim().slice(0, 64),
+          walletId: wallet.id,
+          walletName: wallet.name.slice(0, 120),
+          referenceNumber: (body.referenceNumber || '').trim().slice(0, 120),
+          attachmentData: attachment,
+          notes: (body.notes || '').trim().slice(0, 1000),
+          profitMethod: profitInfo.profitMethod,
+          profitPercentThousandths: profitInfo.profitPercentThousandths,
+          profitFixedPiasters: profitInfo.profitFixedPiasters,
+          rawProfitDisplay: profitInfo.rawProfitDisplay,
+          profitFormulaText: profitInfo.profitFormulaText,
+          profitPiasters: profitInfo.profitPiasters,
+          noProfitReason: profitInfo.noProfitReason,
+          status,
+          walletBalanceBeforePiasters: walletBefore,
+          walletBalanceAfterPiasters: walletAfter,
+          cumulativeIncomingBeforePiasters: cumIncBefore,
+          cumulativeIncomingAfterPiasters: cumIncAfter,
+          cumulativeProfitBeforePiasters: cumProfBefore,
+          cumulativeProfitAfterPiasters: cumProfAfter,
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+          approvedByUserId: status === 'approved' ? actor.id : null,
+          approvedByUsername: status === 'approved' ? actor.username : null,
+          approvedAtCairo: status === 'approved' ? nowCairo : null,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'incomingTransactions', String(nextId)), docData);
+        tx.update(wsRef, { nextIncomingId: nextId + 1 });
+        return docData;
+      });
+
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: status === 'approved' ? 'incoming.create_approved' : 'incoming.create_pending',
+        targetType: 'incoming_transaction',
+        targetRef: created.txCode,
+        after: {
+          amountPiasters: created.amountPiasters,
+          profitPiasters: created.profitPiasters,
+          walletId: created.walletId,
+          status: created.status,
+        },
+      });
+      return { transaction: created };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/incomingTransactions`);
+    }
+  },
+
+  async updateIncomingPending(
+    requestedWsId: number | null,
+    id: number,
+    body: {
+      amountPiasters: number;
+      txDateCairo: string;
+      channel: TransferChannel;
+      senderName?: string;
+      senderPhone?: string;
+      walletId: number;
+      referenceNumber?: string;
+      notes?: string;
+      profitMethod: ProfitMethod;
+      profitPercentThousandths?: number | null;
+      profitFixedPiasters?: number | null;
+      noProfitReason?: string | null;
+    }
+  ): Promise<{ transaction: IncomingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.incoming.edit_pending']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const txRef = doc(db, 'workspaces', wsKey, 'incomingTransactions', String(id));
+    const snap = await getDoc(txRef);
+    if (!snap.exists()) throw new BusinessError('العملية غير موجودة', 404);
+    const existing = snap.data() as any;
+    if (existing.status !== 'pending') {
+      throw new BusinessError('لا يمكن تعديل عملية بعد اعتمادها، استخدم القيد العكسي أو تعديل الربح الموثق');
+    }
+    if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
+      throw new BusinessError('المبلغ غير صالح');
+    }
+    const walletSnap = await getDoc(doc(db, 'workspaces', wsKey, 'wallets', String(body.walletId)));
+    if (!walletSnap.exists() || !walletSnap.data()?.isActive) {
+      throw new BusinessError('المحفظة غير متاحة');
+    }
+    const walletData = walletSnap.data() as any;
+
+    const profitInfo = userHasPermission(actor, 'fin.profit.set')
+      ? computeProfitDetails({
+          amountPiasters: body.amountPiasters,
+          profitMethod: body.profitMethod,
+          profitPercentThousandths: body.profitPercentThousandths,
+          profitFixedPiasters: body.profitFixedPiasters,
+          noProfitReason: body.noProfitReason,
+        })
+      : {
+          profitMethod: existing.profitMethod,
+          profitPercentThousandths: existing.profitPercentThousandths,
+          profitFixedPiasters: existing.profitFixedPiasters,
+          rawProfitDisplay: existing.rawProfitDisplay,
+          profitFormulaText: existing.profitFormulaText,
+          profitPiasters: existing.profitPiasters,
+          noProfitReason: existing.noProfitReason,
+        };
+
+    const updated: IncomingTransaction & { workspaceId: number } = {
+      ...existing,
+      amountPiasters: body.amountPiasters,
+      txDateCairo: (body.txDateCairo || existing.txDateCairo).slice(0, 32),
+      channel: body.channel,
+      senderName: (body.senderName || '').trim().slice(0, 120),
+      senderPhone: (body.senderPhone || '').trim().slice(0, 64),
+      walletId: body.walletId,
+      walletName: String(walletData.name || '').slice(0, 120),
+      referenceNumber: (body.referenceNumber || '').trim().slice(0, 120),
+      notes: (body.notes || '').trim().slice(0, 1000),
+      profitMethod: profitInfo.profitMethod,
+      profitPercentThousandths: profitInfo.profitPercentThousandths,
+      profitFixedPiasters: profitInfo.profitFixedPiasters,
+      rawProfitDisplay: profitInfo.rawProfitDisplay,
+      profitFormulaText: profitInfo.profitFormulaText,
+      profitPiasters: profitInfo.profitPiasters,
+      noProfitReason: profitInfo.noProfitReason,
+    };
+
+    try {
+      await setDoc(txRef, updated);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'incoming.edit_pending',
+        targetType: 'incoming_transaction',
+        targetRef: existing.txCode,
+        before: { amountPiasters: existing.amountPiasters, profitPiasters: existing.profitPiasters },
+        after: { amountPiasters: updated.amountPiasters, profitPiasters: updated.profitPiasters },
+      });
+      return { transaction: updated };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/incomingTransactions/${id}`);
+    }
+  },
+
+  async approveIncoming(requestedWsId: number | null, id: number): Promise<{ transaction: IncomingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.incoming.approve']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const [rawWallets, inc, out, adj, cols] = await Promise.all([
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+    const existing = inc.find((t) => t.id === id);
+    if (!existing) throw new BusinessError('العملية غير موجودة', 404);
+    if (existing.status === 'approved') throw new BusinessError('العملية معتمدة بالفعل');
+
+    const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+    const wallet = wallets.find((w) => w.id === existing.walletId);
+    const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
+    const walletBefore = wallet ? wallet.bookBalancePiasters : 0;
+    const walletAfter = walletBefore + existing.amountPiasters;
+    const cumIncBefore = summaryBefore.totalIncomingPiasters;
+    const cumIncAfter = cumIncBefore + existing.amountPiasters;
+    const cumProfBefore = summaryBefore.totalProfitDuePiasters;
+    const cumProfAfter = cumProfBefore + existing.profitPiasters;
+    const nowCairo = getCairoNow().cairoDisplay;
+
+    const updated: IncomingTransaction & { workspaceId: number } = {
+      ...(existing as any),
+      workspaceId: wsId,
+      status: 'approved',
+      walletBalanceBeforePiasters: walletBefore,
+      walletBalanceAfterPiasters: walletAfter,
+      cumulativeIncomingBeforePiasters: cumIncBefore,
+      cumulativeIncomingAfterPiasters: cumIncAfter,
+      cumulativeProfitBeforePiasters: cumProfBefore,
+      cumulativeProfitAfterPiasters: cumProfAfter,
+      approvedByUserId: actor.id,
+      approvedByUsername: actor.username,
+      approvedAtCairo: nowCairo,
+    };
+
+    try {
+      await setDoc(doc(db, 'workspaces', wsKey, 'incomingTransactions', String(id)), updated);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'incoming.approve',
+        targetType: 'incoming_transaction',
+        targetRef: existing.txCode,
+        before: { status: 'pending' },
+        after: { status: 'approved', walletBalanceAfterPiasters: walletAfter },
+      });
+      return { transaction: updated };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/incomingTransactions/${id}`);
+    }
+  },
+
+  async editIncomingProfit(
+    requestedWsId: number | null,
+    id: number,
+    body: {
+      profitMethod: ProfitMethod;
+      profitPercentThousandths?: number | null;
+      profitFixedPiasters?: number | null;
+      noProfitReason?: string | null;
+      reason: string;
+    }
+  ): Promise<{ transaction: IncomingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.profit.edit_method']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const reason = (body.reason || '').trim();
+    if (!reason) throw new BusinessError('يجب إدخال سبب تعديل طريقة الربح لتوثيقه في سجل التدقيق');
+
+    const txRef = doc(db, 'workspaces', wsKey, 'incomingTransactions', String(id));
+    const snap = await getDoc(txRef);
+    if (!snap.exists()) throw new BusinessError('العملية غير موجودة', 404);
+    const existing = snap.data() as any;
+    if (existing.entryKind !== 'normal' || existing.hasReversal) {
+      throw new BusinessError('لا يمكن تعديل ربح عملية معكوسة');
+    }
+
+    const profitInfo = computeProfitDetails({
+      amountPiasters: existing.amountPiasters,
+      profitMethod: body.profitMethod,
+      profitPercentThousandths: body.profitPercentThousandths,
+      profitFixedPiasters: body.profitFixedPiasters,
+      noProfitReason: body.noProfitReason,
+    });
+
+    try {
+      await updateDoc(txRef, {
+        profitMethod: profitInfo.profitMethod,
+        profitPercentThousandths: profitInfo.profitPercentThousandths,
+        profitFixedPiasters: profitInfo.profitFixedPiasters,
+        rawProfitDisplay: profitInfo.rawProfitDisplay,
+        profitFormulaText: profitInfo.profitFormulaText,
+        profitPiasters: profitInfo.profitPiasters,
+        noProfitReason: profitInfo.noProfitReason,
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'incoming.edit_profit_post_approval',
+        targetType: 'incoming_transaction',
+        targetRef: existing.txCode,
+        before: { profitMethod: existing.profitMethod, profitPiasters: existing.profitPiasters },
+        after: { profitMethod: profitInfo.profitMethod, profitPiasters: profitInfo.profitPiasters },
+        reason,
+      });
+      return {
+        transaction: {
+          ...existing,
+          ...profitInfo,
+        },
+      };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/incomingTransactions/${id}`);
+    }
+  },
+
+  async reverseIncoming(
+    requestedWsId: number | null,
+    id: number,
+    reason: string
+  ): Promise<{ transaction: IncomingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.reversal.create']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const cleanReason = (reason || '').trim().slice(0, 300);
+    if (!cleanReason) throw new BusinessError('يجب كتابة سبب القيد العكسي لتوثيقه في سجل التدقيق');
+
+    const [rawWallets, inc, out, adj, cols] = await Promise.all([
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+    const orig = inc.find((t) => t.id === id);
+    if (!orig) throw new BusinessError('العملية الأصلية غير موجودة', 404);
+    if (orig.entryKind === 'reversal') throw new BusinessError('لا يمكن عكس قيد عكسي');
+    if (orig.hasReversal) throw new BusinessError('تم إنشاء قيد عكسي لهذه العملية مسبقاً');
+    if (orig.status !== 'approved') throw new BusinessError('القيد العكسي يطبق فقط على العمليات المعتمدة');
+
+    const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+    const wallet = wallets.find((w) => w.id === orig.walletId);
+    const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
+    const revAmount = -orig.amountPiasters;
+    const revProfit = -orig.profitPiasters;
+    const walletBefore = wallet ? wallet.bookBalancePiasters : 0;
+    const walletAfter = walletBefore + revAmount;
+    const nowCairo = getCairoNow().cairoDisplay;
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const nextId = Number(wsSnap.data()?.nextIncomingId || 1);
+        const revTx: IncomingTransaction & { workspaceId: number } = {
+          id: nextId,
+          workspaceId: wsId,
+          txCode: `REV-${orig.txCode}`,
+          entryKind: 'reversal',
+          reversedTxId: orig.id,
+          reversalReason: cleanReason,
+          hasReversal: false,
+          amountPiasters: revAmount,
+          txDateCairo: nowCairo,
+          channel: orig.channel,
+          senderName: orig.senderName,
+          senderPhone: orig.senderPhone,
+          walletId: orig.walletId,
+          walletName: orig.walletName,
+          referenceNumber: orig.referenceNumber,
+          attachmentData: null,
+          notes: `قيد عكسي للعملية ${orig.txCode} — ${cleanReason}`.slice(0, 1000),
+          profitMethod: orig.profitMethod,
+          profitPercentThousandths: orig.profitPercentThousandths,
+          profitFixedPiasters: revProfit,
+          rawProfitDisplay: null,
+          profitFormulaText: `عكس ربح العملية ${orig.txCode}: ${(revProfit / 100).toLocaleString('en-US')} ج.م`,
+          profitPiasters: revProfit,
+          noProfitReason: cleanReason,
+          status: 'approved',
+          walletBalanceBeforePiasters: walletBefore,
+          walletBalanceAfterPiasters: walletAfter,
+          cumulativeIncomingBeforePiasters: summaryBefore.totalIncomingPiasters,
+          cumulativeIncomingAfterPiasters: summaryBefore.totalIncomingPiasters + revAmount,
+          cumulativeProfitBeforePiasters: summaryBefore.totalProfitDuePiasters,
+          cumulativeProfitAfterPiasters: summaryBefore.totalProfitDuePiasters + revProfit,
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+          approvedByUserId: actor.id,
+          approvedByUsername: actor.username,
+          approvedAtCairo: nowCairo,
+        };
+        tx.update(doc(db, 'workspaces', wsKey, 'incomingTransactions', String(orig.id)), { hasReversal: true });
+        tx.set(doc(db, 'workspaces', wsKey, 'incomingTransactions', String(nextId)), revTx);
+        tx.update(wsRef, { nextIncomingId: nextId + 1 });
+        return revTx;
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'incoming.reverse',
+        targetType: 'incoming_transaction',
+        targetRef: orig.txCode,
+        after: { reversalCode: created.txCode, amountPiasters: revAmount, profitPiasters: revProfit },
+        reason: cleanReason,
+      });
+      return { transaction: created };
+    } catch (err) {
+      throwWrapped(err, OperationType.WRITE, `workspaces/${wsKey}/incomingTransactions`);
+    }
+  },
+
+  async listOutgoing(requestedWsId: number | null): Promise<{ transactions: OutgoingTransaction[] }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['view.outgoing', 'view.reports']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const rows = await fetchRawOutgoing(wsId);
+    rows.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
+    return { transactions: rows };
+  },
+
+  async createOutgoing(
+    requestedWsId: number | null,
+    body: {
+      idempotencyKey?: string;
+      amountPiasters: number;
+      txDateCairo?: string;
+      recipientName: string;
+      recipientPhone?: string;
+      channel: TransferChannel;
+      walletId: number;
+      referenceNumber?: string;
+      attachmentData?: string | null;
+      notes?: string;
+      approveImmediately: boolean;
+    }
+  ): Promise<{ transaction: OutgoingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.outgoing.create']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
+      throw new BusinessError('مبلغ التحويل الصادر يجب أن يكون أكبر من صفر');
+    }
+    const recipientName = (body.recipientName || '').trim().slice(0, 120);
+    if (!recipientName) throw new BusinessError('اسم المستلم مطلوب');
+    if (!VALID_CHANNELS.includes(body.channel)) throw new BusinessError('وسيلة التحويل غير صالحة');
+
+    const attachment = validateAttachmentData(body.attachmentData);
+    if (attachment && !userHasPermission(actor, 'op.attachments.upload')) {
+      throw new BusinessError('ليس لديك صلاحية رفع الإيصالات والمرفقات', 403);
+    }
+
+    const [settings, rawWallets, inc, out, adj, cols] = await Promise.all([
+      fetchGlobalSettings(),
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+    const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+    const wallet = wallets.find((w) => w.id === body.walletId);
+    if (!wallet || !wallet.isActive) {
+      throw new BusinessError('المحفظة أو الحساب المصدر غير متاح');
+    }
+    if (body.amountPiasters > wallet.bookBalancePiasters) {
+      throw new BusinessError(
+        `رصيد الحساب "${wallet.name}" غير كافٍ. الرصيد المتاح حالياً ${(wallet.bookBalancePiasters / 100).toLocaleString('en-US')} ج.م`
+      );
+    }
+
+    const canApproveDirectly =
+      !settings.dualApprovalEnabled ||
+      (Boolean(body.approveImmediately) && userHasPermission(actor, 'op.outgoing.approve'));
+    const status = canApproveDirectly ? 'approved' : 'pending';
+    const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
+
+    const walletBefore = status === 'approved' ? wallet.bookBalancePiasters : null;
+    const walletAfter = status === 'approved' && walletBefore !== null ? walletBefore - body.amountPiasters : null;
+    const totalBefore = status === 'approved' ? summaryBefore.availableBookBalancePiasters : null;
+    const totalAfter = status === 'approved' && totalBefore !== null ? totalBefore - body.amountPiasters : null;
+    const nowCairo = getCairoNow().cairoDisplay;
+    const txDateCairo = (body.txDateCairo || nowCairo).slice(0, 32);
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const nextId = Number(wsSnap.data()?.nextOutgoingId || 1);
+        const docData: OutgoingTransaction & { workspaceId: number } = {
+          id: nextId,
+          workspaceId: wsId,
+          txCode: padCode('OUT', nextId),
+          entryKind: 'normal',
+          reversedTxId: null,
+          reversalReason: null,
+          hasReversal: false,
+          amountPiasters: body.amountPiasters,
+          txDateCairo,
+          recipientName,
+          recipientPhone: (body.recipientPhone || '').trim().slice(0, 64),
+          channel: body.channel,
+          walletId: wallet.id,
+          walletName: wallet.name.slice(0, 120),
+          referenceNumber: (body.referenceNumber || '').trim().slice(0, 120),
+          attachmentData: attachment,
+          notes: (body.notes || '').trim().slice(0, 1000),
+          status,
+          walletBalanceBeforePiasters: walletBefore,
+          walletBalanceAfterPiasters: walletAfter,
+          totalBalanceBeforePiasters: totalBefore,
+          totalBalanceAfterPiasters: totalAfter,
+          cumulativeIncomingAtTxPiasters: status === 'approved' ? summaryBefore.totalIncomingPiasters : null,
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+          approvedByUserId: status === 'approved' ? actor.id : null,
+          approvedByUsername: status === 'approved' ? actor.username : null,
+          approvedAtCairo: status === 'approved' ? nowCairo : null,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'outgoingTransactions', String(nextId)), docData);
+        tx.update(wsRef, { nextOutgoingId: nextId + 1 });
+        return docData;
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: status === 'approved' ? 'outgoing.create_approved' : 'outgoing.create_pending',
+        targetType: 'outgoing_transaction',
+        targetRef: created.txCode,
+        after: { amountPiasters: created.amountPiasters, recipientName, walletId: wallet.id, status },
+      });
+      return { transaction: created };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/outgoingTransactions`);
+    }
+  },
+
+  async approveOutgoing(requestedWsId: number | null, id: number): Promise<{ transaction: OutgoingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.outgoing.approve']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const [rawWallets, inc, out, adj, cols] = await Promise.all([
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+    const existing = out.find((t) => t.id === id);
+    if (!existing) throw new BusinessError('التحويل غير موجود', 404);
+    if (existing.status === 'approved') throw new BusinessError('التحويل معتمد بالفعل');
+
+    const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+    const wallet = wallets.find((w) => w.id === existing.walletId);
+    const walletBefore = wallet ? wallet.bookBalancePiasters : 0;
+    if (existing.amountPiasters > walletBefore) {
+      throw new BusinessError(
+        `لا يمكن اعتماد التحويل؛ الرصيد المتاح في المحفظة (${(walletBefore / 100).toLocaleString('en-US')} ج.م) أقل من المبلغ المطلوب`
+      );
+    }
+    const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
+    const walletAfter = walletBefore - existing.amountPiasters;
+    const totalBefore = summaryBefore.availableBookBalancePiasters;
+    const totalAfter = totalBefore - existing.amountPiasters;
+    const nowCairo = getCairoNow().cairoDisplay;
+
+    const updated: OutgoingTransaction & { workspaceId: number } = {
+      ...(existing as any),
+      workspaceId: wsId,
+      status: 'approved',
+      walletBalanceBeforePiasters: walletBefore,
+      walletBalanceAfterPiasters: walletAfter,
+      totalBalanceBeforePiasters: totalBefore,
+      totalBalanceAfterPiasters: totalAfter,
+      cumulativeIncomingAtTxPiasters: summaryBefore.totalIncomingPiasters,
+      approvedByUserId: actor.id,
+      approvedByUsername: actor.username,
+      approvedAtCairo: nowCairo,
+    };
+
+    try {
+      await setDoc(doc(db, 'workspaces', wsKey, 'outgoingTransactions', String(id)), updated);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'outgoing.approve',
+        targetType: 'outgoing_transaction',
+        targetRef: existing.txCode,
+        before: { status: 'pending' },
+        after: { status: 'approved', walletBalanceAfterPiasters: walletAfter },
+      });
+      return { transaction: updated };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/outgoingTransactions/${id}`);
+    }
+  },
+
+  async reverseOutgoing(
+    requestedWsId: number | null,
+    id: number,
+    reason: string
+  ): Promise<{ transaction: OutgoingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.reversal.create']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const cleanReason = (reason || '').trim().slice(0, 300);
+    if (!cleanReason) throw new BusinessError('يجب إدخال سبب القيد العكسي');
+
+    const [rawWallets, inc, out, adj, cols] = await Promise.all([
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+    const orig = out.find((t) => t.id === id);
+    if (!orig) throw new BusinessError('التحويل الأصلي غير موجود', 404);
+    if (orig.entryKind === 'reversal') throw new BusinessError('لا يمكن عكس قيد عكسي');
+    if (orig.hasReversal) throw new BusinessError('تم عكس هذا التحويل مسبقاً');
+    if (orig.status !== 'approved') throw new BusinessError('القيد العكسي يطبق فقط على التحويلات المعتمدة');
+
+    const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+    const wallet = wallets.find((w) => w.id === orig.walletId);
+    const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
+    const revAmount = -orig.amountPiasters;
+    const walletBefore = wallet ? wallet.bookBalancePiasters : 0;
+    const walletAfter = walletBefore - revAmount;
+    const totalBefore = summaryBefore.availableBookBalancePiasters;
+    const totalAfter = totalBefore - revAmount;
+    const nowCairo = getCairoNow().cairoDisplay;
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const nextId = Number(wsSnap.data()?.nextOutgoingId || 1);
+        const revTx: OutgoingTransaction & { workspaceId: number } = {
+          id: nextId,
+          workspaceId: wsId,
+          txCode: `REV-${orig.txCode}`,
+          entryKind: 'reversal',
+          reversedTxId: orig.id,
+          reversalReason: cleanReason,
+          hasReversal: false,
+          amountPiasters: revAmount,
+          txDateCairo: nowCairo,
+          recipientName: orig.recipientName,
+          recipientPhone: orig.recipientPhone,
+          channel: orig.channel,
+          walletId: orig.walletId,
+          walletName: orig.walletName,
+          referenceNumber: orig.referenceNumber,
+          attachmentData: null,
+          notes: `قيد عكسي للتحويل ${orig.txCode} — ${cleanReason}`.slice(0, 1000),
+          status: 'approved',
+          walletBalanceBeforePiasters: walletBefore,
+          walletBalanceAfterPiasters: walletAfter,
+          totalBalanceBeforePiasters: totalBefore,
+          totalBalanceAfterPiasters: totalAfter,
+          cumulativeIncomingAtTxPiasters: summaryBefore.totalIncomingPiasters,
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+          approvedByUserId: actor.id,
+          approvedByUsername: actor.username,
+          approvedAtCairo: nowCairo,
+        };
+        tx.update(doc(db, 'workspaces', wsKey, 'outgoingTransactions', String(orig.id)), { hasReversal: true });
+        tx.set(doc(db, 'workspaces', wsKey, 'outgoingTransactions', String(nextId)), revTx);
+        tx.update(wsRef, { nextOutgoingId: nextId + 1 });
+        return revTx;
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'outgoing.reverse',
+        targetType: 'outgoing_transaction',
+        targetRef: orig.txCode,
+        after: { reversalCode: created.txCode, amountPiasters: revAmount },
+        reason: cleanReason,
+      });
+      return { transaction: created };
+    } catch (err) {
+      throwWrapped(err, OperationType.WRITE, `workspaces/${wsKey}/outgoingTransactions`);
+    }
+  },
+
+  async listProfits(requestedWsId: number | null): Promise<{
+    summary: DashboardSummary;
+    incoming: IncomingTransaction[];
+    collections: ProfitCollection[];
+    canViewTotals: boolean;
+  }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['view.profits', 'view.reports', 'fin.profits.view_totals']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const canViewTotals = userHasPermission(actor, 'fin.profits.view_totals');
+    const [rawWallets, inc, out, adj, cols] = await Promise.all([
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+    const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+    const summary = computeSummaryFromData(wallets, inc, out, adj, cols);
+    inc.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
+    cols.sort((a, b) => (b.collectedAtCairo !== a.collectedAtCairo ? b.collectedAtCairo.localeCompare(a.collectedAtCairo) : b.id - a.id));
+
+    return {
+      summary: canViewTotals
+        ? summary
+        : {
+            ...summary,
+            totalProfitDuePiasters: 0,
+            totalProfitCollectedPiasters: 0,
+            uncollectedProfitPiasters: 0,
+            overCollectedWarning: false,
+          },
+      incoming: inc,
+      collections: cols,
+      canViewTotals,
+    };
+  },
+
+  async collectProfit(
+    requestedWsId: number | null,
+    body: {
+      idempotencyKey?: string;
+      amountPiasters: number;
+      walletId: number;
+      collectionMethod: string;
+      referenceNumber?: string;
+      notes?: string;
+      collectedAtCairo?: string;
+    }
+  ): Promise<{ collection: ProfitCollection }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.profit.collect']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
+      throw new BusinessError('مبلغ تحصيل الربح يجب أن يكون أكبر من صفر');
+    }
+    const walletSnap = await getDoc(doc(db, 'workspaces', wsKey, 'wallets', String(body.walletId)));
+    if (!walletSnap.exists()) throw new BusinessError('المحفظة المختارة غير موجودة');
+    const wallet = walletSnap.data() as any;
+
+    const nowCairo = getCairoNow().cairoDisplay;
+    const collectedAtCairo = (body.collectedAtCairo || nowCairo).slice(0, 32);
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const nextId = Number(wsSnap.data()?.nextCollectionId || 1);
+        const colDoc: ProfitCollection & { workspaceId: number } = {
+          id: nextId,
+          workspaceId: wsId,
+          collectionCode: padCode('COL', nextId),
+          amountPiasters: body.amountPiasters,
+          walletId: body.walletId,
+          walletName: String(wallet.name || '').slice(0, 120),
+          collectionMethod: (body.collectionMethod || 'سحب أرباح').trim().slice(0, 80),
+          referenceNumber: (body.referenceNumber || '').trim().slice(0, 120),
+          notes: (body.notes || '').trim().slice(0, 1000),
+          collectedAtCairo,
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'profitCollections', String(nextId)), colDoc);
+        tx.update(wsRef, { nextCollectionId: nextId + 1 });
+        return colDoc;
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'profit.collect',
+        targetType: 'profit_collection',
+        targetRef: created.collectionCode,
+        after: { amountPiasters: created.amountPiasters, walletId: created.walletId },
+      });
+      return { collection: created };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/profitCollections`);
+    }
+  },
+
+  async listWallets(requestedWsId: number | null): Promise<{ wallets: WalletRecord[] }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, [
+      'view.wallets',
+      'op.incoming.create',
+      'op.outgoing.create',
+      'op.profit.collect',
+      'view.reports',
+    ]);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const [rawWallets, inc, out, adj, cols] = await Promise.all([
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+    return { wallets: computeWalletsWithStats(rawWallets, inc, out, adj, cols) };
+  },
+
+  async createWallet(
+    requestedWsId: number | null,
+    body: {
+      name: string;
+      walletType: WalletType;
+      bankOrNetwork: string;
+      ownerName: string;
+      accountIdentifier: string;
+      openingBalancePiasters: number;
+    }
+  ): Promise<{ wallet: WalletRecord }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.wallets.manage']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    const name = (body.name || '').trim().slice(0, 120);
+    if (!name) throw new BusinessError('اسم الحساب أو المحفظة مطلوب');
+    if (!VALID_CHANNELS.includes(body.walletType)) throw new BusinessError('نوع الحساب أو المحفظة غير صالح');
+    if (!Number.isInteger(body.openingBalancePiasters)) {
+      throw new BusinessError('الرصيد الافتتاحي غير صالح');
+    }
+
+    const nowCairo = getCairoNow().cairoDisplay;
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const nextId = Number(wsSnap.data()?.nextWalletId || 1);
+        const wDoc = {
+          id: nextId,
+          workspaceId: wsId,
+          name,
+          walletType: body.walletType,
+          bankOrNetwork: (body.bankOrNetwork || '').trim().slice(0, 160),
+          ownerName: (body.ownerName || '').trim().slice(0, 120),
+          accountIdentifier: (body.accountIdentifier || '').trim().slice(0, 200),
+          openingBalancePiasters: body.openingBalancePiasters,
+          isActive: true,
+          createdAtCairo: nowCairo,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'wallets', String(nextId)), wDoc);
+        tx.update(wsRef, { nextWalletId: nextId + 1 });
+        return wDoc;
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'wallet.create',
+        targetType: 'wallet',
+        targetRef: String(created.id),
+        after: { name: created.name, walletType: created.walletType, bankOrNetwork: created.bankOrNetwork },
+      });
+      return {
+        wallet: {
+          ...created,
+          totalIncomingPiasters: 0,
+          totalOutgoingPiasters: 0,
+          totalAdjustmentsPiasters: 0,
+          bookBalancePiasters: created.openingBalancePiasters,
+          collectedProfitPiasters: 0,
+        },
+      };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/wallets`);
+    }
+  },
+
+  async updateWallet(
+    requestedWsId: number | null,
+    id: number,
+    body: {
+      name?: string;
+      walletType?: WalletType;
+      bankOrNetwork?: string;
+      ownerName?: string;
+      accountIdentifier?: string;
+      openingBalancePiasters?: number;
+      isActive?: boolean;
+    }
+  ): Promise<{ wallet: WalletRecord }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.wallets.manage']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const wRef = doc(db, 'workspaces', wsKey, 'wallets', String(id));
+    const snap = await getDoc(wRef);
+    if (!snap.exists()) throw new BusinessError('الحساب غير موجود', 404);
+    const existing = snap.data() as any;
+
+    const nextType = body.walletType ?? existing.walletType;
+    if (!VALID_CHANNELS.includes(nextType)) throw new BusinessError('نوع الحساب غير صالح');
+    const nextName = (body.name ?? existing.name).trim().slice(0, 120);
+    if (!nextName) throw new BusinessError('اسم الحساب مطلوب');
+    const nextOpening =
+      body.openingBalancePiasters !== undefined ? body.openingBalancePiasters : existing.openingBalancePiasters;
+    if (!Number.isInteger(nextOpening)) throw new BusinessError('الرصيد الافتتاحي غير صالح');
+
+    const updated = {
+      id: existing.id,
+      workspaceId: existing.workspaceId,
+      name: nextName,
+      walletType: nextType,
+      bankOrNetwork: (body.bankOrNetwork ?? existing.bankOrNetwork ?? '').trim().slice(0, 160),
+      ownerName: (body.ownerName ?? existing.ownerName ?? '').trim().slice(0, 120),
+      accountIdentifier: (body.accountIdentifier ?? existing.accountIdentifier ?? '').trim().slice(0, 200),
+      openingBalancePiasters: nextOpening,
+      isActive: body.isActive !== undefined ? Boolean(body.isActive) : Boolean(existing.isActive),
+      createdAtCairo: existing.createdAtCairo,
+    };
+
+    try {
+      await setDoc(wRef, updated);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'wallet.update',
+        targetType: 'wallet',
+        targetRef: String(id),
+        before: { name: existing.name, openingBalancePiasters: existing.openingBalancePiasters, isActive: existing.isActive },
+        after: { name: updated.name, openingBalancePiasters: updated.openingBalancePiasters, isActive: updated.isActive },
+      });
+      const { wallets } = await firestoreApi.listWallets(requestedWsId);
+      const found = wallets.find((w) => w.id === id);
+      if (!found) throw new BusinessError('الحساب غير موجود', 404);
+      return { wallet: found };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/wallets/${id}`);
+    }
+  },
+
+  async listRecipients(requestedWsId: number | null): Promise<{ recipients: RecipientRecord[] }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['view.outgoing', 'op.outgoing.create', 'op.recipient.manage', 'view.reports']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const [rawRecs, out] = await Promise.all([fetchRawRecipients(wsId), fetchRawOutgoing(wsId)]);
+    const approvedOut = out.filter((o) => o.status === 'approved' && o.entryKind === 'normal');
+    const recipients: RecipientRecord[] = rawRecs.map((r) => {
+      const matched = approvedOut.filter(
+        (o) => o.recipientName === r.name || (r.phone && o.recipientPhone === r.phone)
+      );
+      return {
+        id: Number(r.id),
+        name: String(r.name),
+        phone: String(r.phone || ''),
+        preferredChannel: r.preferredChannel as TransferChannel,
+        notes: String(r.notes || ''),
+        totalSentPiasters: matched.reduce((a, m) => a + m.amountPiasters, 0),
+        transferCount: matched.length,
+        createdAtCairo: String(r.createdAtCairo || ''),
+      };
+    });
+    return { recipients };
+  },
+
+  async createRecipient(
+    requestedWsId: number | null,
+    body: { name: string; phone: string; preferredChannel: TransferChannel; notes: string }
+  ): Promise<{ recipient: RecipientRecord }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.recipient.manage', 'op.outgoing.create']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const name = (body.name || '').trim().slice(0, 120);
+    if (!name) throw new BusinessError('اسم المستلم مطلوب');
+    const channel = VALID_CHANNELS.includes(body.preferredChannel) ? body.preferredChannel : 'instapay';
+    const nowCairo = getCairoNow().cairoDisplay;
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const nextId = Number(wsSnap.data()?.nextRecipientId || 1);
+        const rDoc = {
+          id: nextId,
+          workspaceId: wsId,
+          name,
+          phone: (body.phone || '').trim().slice(0, 64),
+          preferredChannel: channel,
+          notes: (body.notes || '').trim().slice(0, 500),
+          createdAtCairo: nowCairo,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'recipients', String(nextId)), rDoc);
+        tx.update(wsRef, { nextRecipientId: nextId + 1 });
+        return rDoc;
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'recipient.create',
+        targetType: 'recipient',
+        targetRef: name,
+      });
+      return {
+        recipient: {
+          ...created,
+          totalSentPiasters: 0,
+          transferCount: 0,
+        },
+      };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/recipients`);
+    }
+  },
+
+  async listAdjustments(requestedWsId: number | null): Promise<{ adjustments: ReconciliationAdjustment[] }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['view.wallets', 'view.reports', 'fin.reversal.create', 'fin.adjustment.approve']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const rows = await fetchRawAdjustments(wsId);
+    rows.sort((a, b) => b.id - a.id);
+    return { adjustments: rows };
+  },
+
+  async createAdjustment(
+    requestedWsId: number | null,
+    body: { walletId: number; actualBalancePiasters: number; reason: string; approveImmediately: boolean }
+  ): Promise<{ adjustment: ReconciliationAdjustment }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.reversal.create']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const reason = (body.reason || '').trim().slice(0, 500);
+    if (!reason) throw new BusinessError('يجب كتابة سبب التسوية لتوثيقه في سجل التدقيق');
+    if (!Number.isInteger(body.actualBalancePiasters)) throw new BusinessError('الرصيد الفعلي غير صالح');
+
+    const [settings, rawWallets, inc, out, adj, cols] = await Promise.all([
+      fetchGlobalSettings(),
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+    const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+    const wallet = wallets.find((w) => w.id === body.walletId);
+    if (!wallet) throw new BusinessError('المحفظة غير موجودة', 404);
+
+    const bookAtCheck = wallet.bookBalancePiasters;
+    const diff = body.actualBalancePiasters - bookAtCheck;
+    const canApproveDirectly =
+      !settings.dualApprovalEnabled ||
+      (Boolean(body.approveImmediately) && userHasPermission(actor, 'fin.adjustment.approve'));
+    const status = canApproveDirectly ? 'approved' : 'pending';
+    const nowCairo = getCairoNow().cairoDisplay;
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const nextId = Number(wsSnap.data()?.nextAdjustmentId || 1);
+        const adjDoc: ReconciliationAdjustment & { workspaceId: number } = {
+          id: nextId,
+          workspaceId: wsId,
+          adjustmentCode: padCode('ADJ', nextId),
+          walletId: wallet.id,
+          walletName: wallet.name.slice(0, 120),
+          bookBalanceAtCheckPiasters: bookAtCheck,
+          actualBalancePiasters: body.actualBalancePiasters,
+          differencePiasters: diff,
+          adjustmentPiasters: diff,
+          reason,
+          status,
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+          approvedByUserId: status === 'approved' ? actor.id : null,
+          approvedByUsername: status === 'approved' ? actor.username : null,
+          approvedAtCairo: status === 'approved' ? nowCairo : null,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'reconciliationAdjustments', String(nextId)), adjDoc);
+        tx.update(wsRef, { nextAdjustmentId: nextId + 1 });
+        return adjDoc;
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: status === 'approved' ? 'reconciliation.create_approved' : 'reconciliation.create_pending',
+        targetType: 'reconciliation_adjustment',
+        targetRef: created.adjustmentCode,
+        after: { walletId: wallet.id, adjustmentPiasters: diff, status },
+        reason,
+      });
+      return { adjustment: created };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/reconciliationAdjustments`);
+    }
+  },
+
+  async approveAdjustment(
+    requestedWsId: number | null,
+    id: number
+  ): Promise<{ adjustment: ReconciliationAdjustment }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.adjustment.approve']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const adjRef = doc(db, 'workspaces', wsKey, 'reconciliationAdjustments', String(id));
+    const snap = await getDoc(adjRef);
+    if (!snap.exists()) throw new BusinessError('التسوية غير موجودة', 404);
+    const existing = snap.data() as any;
+    if (existing.status === 'approved') throw new BusinessError('التسوية معتمدة بالفعل');
+    const nowCairo = getCairoNow().cairoDisplay;
+    const updated: ReconciliationAdjustment & { workspaceId: number } = {
+      ...existing,
+      workspaceId: wsId,
+      status: 'approved',
+      approvedByUserId: actor.id,
+      approvedByUsername: actor.username,
+      approvedAtCairo: nowCairo,
+    };
+    try {
+      await setDoc(adjRef, updated);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'reconciliation.approve',
+        targetType: 'reconciliation_adjustment',
+        targetRef: existing.adjustmentCode,
+        before: { status: 'pending' },
+        after: { status: 'approved', adjustmentPiasters: existing.adjustmentPiasters },
+      });
+      return { adjustment: updated };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/reconciliationAdjustments/${id}`);
+    }
+  },
+
+  async listAuditLogs(requestedWsId: number | null): Promise<{ logs: AuditLogEntry[] }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['view.audit']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const path = `workspaces/${wsDocId(wsId)}/auditLogs`;
+    try {
+      const q = query(collection(db, path), orderBy('id', 'desc'), limit(300));
+      const snap = await getDocs(q);
+      return { logs: snap.docs.map((d) => d.data() as AuditLogEntry) };
+    } catch (err) {
+      throwWrapped(err, OperationType.LIST, path);
+    }
+  },
+
+  async listUsers(): Promise<{
+    users: (AuthUser & {
+      branchStats?: {
+        walletCount: number;
+        bookBalancePiasters: number;
+        incomingPiasters: number;
+        outgoingPiasters: number;
+      };
+    })[];
+  }> {
+    const actor = await getCurrentActorDoc();
+    if (actor.accountScope !== 'shared_main') {
+      throw new BusinessError('إدارة المشرفين متاحة للمدير العام ضمن الحساب الرئيسي فقط', 403);
+    }
+    assertPerm(actor, ['admin.users.create', 'admin.users.permissions', 'admin.users.toggle']);
+    try {
+      const snap = await getDocs(query(collection(db, 'users'), limit(150)));
+      const rawUsers = snap.docs.map((d) => mapUserDoc(d.data()));
+      rawUsers.sort((a, b) => a.id - b.id);
+
+      const isolatedIds = [...new Set(rawUsers.filter((u) => u.accountScope === 'isolated_branch').map((u) => u.workspaceId))];
+      const statsMap = new Map<
+        number,
+        { walletCount: number; bookBalancePiasters: number; incomingPiasters: number; outgoingPiasters: number }
+      >();
+
+      await Promise.all(
+        isolatedIds.map(async (wid) => {
+          const [rawWallets, inc, out, adj, cols] = await Promise.all([
+            fetchRawWallets(wid),
+            fetchRawIncoming(wid),
+            fetchRawOutgoing(wid),
+            fetchRawAdjustments(wid),
+            fetchRawCollections(wid),
+          ]);
+          const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+          const summary = computeSummaryFromData(wallets, inc, out, adj, cols);
+          statsMap.set(wid, {
+            walletCount: wallets.length,
+            bookBalancePiasters: summary.availableBookBalancePiasters,
+            incomingPiasters: summary.totalIncomingPiasters,
+            outgoingPiasters: summary.totalOutgoingPiasters,
+          });
+        })
+      );
+
+      return {
+        users: rawUsers.map((u) =>
+          u.accountScope === 'isolated_branch' ? { ...u, branchStats: statsMap.get(u.workspaceId) } : u
+        ),
+      };
+    } catch (err) {
+      throwWrapped(err, OperationType.LIST, 'users');
+    }
+  },
+
+  async createUser(body: {
+    username: string;
+    fullName: string;
+    contactInfo: string;
+    password: string;
+    mustChangePassword: boolean;
+    accountScope: AccountScope;
+    permissions: PermissionKey[];
+  }): Promise<{ user: AuthUser }> {
+    const actor = await getCurrentActorDoc();
+    if (actor.accountScope !== 'shared_main' || !actor.isSuperAdmin) {
+      throw new BusinessError('إضافة المشرفين متاحة للمدير العام فقط', 403);
+    }
+    assertPerm(actor, ['admin.users.create']);
+
+    const username = (body.username || '').trim();
+    const fullName = (body.fullName || '').trim().slice(0, 120);
+    const contactInfo = (body.contactInfo || '').trim().slice(0, 200);
+    const password = body.password || '';
+    const accountScope: AccountScope = body.accountScope === 'isolated_branch' ? 'isolated_branch' : 'shared_main';
+
+    if (!/^[a-zA-Z0-9_.\-]{3,50}$/.test(username)) {
+      throw new BusinessError('اسم المستخدم يجب أن يكون 3 أحرف على الأقل (أحرف إنجليزية وأرقام فقط)');
+    }
+    if (!fullName) throw new BusinessError('الاسم الكامل مطلوب');
+    if (password.length < 6) throw new BusinessError('كلمة المرور يجب أن تكون 6 أحرف على الأقل');
+
+    const existingSnap = await getDocs(query(collection(db, 'users'), limit(150)));
+    if (existingSnap.docs.some((d) => String(d.data()?.username || '').toLowerCase() === username.toLowerCase())) {
+      throw new BusinessError('اسم المستخدم مستخدم بالفعل', 409);
+    }
+
+    const validSet = new Set<string>(ALL_PERMISSION_KEYS);
+    let requestedPerms = Array.isArray(body.permissions)
+      ? body.permissions.filter((p) => validSet.has(p))
+      : [];
+    if (accountScope === 'isolated_branch') {
+      requestedPerms = requestedPerms.filter((p) => !p.startsWith('admin.'));
+    }
+
+    // Create Firebase Auth account on isolated secondary app so Super Admin session stays signed in
+    const secAppName = `sup-creator-${Date.now()}`;
+    const secApp = initializeApp(firebaseConfig, secAppName);
+    const secAuth = getAuth(secApp);
+    let newUid: string;
+    try {
+      const cred = await createUserWithEmailAndPassword(secAuth, usernameToAuthEmail(username), password);
+      newUid = cred.user.uid;
+      await signOut(secAuth).catch(() => {});
+    } catch (err) {
+      mapFirebaseAuthError(err);
+    } finally {
+      await deleteApp(secApp).catch(() => {});
+    }
+
+    const nowCairo = getCairoNow().cairoDisplay;
+    const metaRef = doc(db, 'system', 'meta');
+
+    try {
+      const createdUser = await runTransaction(db, async (tx) => {
+        const metaSnap = await tx.get(metaRef);
+        const metaData = metaSnap.exists()
+          ? (metaSnap.data() as any)
+          : { nextUserNumericId: 2, nextWorkspaceId: 2 };
+        const numericId = Number(metaData.nextUserNumericId || 2);
+        const nextWsId = Number(metaData.nextWorkspaceId || 2);
+        const targetWorkspaceId = accountScope === 'isolated_branch' ? nextWsId : 1;
+
+        const userDoc = {
+          uid: newUid,
+          numericId,
+          username,
+          fullName,
+          contactInfo,
+          isSuperAdmin: false,
+          isActive: true,
+          mustChangePassword: Boolean(body.mustChangePassword),
+          accountScope,
+          workspaceId: targetWorkspaceId,
+          permissions: requestedPerms,
+          lastLoginCairo: '',
+          createdAtCairo: nowCairo,
+        };
+
+        tx.set(doc(db, 'users', newUid), userDoc);
+        tx.set(metaRef, {
+          nextUserNumericId: numericId + 1,
+          nextWorkspaceId: accountScope === 'isolated_branch' ? nextWsId + 1 : nextWsId,
+        });
+
+        if (accountScope === 'isolated_branch') {
+          const branchWsKey = wsDocId(targetWorkspaceId);
+          tx.set(doc(db, 'workspaces', branchWsKey), {
+            workspaceId: targetWorkspaceId,
+            name: `فرع ${fullName}`.slice(0, 120),
+            ownerUid: newUid,
+            nextWalletId: 2,
+            nextRecipientId: 1,
+            nextIncomingId: 1,
+            nextOutgoingId: 1,
+            nextCollectionId: 1,
+            nextAdjustmentId: 1,
+            nextAuditLogId: 1,
+            createdAtCairo: nowCairo,
+          });
+          tx.set(doc(db, 'workspaces', branchWsKey, 'wallets', '1'), {
+            id: 1,
+            workspaceId: targetWorkspaceId,
+            name: `خزنة الفرع - ${fullName}`.slice(0, 120),
+            walletType: 'other',
+            bankOrNetwork: '',
+            ownerName: fullName,
+            accountIdentifier: '',
+            openingBalancePiasters: 0,
+            isActive: true,
+            createdAtCairo: nowCairo,
+          });
+        }
+
+        return mapUserDoc(userDoc);
+      });
+
+      await appendAuditLog({
+        workspaceId: 1,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'user.create',
+        targetType: 'user',
+        targetRef: username,
+        after: { accountScope, workspaceId: createdUser.workspaceId, permissions: requestedPerms },
+      });
+      return { user: createdUser };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `users/${newUid}`);
+    }
+  },
+
+  async updateUserPermissions(id: number, permissions: PermissionKey[]): Promise<{ user: AuthUser }> {
+    const actor = await getCurrentActorDoc();
+    if (actor.accountScope !== 'shared_main') {
+      throw new BusinessError('إدارة صلاحيات المشرفين متاحة في الحساب الرئيسي فقط', 403);
+    }
+    assertPerm(actor, ['admin.users.permissions']);
+    const snap = await getDocs(query(collection(db, 'users'), limit(150)));
+    const targetSnap = snap.docs.find((d) => Number(d.data()?.numericId) === id);
+    if (!targetSnap) throw new BusinessError('المستخدم غير موجود', 404);
+    const targetData = targetSnap.data() as any;
+    if (targetData.isSuperAdmin) {
+      throw new BusinessError('صلاحيات المدير الرئيسي ثابتة ولا يمكن تقليصها');
+    }
+    const validSet = new Set<string>(ALL_PERMISSION_KEYS);
+    let cleanPerms = Array.isArray(permissions) ? permissions.filter((p) => validSet.has(p)) : [];
+    if (targetData.accountScope === 'isolated_branch') {
+      cleanPerms = cleanPerms.filter((p) => !p.startsWith('admin.'));
+    }
+
+    try {
+      await updateDoc(doc(db, 'users', targetSnap.id), { permissions: cleanPerms });
+      await appendAuditLog({
+        workspaceId: 1,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'user.update_permissions',
+        targetType: 'user',
+        targetRef: targetData.username,
+        before: { permissions: targetData.permissions },
+        after: { permissions: cleanPerms },
+      });
+      return { user: mapUserDoc({ ...targetData, permissions: cleanPerms }) };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `users/${targetSnap.id}`);
+    }
+  },
+
+  async updateUserStatus(id: number, isActive: boolean): Promise<{ user: AuthUser }> {
+    const actor = await getCurrentActorDoc();
+    if (actor.accountScope !== 'shared_main') {
+      throw new BusinessError('تفعيل أو إيقاف الحسابات متاح في الحساب الرئيسي فقط', 403);
+    }
+    assertPerm(actor, ['admin.users.toggle']);
+    const snap = await getDocs(query(collection(db, 'users'), limit(150)));
+    const targetSnap = snap.docs.find((d) => Number(d.data()?.numericId) === id);
+    if (!targetSnap) throw new BusinessError('المستخدم غير موجود', 404);
+    const targetData = targetSnap.data() as any;
+    if (targetData.isSuperAdmin) throw new BusinessError('لا يمكن إيقاف حساب المدير الرئيسي');
+
+    try {
+      await updateDoc(doc(db, 'users', targetSnap.id), { isActive: Boolean(isActive) });
+      await appendAuditLog({
+        workspaceId: 1,
+        userId: actor.id,
+        username: actor.username,
+        actionType: isActive ? 'user.enable' : 'user.disable',
+        targetType: 'user',
+        targetRef: targetData.username,
+      });
+      return { user: mapUserDoc({ ...targetData, isActive: Boolean(isActive) }) };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `users/${targetSnap.id}`);
+    }
+  },
+
+  async resetUserPassword(_id: number, _newPassword: string): Promise<{ ok: boolean }> {
+    await getCurrentActorDoc();
+    throw new BusinessError(
+      'لأمان الحسابات السحابية، لا يمكن تغيير كلمة مرور مشرف آخر من المتصفح مباشرة. يمكنك إيقاف الحساب من هنا أو إدارة كلمات المرور من قسم Authentication في Firebase Console.',
+      400
+    );
+  },
+
+  async exportBackup(requestedWsId: number | null): Promise<{ backup: any }> {
+    const actor = await getCurrentActorDoc();
+    if (actor.accountScope !== 'shared_main' || !actor.isSuperAdmin) {
+      throw new BusinessError('إدارة النسخ الاحتياطية متاحة للمدير العام فقط', 403);
+    }
+    assertPerm(actor, ['admin.backups']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const [settings, wallets, recipients, incomingTransactions, outgoingTransactions, profitCollections, reconciliationAdjustments, auditRes] =
+      await Promise.all([
+        fetchGlobalSettings(),
+        fetchRawWallets(wsId),
+        fetchRawRecipients(wsId),
+        fetchRawIncoming(wsId),
+        fetchRawOutgoing(wsId),
+        fetchRawCollections(wsId),
+        fetchRawAdjustments(wsId),
+        firestoreApi.listAuditLogs(wsId),
+      ]);
+
+    const data = {
+      workspaceId: wsId,
+      settings,
+      wallets,
+      recipients,
+      incomingTransactions,
+      outgoingTransactions,
+      profitCollections,
+      reconciliationAdjustments,
+      auditLogs: auditRes.logs,
+    };
+
+    const json = JSON.stringify(data);
+    const buf = new TextEncoder().encode(json);
+    const hashBuf = await crypto.subtle.digest('SHA-256', buf);
+    const checksum = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    await appendAuditLog({
+      workspaceId: wsId,
+      userId: actor.id,
+      username: actor.username,
+      actionType: 'backup.export',
+      targetType: 'system',
+      targetRef: wsDocId(wsId),
+    });
+
+    return {
+      backup: {
+        version: '2.0-firestore',
+        exportedAtCairo: getCairoNow().cairoDisplay,
+        checksumSha256: checksum,
+        data,
+      },
+    };
+  },
+
+  async testRestoreBackup(backup: any): Promise<{ valid: boolean; checksumMatch: boolean; counts: Record<string, number> }> {
+    const actor = await getCurrentActorDoc();
+    if (actor.accountScope !== 'shared_main') {
+      throw new BusinessError('اختبار الاستعادة متاح للإدارة الرئيسية فقط', 403);
+    }
+    assertPerm(actor, ['admin.backups']);
+    if (!backup || typeof backup !== 'object' || !backup.data) {
+      throw new BusinessError('ملف النسخة الاحتياطية غير صالح');
+    }
+    const json = JSON.stringify(backup.data);
+    const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(json));
+    const actualChecksum = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const checksumMatch = actualChecksum === backup.checksumSha256;
+    const d = backup.data;
+    const counts = {
+      wallets: Array.isArray(d.wallets) ? d.wallets.length : 0,
+      recipients: Array.isArray(d.recipients) ? d.recipients.length : 0,
+      incomingTransactions: Array.isArray(d.incomingTransactions) ? d.incomingTransactions.length : 0,
+      outgoingTransactions: Array.isArray(d.outgoingTransactions) ? d.outgoingTransactions.length : 0,
+      profitCollections: Array.isArray(d.profitCollections) ? d.profitCollections.length : 0,
+      reconciliationAdjustments: Array.isArray(d.reconciliationAdjustments) ? d.reconciliationAdjustments.length : 0,
+    };
+    return { valid: checksumMatch, checksumMatch, counts };
+  },
+
+  async restoreBackup(
+    requestedWsId: number | null,
+    backup: any
+  ): Promise<{ ok: boolean; token: string | null; user: AuthUser | null }> {
+    const actor = await getCurrentActorDoc();
+    if (!actor.isSuperAdmin || actor.accountScope !== 'shared_main') {
+      throw new BusinessError('استعادة النسخة الاحتياطية الكاملة متاحة للمدير الرئيسي فقط', 403);
+    }
+    assertPerm(actor, ['admin.backups']);
+    const check = await firestoreApi.testRestoreBackup(backup);
+    if (!check.checksumMatch) {
+      throw new BusinessError('فشل التحقق من سلامة النسخة الاحتياطية (Checksum mismatch)');
+    }
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const d = backup.data;
+
+    const subCols = [
+      'wallets',
+      'recipients',
+      'incomingTransactions',
+      'outgoingTransactions',
+      'profitCollections',
+      'reconciliationAdjustments',
+      'auditLogs',
+    ] as const;
+
+    // Clear existing docs in workspace subcollections
+    for (const sub of subCols) {
+      const snap = await getDocs(collection(db, 'workspaces', wsKey, sub));
+      if (!snap.empty) {
+        const batch = writeBatch(db);
+        snap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+        await batch.commit();
+      }
+    }
+
+    const writeCollectionDocs = async (sub: string, items: any[], keyField = 'id') => {
+      if (!Array.isArray(items) || items.length === 0) return;
+      for (let i = 0; i < items.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const item of items.slice(i, i + 400)) {
+          const docId = String(item[keyField]);
+          batch.set(doc(db, 'workspaces', wsKey, sub, docId), { ...item, workspaceId: wsId });
+        }
+        await batch.commit();
+      }
+    };
+
+    await writeCollectionDocs('wallets', d.wallets || []);
+    await writeCollectionDocs('recipients', d.recipients || []);
+    await writeCollectionDocs('incomingTransactions', d.incomingTransactions || []);
+    await writeCollectionDocs('outgoingTransactions', d.outgoingTransactions || []);
+    await writeCollectionDocs('profitCollections', d.profitCollections || []);
+    await writeCollectionDocs('reconciliationAdjustments', d.reconciliationAdjustments || []);
+
+    const maxId = (arr: any[]) => (Array.isArray(arr) ? arr.reduce((m, x) => Math.max(m, Number(x.id || 0)), 0) : 0);
+    await updateDoc(doc(db, 'workspaces', wsKey), {
+      nextWalletId: maxId(d.wallets) + 1,
+      nextRecipientId: maxId(d.recipients) + 1,
+      nextIncomingId: maxId(d.incomingTransactions) + 1,
+      nextOutgoingId: maxId(d.outgoingTransactions) + 1,
+      nextCollectionId: maxId(d.profitCollections) + 1,
+      nextAdjustmentId: maxId(d.reconciliationAdjustments) + 1,
+      nextAuditLogId: 1,
+    });
+
+    if (d.settings) {
+      await setDoc(doc(db, 'settings', 'global'), {
+        defaultProfitPercentThousandths: Number(d.settings.defaultProfitPercentThousandths ?? 2500),
+        dualApprovalEnabled: Boolean(d.settings.dualApprovalEnabled),
+        roundingRuleDoc: String(d.settings.roundingRuleDoc || ''),
+        updatedAtCairo: getCairoNow().cairoDisplay,
+      });
+    }
+
+    await appendAuditLog({
+      workspaceId: wsId,
+      userId: actor.id,
+      username: actor.username,
+      actionType: 'backup.restore',
+      targetType: 'system',
+      targetRef: wsKey,
+      after: check.counts,
+    });
+
+    return { ok: true, token: actor.uid, user: actor };
+  },
+};

@@ -1,4 +1,5 @@
 import type {
+  AccountScope,
   AppSettings,
   AuditLogEntry,
   AuthUser,
@@ -14,6 +15,7 @@ import type {
   WalletType,
 } from '../shared/types.ts';
 import type { PermissionKey } from '../shared/permissions.ts';
+import { firestoreApi } from './firestoreAccounting.ts';
 
 let memoryToken: string | null = null;
 let activeWorkspaceId: number | null = null;
@@ -35,56 +37,28 @@ export function getActiveWorkspaceId(): number | null {
   return activeWorkspaceId;
 }
 
-const API_BASE = ((import.meta as any).env?.VITE_API_BASE_URL || '').toString().trim().replace(/\/+$/, '');
-
-async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...((options.headers as Record<string, string>) || {}),
-  };
-  if (memoryToken) {
-    headers['Authorization'] = `Bearer ${memoryToken}`;
-  }
-  if (activeWorkspaceId && activeWorkspaceId > 0) {
-    headers['X-Workspace-Id'] = String(activeWorkspaceId);
-  }
-
-  const targetUrl = API_BASE && url.startsWith('/') ? `${API_BASE}${url}` : url;
-  const res = await fetch(targetUrl, { ...options, headers });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(data.error || 'حدث خطأ أثناء الاتصال بالخادم') as Error & {
-      status?: number;
-      mustChangePassword?: boolean;
-    };
-    err.status = res.status;
-    err.mustChangePassword = Boolean(data.mustChangePassword);
-    throw err;
-  }
-  return data as T;
-}
-
 export const api = {
-  authStatus: () => request<{ needsBootstrap: boolean; defaultUsername: string }>('/api/auth/status'),
+  authStatus: () => firestoreApi.authStatus(),
   bootstrapAdmin: (body: { username: string; fullName: string; password: string }) =>
-    request<{ token: string; user: AuthUser }>('/api/auth/bootstrap', { method: 'POST', body: JSON.stringify(body) }),
-  login: (username: string, password: string) =>
-    request<{ token: string; user: AuthUser }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
-  me: () => request<{ user: AuthUser }>('/api/auth/me'),
+    firestoreApi.bootstrapAdmin(body),
+  login: (username: string, password: string) => firestoreApi.login(username, password),
+  me: () => firestoreApi.me(),
   changePassword: (currentPassword: string, newPassword: string) =>
-    request<{ user: AuthUser }>('/api/auth/change-password', {
-      method: 'POST',
-      body: JSON.stringify({ currentPassword, newPassword }),
-    }),
-  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+    firestoreApi.changePassword(currentPassword, newPassword),
+  logout: () => firestoreApi.logout(),
 
-  dashboard: () =>
-    request<{ summary: DashboardSummary; canViewProfitTotals: boolean; settings: AppSettings; wallets: WalletRecord[] }>('/api/dashboard'),
-  getSettings: () => request<{ settings: AppSettings }>('/api/settings'),
+  dashboard: (): Promise<{
+    summary: DashboardSummary;
+    canViewProfitTotals: boolean;
+    settings: AppSettings;
+    wallets: WalletRecord[];
+  }> => firestoreApi.dashboard(activeWorkspaceId),
+  getSettings: (): Promise<{ settings: AppSettings }> => firestoreApi.getSettings(),
   updateSettings: (body: { defaultProfitPercentThousandths?: number; dualApprovalEnabled?: boolean }) =>
-    request<{ settings: AppSettings }>('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),
+    firestoreApi.updateSettings(body),
 
-  listIncoming: () => request<{ transactions: IncomingTransaction[] }>('/api/incoming'),
+  listIncoming: (): Promise<{ transactions: IncomingTransaction[] }> =>
+    firestoreApi.listIncoming(activeWorkspaceId),
   createIncoming: (body: {
     idempotencyKey: string;
     amountPiasters: number;
@@ -101,7 +75,7 @@ export const api = {
     profitFixedPiasters?: number | null;
     noProfitReason?: string | null;
     approveImmediately: boolean;
-  }) => request<{ transaction: IncomingTransaction }>('/api/incoming', { method: 'POST', body: JSON.stringify(body) }),
+  }) => firestoreApi.createIncoming(activeWorkspaceId, body),
   updateIncomingPending: (
     id: number,
     body: {
@@ -118,8 +92,8 @@ export const api = {
       profitFixedPiasters?: number | null;
       noProfitReason?: string | null;
     }
-  ) => request<{ transaction: IncomingTransaction }>(`/api/incoming/${id}/pending`, { method: 'PATCH', body: JSON.stringify(body) }),
-  approveIncoming: (id: number) => request<{ transaction: IncomingTransaction }>(`/api/incoming/${id}/approve`, { method: 'POST' }),
+  ) => firestoreApi.updateIncomingPending(activeWorkspaceId, id, body),
+  approveIncoming: (id: number) => firestoreApi.approveIncoming(activeWorkspaceId, id),
   editIncomingProfit: (
     id: number,
     body: {
@@ -129,11 +103,12 @@ export const api = {
       noProfitReason?: string | null;
       reason: string;
     }
-  ) => request<{ transaction: IncomingTransaction }>(`/api/incoming/${id}/profit`, { method: 'POST', body: JSON.stringify(body) }),
+  ) => firestoreApi.editIncomingProfit(activeWorkspaceId, id, body),
   reverseIncoming: (id: number, reason: string) =>
-    request<{ transaction: IncomingTransaction }>(`/api/incoming/${id}/reverse`, { method: 'POST', body: JSON.stringify({ reason }) }),
+    firestoreApi.reverseIncoming(activeWorkspaceId, id, reason),
 
-  listOutgoing: () => request<{ transactions: OutgoingTransaction[] }>('/api/outgoing'),
+  listOutgoing: (): Promise<{ transactions: OutgoingTransaction[] }> =>
+    firestoreApi.listOutgoing(activeWorkspaceId),
   createOutgoing: (body: {
     idempotencyKey: string;
     amountPiasters: number;
@@ -146,18 +121,17 @@ export const api = {
     attachmentData?: string | null;
     notes?: string;
     approveImmediately: boolean;
-  }) => request<{ transaction: OutgoingTransaction }>('/api/outgoing', { method: 'POST', body: JSON.stringify(body) }),
-  approveOutgoing: (id: number) => request<{ transaction: OutgoingTransaction }>(`/api/outgoing/${id}/approve`, { method: 'POST' }),
+  }) => firestoreApi.createOutgoing(activeWorkspaceId, body),
+  approveOutgoing: (id: number) => firestoreApi.approveOutgoing(activeWorkspaceId, id),
   reverseOutgoing: (id: number, reason: string) =>
-    request<{ transaction: OutgoingTransaction }>(`/api/outgoing/${id}/reverse`, { method: 'POST', body: JSON.stringify({ reason }) }),
+    firestoreApi.reverseOutgoing(activeWorkspaceId, id, reason),
 
-  listProfits: () =>
-    request<{
-      summary: DashboardSummary;
-      incoming: IncomingTransaction[];
-      collections: ProfitCollection[];
-      canViewTotals: boolean;
-    }>('/api/profits'),
+  listProfits: (): Promise<{
+    summary: DashboardSummary;
+    incoming: IncomingTransaction[];
+    collections: ProfitCollection[];
+    canViewTotals: boolean;
+  }> => firestoreApi.listProfits(activeWorkspaceId),
   collectProfit: (body: {
     idempotencyKey: string;
     amountPiasters: number;
@@ -166,9 +140,9 @@ export const api = {
     referenceNumber?: string;
     notes?: string;
     collectedAtCairo?: string;
-  }) => request<{ collection: ProfitCollection }>('/api/profits/collect', { method: 'POST', body: JSON.stringify(body) }),
+  }) => firestoreApi.collectProfit(activeWorkspaceId, body),
 
-  listWallets: () => request<{ wallets: WalletRecord[] }>('/api/wallets'),
+  listWallets: (): Promise<{ wallets: WalletRecord[] }> => firestoreApi.listWallets(activeWorkspaceId),
   createWallet: (body: {
     name: string;
     walletType: WalletType;
@@ -176,7 +150,7 @@ export const api = {
     ownerName: string;
     accountIdentifier: string;
     openingBalancePiasters: number;
-  }) => request<{ wallet: WalletRecord }>('/api/wallets', { method: 'POST', body: JSON.stringify(body) }),
+  }) => firestoreApi.createWallet(activeWorkspaceId, body),
   updateWallet: (
     id: number,
     body: {
@@ -188,55 +162,57 @@ export const api = {
       openingBalancePiasters?: number;
       isActive?: boolean;
     }
-  ) => request<{ wallet: WalletRecord }>(`/api/wallets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  ) => firestoreApi.updateWallet(activeWorkspaceId, id, body),
 
-  listRecipients: () => request<{ recipients: RecipientRecord[] }>('/api/recipients'),
-  createRecipient: (body: { name: string; phone: string; preferredChannel: TransferChannel; notes: string }) =>
-    request<{ recipient: RecipientRecord }>('/api/recipients', { method: 'POST', body: JSON.stringify(body) }),
+  listRecipients: (): Promise<{ recipients: RecipientRecord[] }> =>
+    firestoreApi.listRecipients(activeWorkspaceId),
+  createRecipient: (body: {
+    name: string;
+    phone: string;
+    preferredChannel: TransferChannel;
+    notes: string;
+  }) => firestoreApi.createRecipient(activeWorkspaceId, body),
 
-  listAdjustments: () => request<{ adjustments: ReconciliationAdjustment[] }>('/api/adjustments'),
-  createAdjustment: (body: { walletId: number; actualBalancePiasters: number; reason: string; approveImmediately: boolean }) =>
-    request<{ adjustment: ReconciliationAdjustment }>('/api/adjustments', { method: 'POST', body: JSON.stringify(body) }),
-  approveAdjustment: (id: number) => request<{ adjustment: ReconciliationAdjustment }>(`/api/adjustments/${id}/approve`, { method: 'POST' }),
+  listAdjustments: (): Promise<{ adjustments: ReconciliationAdjustment[] }> =>
+    firestoreApi.listAdjustments(activeWorkspaceId),
+  createAdjustment: (body: {
+    walletId: number;
+    actualBalancePiasters: number;
+    reason: string;
+    approveImmediately: boolean;
+  }) => firestoreApi.createAdjustment(activeWorkspaceId, body),
+  approveAdjustment: (id: number) => firestoreApi.approveAdjustment(activeWorkspaceId, id),
 
-  listAuditLogs: () => request<{ logs: AuditLogEntry[] }>('/api/audit-logs'),
+  listAuditLogs: (): Promise<{ logs: AuditLogEntry[] }> =>
+    firestoreApi.listAuditLogs(activeWorkspaceId),
 
-  listUsers: () =>
-    request<{
-      users: (AuthUser & {
-        branchStats?: {
-          walletCount: number;
-          bookBalancePiasters: number;
-          incomingPiasters: number;
-          outgoingPiasters: number;
-        };
-      })[];
-    }>('/api/users'),
+  listUsers: (): Promise<{
+    users: (AuthUser & {
+      branchStats?: {
+        walletCount: number;
+        bookBalancePiasters: number;
+        incomingPiasters: number;
+        outgoingPiasters: number;
+      };
+    })[];
+  }> => firestoreApi.listUsers(),
   createUser: (body: {
     username: string;
     fullName: string;
     contactInfo: string;
     password: string;
     mustChangePassword: boolean;
-    accountScope: 'shared_main' | 'isolated_branch';
+    accountScope: AccountScope;
     permissions: PermissionKey[];
-  }) => request<{ user: AuthUser }>('/api/users', { method: 'POST', body: JSON.stringify(body) }),
+  }) => firestoreApi.createUser(body),
   updateUserPermissions: (id: number, permissions: PermissionKey[]) =>
-    request<{ user: AuthUser }>(`/api/users/${id}/permissions`, { method: 'PATCH', body: JSON.stringify({ permissions }) }),
+    firestoreApi.updateUserPermissions(id, permissions),
   updateUserStatus: (id: number, isActive: boolean) =>
-    request<{ user: AuthUser }>(`/api/users/${id}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
+    firestoreApi.updateUserStatus(id, isActive),
   resetUserPassword: (id: number, newPassword: string) =>
-    request<{ ok: boolean }>(`/api/users/${id}/reset-password`, { method: 'POST', body: JSON.stringify({ newPassword }) }),
+    firestoreApi.resetUserPassword(id, newPassword),
 
-  exportBackup: () => request<{ backup: any }>('/api/backups/export'),
-  testRestoreBackup: (backup: any) =>
-    request<{ valid: boolean; checksumMatch: boolean; counts: Record<string, number> }>('/api/backups/test-restore', {
-      method: 'POST',
-      body: JSON.stringify({ backup }),
-    }),
-  restoreBackup: (backup: any) =>
-    request<{ ok: boolean; token: string | null; user: AuthUser | null }>('/api/backups/restore', {
-      method: 'POST',
-      body: JSON.stringify({ backup }),
-    }),
+  exportBackup: () => firestoreApi.exportBackup(activeWorkspaceId),
+  testRestoreBackup: (backup: any) => firestoreApi.testRestoreBackup(backup),
+  restoreBackup: (backup: any) => firestoreApi.restoreBackup(activeWorkspaceId, backup),
 };

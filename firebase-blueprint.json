@@ -1,0 +1,309 @@
+{
+  "entities": {
+    "SystemBootstrap": {
+      "title": "SystemBootstrap",
+      "description": "One-time initialization sentinel indicating whether the super admin account has been configured.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean" },
+        "defaultUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["initialized", "defaultUsername", "createdAtCairo"]
+    },
+    "SystemMeta": {
+      "title": "SystemMeta",
+      "description": "Global counters for allocating numeric user IDs and isolated branch workspace IDs.",
+      "type": "object",
+      "properties": {
+        "nextUserNumericId": { "type": "integer" },
+        "nextWorkspaceId": { "type": "integer" }
+      },
+      "required": ["nextUserNumericId", "nextWorkspaceId"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global accounting defaults and dual approval configuration.",
+      "type": "object",
+      "properties": {
+        "defaultProfitPercentThousandths": { "type": "integer" },
+        "dualApprovalEnabled": { "type": "boolean" },
+        "roundingRuleDoc": { "type": "string", "maxLength": 500 },
+        "updatedAtCairo": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["defaultProfitPercentThousandths", "dualApprovalEnabled", "roundingRuleDoc"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Supervisor or super admin account profile, workspace scope, and granular permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "numericId": { "type": "integer" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "contactInfo": { "type": "string", "maxLength": 200 },
+        "isSuperAdmin": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "mustChangePassword": { "type": "boolean" },
+        "accountScope": { "type": "string", "enum": ["shared_main", "isolated_branch"] },
+        "workspaceId": { "type": "integer" },
+        "permissions": { "type": "array" },
+        "lastLoginCairo": { "type": "string", "maxLength": 32 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["uid", "numericId", "username", "fullName", "contactInfo", "isSuperAdmin", "isActive", "mustChangePassword", "accountScope", "workspaceId", "permissions", "lastLoginCairo", "createdAtCairo"]
+    },
+    "WorkspaceMeta": {
+      "title": "WorkspaceMeta",
+      "description": "Isolated accounting ledger workspace with per-workspace sequential ID counters.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nextWalletId": { "type": "integer" },
+        "nextRecipientId": { "type": "integer" },
+        "nextIncomingId": { "type": "integer" },
+        "nextOutgoingId": { "type": "integer" },
+        "nextCollectionId": { "type": "integer" },
+        "nextAdjustmentId": { "type": "integer" },
+        "nextAuditLogId": { "type": "integer" },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["workspaceId", "name", "ownerUid", "nextWalletId", "nextRecipientId", "nextIncomingId", "nextOutgoingId", "nextCollectionId", "nextAdjustmentId", "nextAuditLogId", "createdAtCairo"]
+    },
+    "Wallet": {
+      "title": "Wallet",
+      "description": "Bank account, USDT crypto wallet, InstaPay, or mobile cash wallet inside a workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "workspaceId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "walletType": { "type": "string", "enum": ["instapay", "vodafone_cash", "orange_cash", "etisalat_cash", "bank_account", "usdt", "other"] },
+        "bankOrNetwork": { "type": "string", "maxLength": 160 },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "accountIdentifier": { "type": "string", "maxLength": 200 },
+        "openingBalancePiasters": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["id", "workspaceId", "name", "walletType", "bankOrNetwork", "ownerName", "accountIdentifier", "openingBalancePiasters", "isActive", "createdAtCairo"]
+    },
+    "Recipient": {
+      "title": "Recipient",
+      "description": "Saved outgoing transfer recipient inside a workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "workspaceId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 64 },
+        "preferredChannel": { "type": "string", "enum": ["instapay", "vodafone_cash", "orange_cash", "etisalat_cash", "bank_account", "usdt", "other"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["id", "workspaceId", "name", "phone", "preferredChannel", "notes", "createdAtCairo"]
+    },
+    "IncomingTransaction": {
+      "title": "IncomingTransaction",
+      "description": "Incoming transfer record with independent per-transaction profit calculation in integer piasters.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "workspaceId": { "type": "integer" },
+        "txCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "entryKind": { "type": "string", "enum": ["normal", "reversal"] },
+        "reversedTxId": { "type": ["integer", "null"] },
+        "reversalReason": { "type": ["string", "null"], "maxLength": 300 },
+        "hasReversal": { "type": "boolean" },
+        "amountPiasters": { "type": "integer" },
+        "txDateCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "channel": { "type": "string", "enum": ["instapay", "vodafone_cash", "orange_cash", "etisalat_cash", "bank_account", "usdt", "other"] },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderPhone": { "type": "string", "maxLength": 64 },
+        "walletId": { "type": "integer" },
+        "walletName": { "type": "string", "maxLength": 120 },
+        "referenceNumber": { "type": "string", "maxLength": 120 },
+        "attachmentData": { "type": ["string", "null"], "maxLength": 750000 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "profitMethod": { "type": "string", "enum": ["percentage", "fixed", "none"] },
+        "profitPercentThousandths": { "type": ["integer", "null"] },
+        "profitFixedPiasters": { "type": ["integer", "null"] },
+        "rawProfitDisplay": { "type": ["string", "null"], "maxLength": 120 },
+        "profitFormulaText": { "type": ["string", "null"], "maxLength": 300 },
+        "profitPiasters": { "type": "integer" },
+        "noProfitReason": { "type": ["string", "null"], "maxLength": 300 },
+        "status": { "type": "string", "enum": ["approved", "pending"] },
+        "walletBalanceBeforePiasters": { "type": ["integer", "null"] },
+        "walletBalanceAfterPiasters": { "type": ["integer", "null"] },
+        "cumulativeIncomingBeforePiasters": { "type": ["integer", "null"] },
+        "cumulativeIncomingAfterPiasters": { "type": ["integer", "null"] },
+        "cumulativeProfitBeforePiasters": { "type": ["integer", "null"] },
+        "cumulativeProfitAfterPiasters": { "type": ["integer", "null"] },
+        "createdByUserId": { "type": "integer" },
+        "createdByUsername": { "type": "string", "maxLength": 64 },
+        "createdAtCairo": { "type": "string", "maxLength": 32 },
+        "approvedByUserId": { "type": ["integer", "null"] },
+        "approvedByUsername": { "type": ["string", "null"], "maxLength": 64 },
+        "approvedAtCairo": { "type": ["string", "null"], "maxLength": 32 }
+      },
+      "required": ["id", "workspaceId", "txCode", "entryKind", "hasReversal", "amountPiasters", "txDateCairo", "channel", "walletId", "walletName", "profitMethod", "profitPiasters", "status", "createdByUserId", "createdByUsername", "createdAtCairo"]
+    },
+    "OutgoingTransaction": {
+      "title": "OutgoingTransaction",
+      "description": "Outgoing transfer or expense record checked against wallet book balance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "workspaceId": { "type": "integer" },
+        "txCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "entryKind": { "type": "string", "enum": ["normal", "reversal"] },
+        "reversedTxId": { "type": ["integer", "null"] },
+        "reversalReason": { "type": ["string", "null"], "maxLength": 300 },
+        "hasReversal": { "type": "boolean" },
+        "amountPiasters": { "type": "integer" },
+        "txDateCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "recipientPhone": { "type": "string", "maxLength": 64 },
+        "channel": { "type": "string", "enum": ["instapay", "vodafone_cash", "orange_cash", "etisalat_cash", "bank_account", "usdt", "other"] },
+        "walletId": { "type": "integer" },
+        "walletName": { "type": "string", "maxLength": 120 },
+        "referenceNumber": { "type": "string", "maxLength": 120 },
+        "attachmentData": { "type": ["string", "null"], "maxLength": 750000 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["approved", "pending"] },
+        "walletBalanceBeforePiasters": { "type": ["integer", "null"] },
+        "walletBalanceAfterPiasters": { "type": ["integer", "null"] },
+        "totalBalanceBeforePiasters": { "type": ["integer", "null"] },
+        "totalBalanceAfterPiasters": { "type": ["integer", "null"] },
+        "cumulativeIncomingAtTxPiasters": { "type": ["integer", "null"] },
+        "createdByUserId": { "type": "integer" },
+        "createdByUsername": { "type": "string", "maxLength": 64 },
+        "createdAtCairo": { "type": "string", "maxLength": 32 },
+        "approvedByUserId": { "type": ["integer", "null"] },
+        "approvedByUsername": { "type": ["string", "null"], "maxLength": 64 },
+        "approvedAtCairo": { "type": ["string", "null"], "maxLength": 32 }
+      },
+      "required": ["id", "workspaceId", "txCode", "entryKind", "hasReversal", "amountPiasters", "txDateCairo", "recipientName", "channel", "walletId", "walletName", "status", "createdByUserId", "createdByUsername", "createdAtCairo"]
+    },
+    "ProfitCollection": {
+      "title": "ProfitCollection",
+      "description": "Independent profit collection ledger entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "workspaceId": { "type": "integer" },
+        "collectionCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "amountPiasters": { "type": "integer" },
+        "walletId": { "type": "integer" },
+        "walletName": { "type": "string", "maxLength": 120 },
+        "collectionMethod": { "type": "string", "maxLength": 80 },
+        "referenceNumber": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "collectedAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdByUserId": { "type": "integer" },
+        "createdByUsername": { "type": "string", "maxLength": 64 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["id", "workspaceId", "collectionCode", "amountPiasters", "walletId", "walletName", "collectionMethod", "collectedAtCairo", "createdByUserId", "createdByUsername", "createdAtCairo"]
+    },
+    "ReconciliationAdjustment": {
+      "title": "ReconciliationAdjustment",
+      "description": "Wallet book-vs-actual reconciliation adjustment entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "workspaceId": { "type": "integer" },
+        "adjustmentCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "walletId": { "type": "integer" },
+        "walletName": { "type": "string", "maxLength": 120 },
+        "bookBalanceAtCheckPiasters": { "type": "integer" },
+        "actualBalancePiasters": { "type": "integer" },
+        "differencePiasters": { "type": "integer" },
+        "adjustmentPiasters": { "type": "integer" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["approved", "pending"] },
+        "createdByUserId": { "type": "integer" },
+        "createdByUsername": { "type": "string", "maxLength": 64 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "approvedByUserId": { "type": ["integer", "null"] },
+        "approvedByUsername": { "type": ["string", "null"], "maxLength": 64 },
+        "approvedAtCairo": { "type": ["string", "null"], "maxLength": 32 }
+      },
+      "required": ["id", "workspaceId", "adjustmentCode", "walletId", "walletName", "bookBalanceAtCheckPiasters", "actualBalancePiasters", "differencePiasters", "adjustmentPiasters", "reason", "status", "createdByUserId", "createdByUsername", "createdAtCairo"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only audit log entry within a workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "workspaceId": { "type": "integer" },
+        "userId": { "type": ["integer", "null"] },
+        "username": { "type": "string", "maxLength": 64 },
+        "actionType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetRef": { "type": "string", "maxLength": 120 },
+        "beforeJson": { "type": ["string", "null"], "maxLength": 20000 },
+        "afterJson": { "type": ["string", "null"], "maxLength": 20000 },
+        "reason": { "type": ["string", "null"], "maxLength": 500 },
+        "clientInfo": { "type": "string", "maxLength": 200 },
+        "outcome": { "type": "string", "enum": ["success", "denied"] },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["id", "workspaceId", "username", "actionType", "targetType", "targetRef", "clientInfo", "outcome", "createdAtCairo"]
+    }
+  },
+  "firestore": {
+    "/system/bootstrap": {
+      "schema": { "$ref": "#/entities/SystemBootstrap" },
+      "description": "Initialization marker checked before login to determine first-run super admin setup."
+    },
+    "/system/meta": {
+      "schema": { "$ref": "#/entities/SystemMeta" },
+      "description": "Global counters managed by the super admin for user and workspace allocation."
+    },
+    "/settings/global": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Application-wide defaults and dual-approval settings."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles keyed by Firebase Auth UID with scope and permission list."
+    },
+    "/workspaces/{wsDocId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMeta" },
+      "description": "Isolated workspace root document (ws_1 for main, ws_2+ for isolated branches)."
+    },
+    "/workspaces/{wsDocId}/wallets/{walletDocId}": {
+      "schema": { "$ref": "#/entities/Wallet" },
+      "description": "Workspace wallets including bank accounts, USDT crypto wallets, and cash/mobile wallets."
+    },
+    "/workspaces/{wsDocId}/recipients/{recipientDocId}": {
+      "schema": { "$ref": "#/entities/Recipient" },
+      "description": "Workspace transfer recipients."
+    },
+    "/workspaces/{wsDocId}/incomingTransactions/{txDocId}": {
+      "schema": { "$ref": "#/entities/IncomingTransaction" },
+      "description": "Workspace incoming transfer entries."
+    },
+    "/workspaces/{wsDocId}/outgoingTransactions/{txDocId}": {
+      "schema": { "$ref": "#/entities/OutgoingTransaction" },
+      "description": "Workspace outgoing transfer entries."
+    },
+    "/workspaces/{wsDocId}/profitCollections/{colDocId}": {
+      "schema": { "$ref": "#/entities/ProfitCollection" },
+      "description": "Workspace independent profit collection entries."
+    },
+    "/workspaces/{wsDocId}/reconciliationAdjustments/{adjDocId}": {
+      "schema": { "$ref": "#/entities/ReconciliationAdjustment" },
+      "description": "Workspace balance reconciliation adjustment entries."
+    },
+    "/workspaces/{wsDocId}/auditLogs/{logDocId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Workspace append-only audit log."
+    }
+  }
+}
