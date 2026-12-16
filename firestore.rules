@@ -41,12 +41,22 @@ service cloud.firestore {
     }
 
     function hasPerm(perm) {
-      return isSuperAdmin() || (isActiveUser() && currentUser().permissions is list && perm in currentUser().permissions);
+      return isActiveUser() && (
+        currentUser().isSuperAdmin == true ||
+        (currentUser().permissions is list && perm in currentUser().permissions)
+      );
+    }
+
+    function hasAnyPerm(perms) {
+      return isActiveUser() && (
+        currentUser().isSuperAdmin == true ||
+        (currentUser().permissions is list && currentUser().permissions.hasAny(perms))
+      );
     }
 
     function canAccessWorkspace(wsDocId) {
       return isActiveUser() && (
-        isSuperAdmin() ||
+        currentUser().isSuperAdmin == true ||
         ('ws_' + string(currentUser().workspaceId)) == wsDocId
       );
     }
@@ -312,16 +322,18 @@ service cloud.firestore {
     }
 
     // 3. Global application settings
-    match /settings/global {
-      allow get: if isActiveUser();
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'global' && isActiveUser();
       allow list: if false;
-      allow create: if isSignedIn()
+      allow create: if isValidId(settingId)
+        && settingId == 'global'
+        && isSignedIn()
         && isValidAppSettings(incoming())
         && (
           !exists(/databases/$(database)/documents/system/bootstrap)
           || isSuperAdmin()
         );
-      allow update: if isSuperAdmin() && isValidAppSettings(incoming());
+      allow update: if isValidId(settingId) && settingId == 'global' && isSuperAdmin() && isValidAppSettings(incoming());
       allow delete: if false;
     }
 
@@ -393,7 +405,7 @@ service cloud.firestore {
 
       match /wallets/{walletDocId} {
         allow get: if isValidId(walletDocId) && canAccessWorkspace(wsDocId);
-        allow list: if canAccessWorkspace(wsDocId) && ('ws_' + string(resource.data.workspaceId)) == wsDocId;
+        allow list: if canAccessWorkspace(wsDocId);
         allow create: if isValidId(walletDocId)
           && isValidWallet(incoming())
           && ('ws_' + string(incoming().workspaceId)) == wsDocId
@@ -417,15 +429,15 @@ service cloud.firestore {
 
       match /recipients/{recipientDocId} {
         allow get: if isValidId(recipientDocId) && canAccessWorkspace(wsDocId);
-        allow list: if canAccessWorkspace(wsDocId) && ('ws_' + string(resource.data.workspaceId)) == wsDocId;
+        allow list: if canAccessWorkspace(wsDocId);
         allow create: if isValidId(recipientDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasPerm('op.recipient.manage') || hasPerm('op.outgoing.create'))
+          && hasAnyPerm(['op.recipient.manage', 'op.outgoing.create'])
           && isValidRecipient(incoming())
           && ('ws_' + string(incoming().workspaceId)) == wsDocId;
         allow update: if isValidId(recipientDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasPerm('op.recipient.manage') || hasPerm('op.outgoing.create'))
+          && hasAnyPerm(['op.recipient.manage', 'op.outgoing.create'])
           && isValidRecipient(incoming())
           && incoming().id == existing().id
           && incoming().workspaceId == existing().workspaceId;
@@ -435,13 +447,12 @@ service cloud.firestore {
       match /incomingTransactions/{txDocId} {
         allow get: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasPerm('view.incoming') || hasPerm('view.dashboard') || hasPerm('view.profits') || hasPerm('view.wallets') || hasPerm('view.reports'));
+          && hasAnyPerm(['view.incoming', 'view.dashboard', 'view.profits', 'view.wallets', 'view.reports']);
         allow list: if canAccessWorkspace(wsDocId)
-          && ('ws_' + string(resource.data.workspaceId)) == wsDocId
-          && (hasPerm('view.incoming') || hasPerm('view.dashboard') || hasPerm('view.profits') || hasPerm('view.wallets') || hasPerm('view.reports'));
+          && hasAnyPerm(['view.incoming', 'view.dashboard', 'view.profits', 'view.wallets', 'view.reports']);
         allow create: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasPerm('op.incoming.create') || hasPerm('fin.reversal.create'))
+          && hasAnyPerm(['op.incoming.create', 'fin.reversal.create'])
           && isValidIncomingTx(incoming())
           && ('ws_' + string(incoming().workspaceId)) == wsDocId;
         allow update: if isValidId(txDocId)
@@ -466,13 +477,12 @@ service cloud.firestore {
       match /outgoingTransactions/{txDocId} {
         allow get: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasPerm('view.outgoing') || hasPerm('view.dashboard') || hasPerm('view.wallets') || hasPerm('view.reports'));
+          && hasAnyPerm(['view.outgoing', 'view.dashboard', 'view.wallets', 'view.reports']);
         allow list: if canAccessWorkspace(wsDocId)
-          && ('ws_' + string(resource.data.workspaceId)) == wsDocId
-          && (hasPerm('view.outgoing') || hasPerm('view.dashboard') || hasPerm('view.wallets') || hasPerm('view.reports'));
+          && hasAnyPerm(['view.outgoing', 'view.dashboard', 'view.wallets', 'view.reports']);
         allow create: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasPerm('op.outgoing.create') || hasPerm('fin.reversal.create'))
+          && hasAnyPerm(['op.outgoing.create', 'fin.reversal.create'])
           && isValidOutgoingTx(incoming())
           && ('ws_' + string(incoming().workspaceId)) == wsDocId;
         allow update: if isValidId(txDocId)
@@ -495,10 +505,9 @@ service cloud.firestore {
       match /profitCollections/{colDocId} {
         allow get: if isValidId(colDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasPerm('view.profits') || hasPerm('view.dashboard') || hasPerm('view.wallets') || hasPerm('view.reports') || hasPerm('fin.profits.view_totals'));
+          && hasAnyPerm(['view.profits', 'view.dashboard', 'view.wallets', 'view.reports', 'fin.profits.view_totals']);
         allow list: if canAccessWorkspace(wsDocId)
-          && ('ws_' + string(resource.data.workspaceId)) == wsDocId
-          && (hasPerm('view.profits') || hasPerm('view.dashboard') || hasPerm('view.wallets') || hasPerm('view.reports') || hasPerm('fin.profits.view_totals'));
+          && hasAnyPerm(['view.profits', 'view.dashboard', 'view.wallets', 'view.reports', 'fin.profits.view_totals']);
         allow create: if isValidId(colDocId)
           && canAccessWorkspace(wsDocId)
           && hasPerm('op.profit.collect')
@@ -511,10 +520,9 @@ service cloud.firestore {
       match /reconciliationAdjustments/{adjDocId} {
         allow get: if isValidId(adjDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasPerm('view.wallets') || hasPerm('view.dashboard') || hasPerm('view.reports') || hasPerm('fin.reversal.create') || hasPerm('fin.adjustment.approve'));
+          && hasAnyPerm(['view.wallets', 'view.dashboard', 'view.reports', 'fin.reversal.create', 'fin.adjustment.approve']);
         allow list: if canAccessWorkspace(wsDocId)
-          && ('ws_' + string(resource.data.workspaceId)) == wsDocId
-          && (hasPerm('view.wallets') || hasPerm('view.dashboard') || hasPerm('view.reports') || hasPerm('fin.reversal.create') || hasPerm('fin.adjustment.approve'));
+          && hasAnyPerm(['view.wallets', 'view.dashboard', 'view.reports', 'fin.reversal.create', 'fin.adjustment.approve']);
         allow create: if isValidId(adjDocId)
           && canAccessWorkspace(wsDocId)
           && hasPerm('fin.reversal.create')
@@ -537,7 +545,7 @@ service cloud.firestore {
 
       match /auditLogs/{logDocId} {
         allow get: if isValidId(logDocId) && canAccessWorkspace(wsDocId) && hasPerm('view.audit');
-        allow list: if canAccessWorkspace(wsDocId) && hasPerm('view.audit') && ('ws_' + string(resource.data.workspaceId)) == wsDocId;
+        allow list: if canAccessWorkspace(wsDocId) && hasPerm('view.audit');
         allow create: if isValidId(logDocId)
           && canAccessWorkspace(wsDocId)
           && isValidAuditLog(incoming())

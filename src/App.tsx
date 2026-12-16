@@ -89,6 +89,7 @@ export default function App() {
   const [recipients, setRecipients] = useState<RecipientRecord[]>([]);
   const [adjustments, setAdjustments] = useState<ReconciliationAdjustment[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
 
   const [showNewIncoming, setShowNewIncoming] = useState(false);
   const [showNewOutgoing, setShowNewOutgoing] = useState(false);
@@ -138,6 +139,7 @@ export default function App() {
   const loadWorkspaceData = useCallback(async (activeUser: AuthUser) => {
     if (activeUser.mustChangePassword) return;
     setLoadingData(true);
+    setDataError(null);
     try {
       const tasks: Promise<void>[] = [];
 
@@ -201,6 +203,8 @@ export default function App() {
       }
 
       await Promise.all(tasks);
+    } catch (err: any) {
+      setDataError(err?.message || 'تعذر تحميل البيانات المحاسبية، يرجى إعادة المحاولة.');
     } finally {
       setLoadingData(false);
     }
@@ -481,6 +485,18 @@ export default function App() {
                   className="px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg cursor-pointer"
                 >
                   العودة للحساب الرئيسي للمدير العام
+                </button>
+              </div>
+            )}
+
+            {dataError && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-3 text-sm text-rose-800">
+                <span>{dataError}</span>
+                <button
+                  onClick={() => loadWorkspaceData(user)}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-lg cursor-pointer"
+                >
+                  إعادة تحميل البيانات
                 </button>
               </div>
             )}
