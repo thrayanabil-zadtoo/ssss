@@ -10,17 +10,16 @@
 
 ---
 
-## 2) إعداد GitHub Secrets المطلوبة
-من داخل مستودع GitHub افتح:
+## 2) إعداد GitHub Secret المطلوب (لمشروع `ssss-35f83`)
+تم ضبط معرف المشروع `ssss-35f83` مسبقاً في `.firebaserc` ومسارات GitHub Actions، لذلك تحتاج فقط إلى إضافة مفتاح سري واحد داخل مستودعك في GitHub:
+
+من داخل المستودع افتح:
 **Settings → Secrets and variables → Actions → New repository secret** وأضف:
 
-1. `FIREBASE_PROJECT_ID`  
-   معرّف مشروعك في Firebase (مثال: `tahweelat-zadtoo`).
-2. `FIREBASE_SERVICE_ACCOUNT`  
-   محتوى JSON لحساب الخدمة (Service Account) الخاص بالنشر من Firebase Console  
-   (**Project Settings → Service accounts → Generate new private key** أو عبر `firebase init hosting:github`).
+- الاسم (Name): `FIREBASE_SERVICE_ACCOUNT`
+- القيمة (Secret): محتوى ملف JSON لحساب الخدمة كاملاً.
 
-*(كما يُفضّل تعديل `.firebaserc` ووضع معرّف مشروعك مكان `your-firebase-project-id`.)*
+*(ملاحظة أمنية: لا ترفع ملف JSON الخاص بالمفتاح السري إلى ملفات المستودع أبداً؛ يُضاف فقط داخل GitHub Secrets.)*
 
 ---
 
