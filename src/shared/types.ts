@@ -50,6 +50,8 @@ export interface WalletRecord {
   totalOutgoingPiasters: number;
   totalAdjustmentsPiasters: number;
   bookBalancePiasters: number;
+  totalProfitDuePiasters: number;
+  netBalanceAfterProfitPiasters: number;
   collectedProfitPiasters: number;
   isActive: boolean;
   createdAtCairo: string;
@@ -197,6 +199,7 @@ export interface DashboardSummary {
   totalOutgoingPiasters: number;
   totalAdjustmentsPiasters: number;
   availableBookBalancePiasters: number;
+  netAvailableAfterProfitPiasters: number;
   totalProfitDuePiasters: number;
   totalProfitCollectedPiasters: number;
   uncollectedProfitPiasters: number;

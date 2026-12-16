@@ -191,6 +191,7 @@ export const api = {
       branchStats?: {
         walletCount: number;
         bookBalancePiasters: number;
+        netBalanceAfterProfitPiasters: number;
         incomingPiasters: number;
         outgoingPiasters: number;
       };

@@ -32,6 +32,7 @@ interface ReportsViewProps {
   wallets: WalletRecord[];
   recipients: RecipientRecord[];
   adjustments: ReconciliationAdjustment[];
+  canViewProfitTotals?: boolean;
   onPrintReport: (report: PrintableReportData) => void;
 }
 
@@ -42,6 +43,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   wallets,
   recipients,
   adjustments,
+  canViewProfitTotals = false,
   onPrintReport,
 }) => {
   const [reportType, setReportType] = useState<ReportType>('incoming');
@@ -180,13 +182,26 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
     if (reportType === 'wallet_statements') {
       const totalBook = wallets.reduce((a, w) => a + w.bookBalancePiasters, 0);
+      const totalNetAfterProfit = wallets.reduce((a, w) => a + w.netBalanceAfterProfitPiasters, 0);
       return {
         title: 'كشف حساب المحافظ والحسابات',
         summaryPairs: [
           { label: 'عدد الحسابات', value: String(wallets.length) },
           { label: 'إجمالي الأرصدة الدفترية', value: formatPiasters(totalBook) },
+          ...(canViewProfitTotals
+            ? [{ label: 'إجمالي الصافي بعد العمولة', value: formatPiasters(totalNetAfterProfit) }]
+            : []),
         ],
-        headers: ['اسم الحساب', 'النوع', 'الافتتاحي (ج.م)', 'إجمالي الوارد (ج.م)', 'إجمالي الصادر (ج.م)', 'التسويات (ج.م)', 'الرصيد الإغلاقي (ج.م)'],
+        headers: [
+          'اسم الحساب',
+          'النوع',
+          'الافتتاحي (ج.م)',
+          'إجمالي الوارد (ج.م)',
+          'إجمالي الصادر (ج.م)',
+          'التسويات (ج.م)',
+          'الرصيد الدفتري (ج.م)',
+          ...(canViewProfitTotals ? ['العمولة (ج.م)', 'الصافي بعد العمولة (ج.م)'] : []),
+        ],
         rows: wallets.map((w) => [
           w.name,
           CHANNEL_LABELS[w.walletType],
@@ -195,6 +210,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           formatPiasters(w.totalOutgoingPiasters, false),
           formatPiasters(w.totalAdjustmentsPiasters, false),
           formatPiasters(w.bookBalancePiasters, false),
+          ...(canViewProfitTotals
+            ? [
+                formatPiasters(w.totalProfitDuePiasters, false),
+                formatPiasters(w.netBalanceAfterProfitPiasters, false),
+              ]
+            : []),
         ]),
       };
     }
@@ -249,7 +270,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       headers: ['رقم القيد', 'التاريخ', 'النوع', 'الحساب', 'الأثر (ج.م)', 'السبب', 'المستخدم'],
       rows: combinedRows,
     };
-  }, [reportType, incoming, outgoing, collections, wallets, recipients, adjustments, dateFrom, dateTo]);
+  }, [reportType, incoming, outgoing, collections, wallets, recipients, adjustments, dateFrom, dateTo, canViewProfitTotals]);
 
   const REPORT_OPTIONS: { id: ReportType; label: string }[] = [
     { id: 'incoming', label: 'تقرير الوارد التفصيلي' },

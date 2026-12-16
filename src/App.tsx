@@ -50,6 +50,7 @@ const EMPTY_SUMMARY: DashboardSummary = {
   totalOutgoingPiasters: 0,
   totalAdjustmentsPiasters: 0,
   availableBookBalancePiasters: 0,
+  netAvailableAfterProfitPiasters: 0,
   totalProfitDuePiasters: 0,
   totalProfitCollectedPiasters: 0,
   uncollectedProfitPiasters: 0,
@@ -584,6 +585,7 @@ export default function App() {
                     wallets={wallets}
                     recipients={recipients}
                     adjustments={adjustments}
+                    canViewProfitTotals={canViewProfitTotals}
                     onPrintReport={handlePrintReport}
                   />
                 )}

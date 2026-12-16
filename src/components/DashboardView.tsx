@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, ArrowDownLeft, ArrowUpRight, ChevronLeft, Coins, Landmark, TrendingUp, Wallet } from 'lucide-react';
+import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Banknote, ChevronLeft, Coins, Landmark, TrendingUp, Wallet } from 'lucide-react';
 import { formatPiasters } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import { CHANNEL_LABELS, type AuthUser, type DashboardSummary, type WalletRecord } from '../shared/types.ts';
@@ -61,7 +61,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       id: 'book-balance',
       title: 'الرصيد الدفتري المتاح',
       value: formatPiasters(summary.availableBookBalancePiasters),
-      sub: 'الافتتاحي + الوارد - الصادر + التسويات',
+      sub: 'الموجود الفعلي بالحسابات (شامل العمولة)',
       accent: 'text-slate-900',
       icon: Landmark,
       clickable: canViewWallets,
@@ -69,6 +69,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     ...(canViewProfitTotals
       ? [
+          {
+            id: 'net-after-commission',
+            title: 'الرصيد المتاح بعد خصم العمولة',
+            value: formatPiasters(summary.netAvailableAfterProfitPiasters),
+            sub: 'الرصيد الدفتري - إجمالي العمولة (الربح المستحق)',
+            accent: summary.netAvailableAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700',
+            icon: Banknote,
+            clickable: canViewWallets,
+            onClick: () => onNavigate({ page: 'wallets' }),
+          },
           {
             id: 'profit-due',
             title: 'الربح المستحق',
@@ -229,6 +239,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <th className="text-right font-medium px-4 py-3">إجمالي الوارد</th>
                   <th className="text-right font-medium px-4 py-3">إجمالي الصادر</th>
                   <th className="text-right font-medium px-4 py-3">الرصيد الدفتري المتاح</th>
+                  {canViewProfitTotals && (
+                    <>
+                      <th className="text-right font-medium px-4 py-3">العمولة</th>
+                      <th className="text-right font-medium px-4 py-3">الصافي بعد العمولة</th>
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -252,6 +268,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <td className="px-4 py-3 font-mono-num text-emerald-700">{formatPiasters(w.totalIncomingPiasters)}</td>
                     <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(w.totalOutgoingPiasters)}</td>
                     <td className="px-4 py-3 font-mono-num font-bold text-slate-900">{formatPiasters(w.bookBalancePiasters)}</td>
+                    {canViewProfitTotals && (
+                      <>
+                        <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(w.totalProfitDuePiasters)}</td>
+                        <td
+                          className={`px-4 py-3 font-mono-num font-bold ${
+                            w.netBalanceAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700'
+                          }`}
+                        >
+                          {formatPiasters(w.netBalanceAfterProfitPiasters)}
+                        </td>
+                      </>
+                    )}
                   </tr>
                 ))}
               </tbody>

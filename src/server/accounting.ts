@@ -270,6 +270,7 @@ export function getDashboardSummary(workspaceId: number): DashboardSummary {
     totalOutgoingPiasters: outSum,
     totalAdjustmentsPiasters: adjSum,
     availableBookBalancePiasters,
+    netAvailableAfterProfitPiasters: availableBookBalancePiasters - totalProfitDuePiasters,
     totalProfitDuePiasters,
     totalProfitCollectedPiasters,
     uncollectedProfitPiasters,
@@ -314,11 +315,19 @@ export function listWallets(workspaceId: number): WalletRecord[] {
         )
         .get(w.id, workspaceId) as { s: number }
     ).s;
+    const totalProfitDuePiasters = (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(profit_piasters), 0) AS s FROM incoming_transactions WHERE wallet_id = ? AND workspace_id = ? AND status = 'approved'`
+        )
+        .get(w.id, workspaceId) as { s: number }
+    ).s;
     const collectedProfitPiasters = (
       db
         .prepare(`SELECT COALESCE(SUM(amount_piasters), 0) AS s FROM profit_collections WHERE wallet_id = ? AND workspace_id = ?`)
         .get(w.id, workspaceId) as { s: number }
     ).s;
+    const bookBalancePiasters = w.opening_balance_piasters + totalIncomingPiasters - totalOutgoingPiasters + totalAdjustmentsPiasters;
 
     return {
       id: w.id,
@@ -332,7 +341,9 @@ export function listWallets(workspaceId: number): WalletRecord[] {
       totalIncomingPiasters,
       totalOutgoingPiasters,
       totalAdjustmentsPiasters,
-      bookBalancePiasters: w.opening_balance_piasters + totalIncomingPiasters - totalOutgoingPiasters + totalAdjustmentsPiasters,
+      bookBalancePiasters,
+      totalProfitDuePiasters,
+      netBalanceAfterProfitPiasters: bookBalancePiasters - totalProfitDuePiasters,
       collectedProfitPiasters,
       isActive: Boolean(w.is_active),
       createdAtCairo: w.created_at_cairo,

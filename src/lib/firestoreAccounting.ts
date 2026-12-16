@@ -413,10 +413,14 @@ function computeWalletsWithStats(
     const totalAdjustmentsPiasters = adj
       .filter((a) => a.walletId === wid && a.status === 'approved')
       .reduce((acc, a) => acc + a.adjustmentPiasters, 0);
+    const totalProfitDuePiasters = inc
+      .filter((t) => t.walletId === wid && t.status === 'approved')
+      .reduce((acc, t) => acc + t.profitPiasters, 0);
     const collectedProfitPiasters = cols
       .filter((c) => c.walletId === wid)
       .reduce((acc, c) => acc + c.amountPiasters, 0);
     const opening = Number(w.openingBalancePiasters || 0);
+    const bookBalancePiasters = opening + totalIncomingPiasters - totalOutgoingPiasters + totalAdjustmentsPiasters;
     return {
       id: wid,
       workspaceId: Number(w.workspaceId || 1),
@@ -429,7 +433,9 @@ function computeWalletsWithStats(
       totalIncomingPiasters,
       totalOutgoingPiasters,
       totalAdjustmentsPiasters,
-      bookBalancePiasters: opening + totalIncomingPiasters - totalOutgoingPiasters + totalAdjustmentsPiasters,
+      bookBalancePiasters,
+      totalProfitDuePiasters,
+      netBalanceAfterProfitPiasters: bookBalancePiasters - totalProfitDuePiasters,
       collectedProfitPiasters,
       isActive: Boolean(w.isActive),
       createdAtCairo: String(w.createdAtCairo || ''),
@@ -460,6 +466,7 @@ function computeSummaryFromData(
     totalOpeningBalancePiasters + totalIncomingPiasters - totalOutgoingPiasters + totalAdjustmentsPiasters;
 
   const totalProfitDuePiasters = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
+  const netAvailableAfterProfitPiasters = availableBookBalancePiasters - totalProfitDuePiasters;
   const totalProfitCollectedPiasters = cols.reduce((a, c) => a + c.amountPiasters, 0);
   const uncollectedProfitPiasters = totalProfitDuePiasters - totalProfitCollectedPiasters;
 
@@ -472,6 +479,7 @@ function computeSummaryFromData(
     totalOutgoingPiasters,
     totalAdjustmentsPiasters,
     availableBookBalancePiasters,
+    netAvailableAfterProfitPiasters,
     totalProfitDuePiasters,
     totalProfitCollectedPiasters,
     uncollectedProfitPiasters,
@@ -761,11 +769,20 @@ export const firestoreApi = {
     const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
     const summary = computeSummaryFromData(wallets, inc, out, adj, cols);
 
+    const maskedWallets = canViewProfitTotals
+      ? wallets
+      : wallets.map((w) => ({
+          ...w,
+          totalProfitDuePiasters: 0,
+          netBalanceAfterProfitPiasters: w.bookBalancePiasters,
+        }));
+
     return {
       summary: canViewProfitTotals
         ? summary
         : {
             ...summary,
+            netAvailableAfterProfitPiasters: 0,
             totalProfitDuePiasters: 0,
             totalProfitCollectedPiasters: 0,
             uncollectedProfitPiasters: 0,
@@ -781,7 +798,7 @@ export const firestoreApi = {
           },
       canViewProfitTotals,
       settings,
-      wallets: canViewWallets ? wallets : [],
+      wallets: canViewWallets ? maskedWallets : [],
     };
   },
 
@@ -1634,6 +1651,7 @@ export const firestoreApi = {
         ? summary
         : {
             ...summary,
+            netAvailableAfterProfitPiasters: 0,
             totalProfitDuePiasters: 0,
             totalProfitCollectedPiasters: 0,
             uncollectedProfitPiasters: 0,
@@ -1729,7 +1747,17 @@ export const firestoreApi = {
       fetchRawAdjustments(wsId),
       fetchRawCollections(wsId),
     ]);
-    return { wallets: computeWalletsWithStats(rawWallets, inc, out, adj, cols) };
+    const computed = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+    const canViewTotals = userHasPermission(actor, 'fin.profits.view_totals');
+    return {
+      wallets: canViewTotals
+        ? computed
+        : computed.map((w) => ({
+            ...w,
+            totalProfitDuePiasters: 0,
+            netBalanceAfterProfitPiasters: w.bookBalancePiasters,
+          })),
+    };
   },
 
   async createWallet(
@@ -1795,6 +1823,8 @@ export const firestoreApi = {
           totalOutgoingPiasters: 0,
           totalAdjustmentsPiasters: 0,
           bookBalancePiasters: created.openingBalancePiasters,
+          totalProfitDuePiasters: 0,
+          netBalanceAfterProfitPiasters: created.openingBalancePiasters,
           collectedProfitPiasters: 0,
         },
       };
@@ -2088,6 +2118,7 @@ export const firestoreApi = {
       branchStats?: {
         walletCount: number;
         bookBalancePiasters: number;
+        netBalanceAfterProfitPiasters: number;
         incomingPiasters: number;
         outgoingPiasters: number;
       };
@@ -2106,7 +2137,13 @@ export const firestoreApi = {
       const isolatedIds = [...new Set(rawUsers.filter((u) => u.accountScope === 'isolated_branch').map((u) => u.workspaceId))];
       const statsMap = new Map<
         number,
-        { walletCount: number; bookBalancePiasters: number; incomingPiasters: number; outgoingPiasters: number }
+        {
+          walletCount: number;
+          bookBalancePiasters: number;
+          netBalanceAfterProfitPiasters: number;
+          incomingPiasters: number;
+          outgoingPiasters: number;
+        }
       >();
 
       await Promise.all(
@@ -2123,6 +2160,7 @@ export const firestoreApi = {
           statsMap.set(wid, {
             walletCount: wallets.length,
             bookBalancePiasters: summary.availableBookBalancePiasters,
+            netBalanceAfterProfitPiasters: summary.netAvailableAfterProfitPiasters,
             incomingPiasters: summary.totalIncomingPiasters,
             outgoingPiasters: summary.totalOutgoingPiasters,
           });

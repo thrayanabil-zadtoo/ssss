@@ -10,6 +10,7 @@ type UserWithStats = AuthUser & {
   branchStats?: {
     walletCount: number;
     bookBalancePiasters: number;
+    netBalanceAfterProfitPiasters: number;
     incomingPiasters: number;
     outgoingPiasters: number;
   };
@@ -410,7 +411,10 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                           <div className="text-slate-700">{u.permissions.length} صلاحية مفعلة</div>
                           {u.accountScope === 'isolated_branch' && u.branchStats && (
                             <div className="text-slate-500 font-mono-num mt-0.5">
-                              {u.branchStats.walletCount} حساب · رصيد الفرع: {formatPiasters(u.branchStats.bookBalancePiasters)}
+                              {u.branchStats.walletCount} حساب · الرصيد الدفتري: {formatPiasters(u.branchStats.bookBalancePiasters)} · الصافي بعد العمولة:{' '}
+                              <span className="text-teal-700 font-semibold">
+                                {formatPiasters(u.branchStats.netBalanceAfterProfitPiasters)}
+                              </span>
                             </div>
                           )}
                         </div>

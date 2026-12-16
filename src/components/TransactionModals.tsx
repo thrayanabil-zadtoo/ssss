@@ -496,6 +496,7 @@ interface NewOutgoingModalProps {
 export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallets, recipients, settings, onClose, onCreated }) => {
   const activeWallets = wallets.filter((w) => w.isActive);
   const canUpload = userHasPermission(user, 'op.attachments.upload');
+  const canViewProfitTotals = userHasPermission(user, 'fin.profits.view_totals');
   const canApproveDirectly = userHasPermission(user, 'op.outgoing.approve') && (!settings.dualApprovalEnabled || user.isSuperAdmin);
 
   const [step, setStep] = useState<'form' | 'review'>('form');
@@ -516,7 +517,14 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
   const amountPiasters = parseEgpToPiasters(amountStr);
   const selectedWallet = wallets.find((w) => w.id === walletId);
   const availablePiasters = selectedWallet?.bookBalancePiasters ?? 0;
+  const netAfterProfitPiasters = selectedWallet?.netBalanceAfterProfitPiasters ?? availablePiasters;
   const insufficient = Number.isInteger(amountPiasters) && amountPiasters > availablePiasters;
+  const exceedsNetAfterProfit =
+    canViewProfitTotals &&
+    Number.isInteger(amountPiasters) &&
+    amountPiasters > 0 &&
+    !insufficient &&
+    amountPiasters > netAfterProfitPiasters;
 
   const goToReview = (e: React.FormEvent) => {
     e.preventDefault();
@@ -629,6 +637,14 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                     يتجاوز رصيد الحساب المتاح ({formatPiasters(availablePiasters)})
                   </p>
                 )}
+                {exceedsNetAfterProfit && (
+                  <p className="text-xs text-amber-700 mt-1.5 flex items-start gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      تنبيه: المبلغ يتجاوز الصافي بعد خصم العمولة ({formatPiasters(netAfterProfitPiasters)}) وسيتم السحب من رصيد العمولة المستحقة.
+                    </span>
+                  </p>
+                )}
               </div>
 
               <div>
@@ -640,10 +656,21 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                 >
                   {activeWallets.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name}{w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} — المتاح: {formatPiasters(w.bookBalancePiasters)}
+                      {w.name}
+                      {w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} — الدفتري: {formatPiasters(w.bookBalancePiasters)}
+                      {canViewProfitTotals ? ` | الصافي بعد العمولة: ${formatPiasters(w.netBalanceAfterProfitPiasters)}` : ''}
                     </option>
                   ))}
                 </select>
+                {canViewProfitTotals && selectedWallet && (
+                  <p className="text-xs text-slate-500 mt-1">
+                    الصافي بعد خصم العمولة:{' '}
+                    <strong className={`font-mono-num ${netAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700'}`}>
+                      {formatPiasters(netAfterProfitPiasters)}
+                    </strong>{' '}
+                    (العمولة المستحقة: <span className="font-mono-num">{formatPiasters(selectedWallet.totalProfitDuePiasters)}</span>)
+                  </p>
+                )}
               </div>
 
               <div>
@@ -774,7 +801,30 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                   <span className="text-slate-500 block text-xs">رصيد {selectedWallet?.name} بعد التحويل</span>
                   <span className="font-mono-num font-bold text-slate-900">{formatPiasters(availablePiasters - amountPiasters)}</span>
                 </div>
+                {canViewProfitTotals && (
+                  <>
+                    <div>
+                      <span className="text-slate-500 block text-xs">الصافي بعد العمولة (قبل التحويل)</span>
+                      <span className="font-mono-num text-teal-700">{formatPiasters(netAfterProfitPiasters)}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block text-xs">الصافي بعد العمولة (بعد التحويل)</span>
+                      <span
+                        className={`font-mono-num font-bold ${
+                          netAfterProfitPiasters - amountPiasters < 0 ? 'text-amber-700' : 'text-teal-700'
+                        }`}
+                      >
+                        {formatPiasters(netAfterProfitPiasters - amountPiasters)}
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
+              {exceedsNetAfterProfit && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+                  تنبيه: المبلغ يتجاوز الصافي بعد خصم العمولة ({formatPiasters(netAfterProfitPiasters)}) وسيتم السحب من رصيد العمولة المستحقة.
+                </div>
+              )}
               <div className="text-xs text-slate-600 border-t border-slate-200 pt-2.5">
                 تنبيه محاسبي: يخفض هذا التحويل الرصيد الدفتري المتاح فقط ولا يخفض إجمالي الوارد أو أرباح عمليات الوارد السابقة.
               </div>

@@ -33,6 +33,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
   onRefresh,
 }) => {
   const canManage = userHasPermission(user, 'fin.wallets.manage');
+  const canViewProfitTotals = userHasPermission(user, 'fin.profits.view_totals');
   const [selectedWalletId, setSelectedWalletId] = useState<number | null>(initialSelectedWalletId ?? wallets[0]?.id ?? null);
   const [typeFilter, setTypeFilter] = useState<'all' | 'bank_account' | 'usdt' | 'mobile'>('all');
   const [showAddForm, setShowAddForm] = useState(false);
@@ -129,8 +130,10 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
         outgoing: acc.outgoing + w.totalOutgoingPiasters,
         adjustments: acc.adjustments + w.totalAdjustmentsPiasters,
         book: acc.book + w.bookBalancePiasters,
+        profitDue: acc.profitDue + w.totalProfitDuePiasters,
+        netAfterProfit: acc.netAfterProfit + w.netBalanceAfterProfitPiasters,
       }),
-      { opening: 0, incoming: 0, outgoing: 0, adjustments: 0, book: 0 }
+      { opening: 0, incoming: 0, outgoing: 0, adjustments: 0, book: 0, profitDue: 0, netAfterProfit: 0 }
     );
   }, [filteredWallets]);
 
@@ -370,6 +373,12 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 <th className="text-right font-medium px-4 py-3">إجمالي الصادر</th>
                 <th className="text-right font-medium px-4 py-3">التسويات</th>
                 <th className="text-right font-medium px-4 py-3">الرصيد الدفتري</th>
+                {canViewProfitTotals && (
+                  <>
+                    <th className="text-right font-medium px-4 py-3">العمولة المستحقة</th>
+                    <th className="text-right font-medium px-4 py-3">الصافي بعد العمولة</th>
+                  </>
+                )}
                 <th className="text-right font-medium px-4 py-3">الحالة</th>
                 {canManage && <th className="text-right font-medium px-4 py-3">إجراء</th>}
               </tr>
@@ -377,7 +386,10 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {filteredWallets.length === 0 ? (
                 <tr>
-                  <td colSpan={canManage ? 9 : 8} className="px-4 py-10 text-center text-slate-500">
+                  <td
+                    colSpan={(canManage ? 9 : 8) + (canViewProfitTotals ? 2 : 0)}
+                    className="px-4 py-10 text-center text-slate-500"
+                  >
                     لا توجد حسابات في هذا التصنيف بعد.
                   </td>
                 </tr>
@@ -401,6 +413,18 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                     <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(w.totalOutgoingPiasters)}</td>
                     <td className="px-4 py-3 font-mono-num text-slate-700">{formatPiasters(w.totalAdjustmentsPiasters)}</td>
                     <td className="px-4 py-3 font-mono-num font-bold text-slate-900">{formatPiasters(w.bookBalancePiasters)}</td>
+                    {canViewProfitTotals && (
+                      <>
+                        <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(w.totalProfitDuePiasters)}</td>
+                        <td
+                          className={`px-4 py-3 font-mono-num font-bold ${
+                            w.netBalanceAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700'
+                          }`}
+                        >
+                          {formatPiasters(w.netBalanceAfterProfitPiasters)}
+                        </td>
+                      </>
+                    )}
                     <td className="px-4 py-3 text-xs">{w.isActive ? <span className="text-emerald-700">نشط</span> : <span className="text-slate-400">موقوف</span>}</td>
                     {canManage && (
                       <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
@@ -427,6 +451,18 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(totals.outgoing)}</td>
                 <td className="px-4 py-3 font-mono-num">{formatPiasters(totals.adjustments)}</td>
                 <td className="px-4 py-3 font-mono-num text-slate-900">{formatPiasters(totals.book)}</td>
+                {canViewProfitTotals && (
+                  <>
+                    <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(totals.profitDue)}</td>
+                    <td
+                      className={`px-4 py-3 font-mono-num ${
+                        totals.netAfterProfit < 0 ? 'text-amber-700' : 'text-teal-700'
+                      }`}
+                    >
+                      {formatPiasters(totals.netAfterProfit)}
+                    </td>
+                  </>
+                )}
                 <td colSpan={canManage ? 2 : 1} />
               </tr>
             </tfoot>
@@ -445,9 +481,25 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 {selectedWallet.bankOrNetwork ? ` (${selectedWallet.bankOrNetwork})` : ''}
               </h3>
             </div>
-            <div className="text-xs text-slate-600">
-              الرصيد الافتتاحي: <strong className="font-mono-num">{formatPiasters(selectedWallet.openingBalancePiasters)}</strong> · الرصيد الدفتري الحالي:{' '}
-              <strong className="font-mono-num text-slate-900">{formatPiasters(selectedWallet.bookBalancePiasters)}</strong>
+            <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>
+                الرصيد الافتتاحي: <strong className="font-mono-num">{formatPiasters(selectedWallet.openingBalancePiasters)}</strong>
+              </span>
+              <span>
+                · الرصيد الدفتري الحالي: <strong className="font-mono-num text-slate-900">{formatPiasters(selectedWallet.bookBalancePiasters)}</strong>
+              </span>
+              {canViewProfitTotals && (
+                <span>
+                  · الصافي بعد العمولة:{' '}
+                  <strong
+                    className={`font-mono-num ${
+                      selectedWallet.netBalanceAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700'
+                    }`}
+                  >
+                    {formatPiasters(selectedWallet.netBalanceAfterProfitPiasters)}
+                  </strong>
+                </span>
+              )}
             </div>
           </div>
           <div className="overflow-x-auto">
