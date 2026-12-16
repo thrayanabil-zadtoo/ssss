@@ -10,6 +10,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -2337,6 +2338,74 @@ export const firestoreApi = {
       return { user: mapUserDoc({ ...targetData, isActive: Boolean(isActive) }) };
     } catch (err) {
       throwWrapped(err, OperationType.UPDATE, `users/${targetSnap.id}`);
+    }
+  },
+
+  async deleteUser(id: number, deleteBranchData = false): Promise<{ ok: boolean }> {
+    const actor = await getCurrentActorDoc();
+    if (actor.accountScope !== 'shared_main' || !actor.isSuperAdmin) {
+      throw new BusinessError('حذف المشرفين متاح للمدير العام فقط', 403);
+    }
+    assertPerm(actor, ['admin.users.toggle']);
+    if (id === actor.id) {
+      throw new BusinessError('لا يمكنك حذف حسابك الحالي');
+    }
+
+    const snap = await getDocs(query(collection(db, 'users'), limit(150)));
+    const targetSnap = snap.docs.find((d) => Number(d.data()?.numericId) === id);
+    if (!targetSnap) throw new BusinessError('المشرف غير موجود', 404);
+    const targetData = targetSnap.data() as any;
+    if (targetData.isSuperAdmin) {
+      throw new BusinessError('لا يمكن حذف حساب المدير الرئيسي');
+    }
+
+    const targetWsId = Number(targetData.workspaceId || 1);
+    const targetScope = targetData.accountScope === 'isolated_branch' ? 'isolated_branch' : 'shared_main';
+
+    try {
+      if (targetScope === 'isolated_branch' && deleteBranchData && targetWsId > 1) {
+        const wsKey = wsDocId(targetWsId);
+        const subCols = [
+          'wallets',
+          'recipients',
+          'incomingTransactions',
+          'outgoingTransactions',
+          'profitCollections',
+          'reconciliationAdjustments',
+          'auditLogs',
+        ] as const;
+
+        for (const sub of subCols) {
+          const subSnap = await getDocs(collection(db, 'workspaces', wsKey, sub));
+          if (!subSnap.empty) {
+            for (let i = 0; i < subSnap.docs.length; i += 400) {
+              const batch = writeBatch(db);
+              subSnap.docs.slice(i, i + 400).forEach((docSnap) => batch.delete(docSnap.ref));
+              await batch.commit();
+            }
+          }
+        }
+        await deleteDoc(doc(db, 'workspaces', wsKey));
+      }
+
+      await deleteDoc(doc(db, 'users', targetSnap.id));
+      await appendAuditLog({
+        workspaceId: 1,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'user.delete',
+        targetType: 'user',
+        targetRef: String(targetData.username || ''),
+        before: {
+          accountScope: targetScope,
+          workspaceId: targetWsId,
+          fullName: targetData.fullName,
+        },
+        after: { deleted: true, deleteBranchData: Boolean(deleteBranchData && targetScope === 'isolated_branch') },
+      });
+      return { ok: true };
+    } catch (err) {
+      throwWrapped(err, OperationType.DELETE, `users/${targetSnap.id}`);
     }
   },
 

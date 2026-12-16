@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, Eye, KeyRound, Shield, UserCheck, UserPlus, UserX } from 'lucide-react';
+import { Building2, Eye, KeyRound, Shield, Trash2, UserCheck, UserPlus, UserX } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { formatPiasters } from '../shared/money.ts';
 import { PERMISSIONS, ROLE_TEMPLATES, type PermissionCategory, type PermissionKey } from '../shared/permissions.ts';
@@ -46,6 +46,8 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
   const [editPerms, setEditPerms] = useState<PermissionKey[]>([]);
   const [resetPassModal, setResetPassModal] = useState<AuthUser | null>(null);
   const [newResetPass, setNewResetPass] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<UserWithStats | null>(null);
+  const [deleteBranchData, setDeleteBranchData] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -176,6 +178,25 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
       setNotice('تم إعادة تعيين كلمة المرور بنجاح');
     } catch (err: any) {
       setError(err.message || 'تعذر تحديث كلمة المرور');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteUser = async () => {
+    if (!deleteTarget) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      await api.deleteUser(deleteTarget.id, deleteBranchData);
+      const removedName = deleteTarget.username;
+      setDeleteTarget(null);
+      setDeleteBranchData(false);
+      setNotice(`تم حذف المشرف (${removedName}) وإلغاء وصوله للنظام نهائياً`);
+      await loadUsers();
+    } catch (err: any) {
+      setError(err.message || 'تعذر حذف المشرف');
     } finally {
       setBusy(false);
     }
@@ -442,6 +463,19 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                             <span>كلمة المرور</span>
                           </button>
                         )}
+                        {currentUser.isSuperAdmin && !u.isSuperAdmin && u.id !== currentUser.id && (
+                          <button
+                            onClick={() => {
+                              setDeleteTarget(u);
+                              setDeleteBranchData(false);
+                              setError(null);
+                            }}
+                            className="px-2.5 py-1 text-xs border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>حذف</span>
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -544,6 +578,58 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Delete Supervisor Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl">
+            <h3 className="text-base font-bold text-rose-700">تأكيد حذف المشرف</h3>
+            <p className="text-sm text-slate-700 leading-relaxed">
+              هل أنت متأكد من حذف حساب المشرف{' '}
+              <strong>
+                {deleteTarget.fullName} ({deleteTarget.username})
+              </strong>
+              ؟ سيتم إلغاء صلاحية دخوله للنظام فوراً ولن يتمكن من الوصول إلى أي بيانات.
+            </p>
+
+            {deleteTarget.accountScope === 'isolated_branch' && (
+              <label className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={deleteBranchData}
+                  onChange={(e) => setDeleteBranchData(e.target.checked)}
+                />
+                <span>
+                  حذف بيانات الفرع المستقل (المحافظ والعمليات والتسويات الخاصة بهذا الفرع) نهائياً أيضاً
+                </span>
+              </label>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteBranchData(false);
+                }}
+                className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleDeleteUser}
+                className="px-5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {busy ? 'جارٍ الحذف...' : 'تأكيد الحذف النهائي'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

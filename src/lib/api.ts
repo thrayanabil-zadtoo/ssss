@@ -209,6 +209,8 @@ export const api = {
     firestoreApi.updateUserPermissions(id, permissions),
   updateUserStatus: (id: number, isActive: boolean) =>
     firestoreApi.updateUserStatus(id, isActive),
+  deleteUser: (id: number, deleteBranchData = false) =>
+    firestoreApi.deleteUser(id, deleteBranchData),
   resetUserPassword: (id: number, newPassword: string) =>
     firestoreApi.resetUserPassword(id, newPassword),
 

@@ -376,7 +376,10 @@ service cloud.firestore {
             && incoming().permissions == existing().permissions
           )
         );
-      allow delete: if false;
+      allow delete: if isValidId(uid)
+        && isSuperAdmin()
+        && uid != request.auth.uid
+        && existing().isSuperAdmin == false;
     }
 
     // 5. Workspace roots & isolated accounting subcollections
@@ -401,7 +404,9 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAtCairo == existing().createdAtCairo
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nextWalletId', 'nextRecipientId', 'nextIncomingId', 'nextOutgoingId', 'nextCollectionId', 'nextAdjustmentId', 'nextAuditLogId']);
-      allow delete: if false;
+      allow delete: if isValidId(wsDocId)
+        && isSuperAdmin()
+        && wsDocId != 'ws_1';
 
       match /wallets/{walletDocId} {
         allow get: if isValidId(walletDocId) && canAccessWorkspace(wsDocId);
