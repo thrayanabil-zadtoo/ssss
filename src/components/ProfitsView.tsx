@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Coins, Download, Plus, Printer } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Coins, Download, Landmark, Plus, Printer } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
 import { formatPercentFromThousandths, formatPiasters, parsePercentToThousandths } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
@@ -21,7 +21,7 @@ interface ProfitsViewProps {
   collections: ProfitCollection[];
   wallets: WalletRecord[];
   canViewTotals: boolean;
-  initialTab?: 'ledger' | 'collections';
+  initialTab?: 'ledger' | 'collections' | 'bank_fees';
   onOpenCollectProfit: () => void;
   onRefresh: () => void;
   onPrintReport: (report: PrintableReportData) => void;
@@ -39,14 +39,19 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
   onRefresh,
   onPrintReport,
 }) => {
-  const [activeTab, setActiveTab] = useState<'ledger' | 'collections'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'ledger' | 'collections' | 'bank_fees'>(initialTab);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [walletFilter, setWalletFilter] = useState('all');
   const [senderSearch, setSenderSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState<string>('all');
   const [percentFilterStr, setPercentFilterStr] = useState('');
+  const [onlyWithBankFee, setOnlyWithBankFee] = useState(true);
   const [selectedTx, setSelectedTx] = useState<IncomingTransaction | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   const canCollect = userHasPermission(user, 'op.profit.collect');
   const approvedIncoming = useMemo(() => incoming.filter((t) => t.status === 'approved'), [incoming]);
@@ -73,6 +78,58 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
     () => filteredIncoming.reduce((acc, t) => acc + t.profitPiasters, 0),
     [filteredIncoming]
   );
+
+  const bankFeeNonZeroCount = useMemo(
+    () => approvedIncoming.filter((t) => Number(t.bankFeePiasters || 0) !== 0).length,
+    [approvedIncoming]
+  );
+
+  const bankFeeRows = useMemo(
+    () => (onlyWithBankFee ? approvedIncoming.filter((t) => Number(t.bankFeePiasters || 0) !== 0) : approvedIncoming),
+    [approvedIncoming, onlyWithBankFee]
+  );
+
+  const bankFeeRowsTotals = useMemo(
+    () =>
+      bankFeeRows.reduce(
+        (acc, t) => {
+          const fee = Number(t.bankFeePiasters || 0);
+          return {
+            amount: acc.amount + t.amountPiasters,
+            profitBefore: acc.profitBefore + t.profitPiasters,
+            bankFee: acc.bankFee + fee,
+            profitAfter: acc.profitAfter + (t.profitPiasters - fee),
+          };
+        },
+        { amount: 0, profitBefore: 0, bankFee: 0, profitAfter: 0 }
+      ),
+    [bankFeeRows]
+  );
+
+  const bankFeeHeaders = [
+    'رقم العملية',
+    'التاريخ والوقت',
+    'المرسل',
+    'الحساب',
+    'مبلغ الوارد (كامل)',
+    'الربح قبل عمولة البنك',
+    'عمولة البنك',
+    'الربح بعد عمولة البنك',
+  ];
+  const buildBankFeeExportRows = () =>
+    bankFeeRows.map((t) => {
+      const fee = Number(t.bankFeePiasters || 0);
+      return [
+        t.txCode,
+        t.txDateCairo,
+        t.senderName || '—',
+        t.walletName,
+        formatPiasters(t.amountPiasters, false),
+        formatPiasters(t.profitPiasters, false),
+        formatPiasters(fee, false),
+        formatPiasters(t.profitPiasters - fee, false),
+      ];
+    });
 
   const ledgerHeaders = ['رقم العملية', 'التاريخ', 'المرسل', 'الحساب', 'مبلغ الوارد', 'طريقة الربح', 'النسبة / الثابت', 'الربح المعتمد'];
   const buildLedgerRows = () =>
@@ -104,7 +161,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
       )}
 
       {/* Primary KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${canViewTotals ? 'lg:grid-cols-5' : 'lg:grid-cols-2'} gap-4`}>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">إجمالي الوارد المعتمد</div>
           <div className="text-xl font-bold text-emerald-700 font-mono-num mt-1">{formatPiasters(summary.totalIncomingPiasters)}</div>
@@ -112,7 +169,9 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
         <button
           type="button"
           onClick={() => setActiveTab('ledger')}
-          className="text-right bg-white border border-slate-200 hover:border-indigo-400 rounded-xl p-4 cursor-pointer transition-colors"
+          className={`text-right bg-white border rounded-xl p-4 cursor-pointer transition-colors ${
+            activeTab === 'ledger' ? 'border-indigo-500 ring-1 ring-indigo-500/20' : 'border-slate-200 hover:border-indigo-400'
+          }`}
         >
           <div className="text-xs text-slate-500">إجمالي الأرباح المستحقة (اضغط للتفاصيل)</div>
           <div className="text-xl font-bold text-indigo-700 font-mono-num mt-1">{formatPiasters(summary.totalProfitDuePiasters)}</div>
@@ -121,8 +180,26 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
           <>
             <button
               type="button"
+              onClick={() => setActiveTab('bank_fees')}
+              className={`text-right bg-white border rounded-xl p-4 cursor-pointer transition-colors ${
+                activeTab === 'bank_fees' ? 'border-amber-500 ring-1 ring-amber-500/20' : 'border-slate-200 hover:border-amber-400'
+              }`}
+            >
+              <div className="text-xs text-slate-500 flex items-center justify-between gap-1">
+                <span>العمولات البنكية (اضغط للتفاصيل)</span>
+                <Landmark className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              </div>
+              <div className="text-xl font-bold text-amber-700 font-mono-num mt-1">{formatPiasters(summary.totalBankFeesPiasters)}</div>
+              <div className="text-[11px] text-slate-500 mt-1 font-mono-num">
+                بعد الخصم: <strong className="text-emerald-700">{formatPiasters(summary.netProfitAfterBankFeesPiasters)}</strong>
+              </div>
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('collections')}
-              className="text-right bg-white border border-slate-200 hover:border-indigo-400 rounded-xl p-4 cursor-pointer transition-colors"
+              className={`text-right bg-white border rounded-xl p-4 cursor-pointer transition-colors ${
+                activeTab === 'collections' ? 'border-indigo-500 ring-1 ring-indigo-500/20' : 'border-slate-200 hover:border-indigo-400'
+              }`}
             >
               <div className="text-xs text-slate-500">الربح المحصل فعلياً (اضغط للسجل)</div>
               <div className="text-xl font-bold text-slate-900 font-mono-num mt-1">{formatPiasters(summary.totalProfitCollectedPiasters)}</div>
@@ -167,7 +244,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
 
       {/* Tabs & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
           <button
             onClick={() => setActiveTab('ledger')}
             className={`px-4 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
@@ -176,6 +253,16 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
           >
             سجل أرباح عمليات الوارد ({filteredIncoming.length})
           </button>
+          {canViewTotals && (
+            <button
+              onClick={() => setActiveTab('bank_fees')}
+              className={`px-4 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                activeTab === 'bank_fees' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              العمولات البنكية ({bankFeeNonZeroCount})
+            </button>
+          )}
           <button
             onClick={() => setActiveTab('collections')}
             className={`px-4 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
@@ -209,6 +296,37 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                     ],
                     headers: ledgerHeaders,
                     rows: buildLedgerRows(),
+                  })
+                }
+                className="px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>طباعة / PDF</span>
+              </button>
+            </>
+          )}
+          {activeTab === 'bank_fees' && canViewTotals && (
+            <>
+              <button
+                onClick={() => exportToExcel('العمولات البنكية', 'tahweelat_bank_fees', bankFeeHeaders, buildBankFeeExportRows())}
+                className="px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>تصدير Excel</span>
+              </button>
+              <button
+                onClick={() =>
+                  onPrintReport({
+                    title: 'تقرير العمولات البنكية وصافي الربح',
+                    subtitle: 'مقارنة إجمالي الربح قبل وبعد خصم العمولات البنكية (للعرض والإحصاء فقط)',
+                    generatedAt: new Date().toLocaleString('ar-EG'),
+                    summaryPairs: [
+                      { label: 'الربح قبل خصم عمولة البنك', value: formatPiasters(summary.totalProfitDuePiasters) },
+                      { label: 'إجمالي العمولات البنكية', value: formatPiasters(summary.totalBankFeesPiasters) },
+                      { label: 'الربح بعد خصم عمولة البنك', value: formatPiasters(summary.netProfitAfterBankFeesPiasters) },
+                    ],
+                    headers: bankFeeHeaders,
+                    rows: buildBankFeeExportRows(),
                   })
                 }
                 className="px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
@@ -323,6 +441,117 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                     </td>
                     <td className="px-3 py-3 font-mono-num text-indigo-700">{formatPiasters(filteredProfitSum)}</td>
                     <td />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : activeTab === 'bank_fees' && canViewTotals ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-white border border-indigo-200 rounded-xl p-5">
+              <div className="text-xs font-medium text-slate-500">إجمالي الربح قبل خصم عمولة البنك</div>
+              <div className="text-2xl font-bold font-mono-num text-indigo-700 mt-1.5">
+                {formatPiasters(summary.totalProfitDuePiasters)}
+              </div>
+              <div className="text-xs text-slate-500 mt-1">مجموع أرباح جميع عمليات الوارد المعتمدة</div>
+            </div>
+            <div className="bg-white border border-amber-200 rounded-xl p-5">
+              <div className="text-xs font-medium text-slate-500">إجمالي العمولات البنكية</div>
+              <div className="text-2xl font-bold font-mono-num text-amber-700 mt-1.5">
+                {formatPiasters(summary.totalBankFeesPiasters)}
+              </div>
+              <div className="text-xs text-slate-500 mt-1">للعرض والإحصاء فقط — لا تُخصم من أرصدة المحافظ</div>
+            </div>
+            <div className="bg-white border border-emerald-200 rounded-xl p-5">
+              <div className="text-xs font-medium text-slate-500">إجمالي الربح بعد خصم عمولة البنك</div>
+              <div
+                className={`text-2xl font-bold font-mono-num mt-1.5 ${
+                  summary.netProfitAfterBankFeesPiasters < 0 ? 'text-rose-700' : 'text-emerald-700'
+                }`}
+              >
+                {formatPiasters(summary.netProfitAfterBankFeesPiasters)}
+              </div>
+              <div className="text-xs text-slate-500 mt-1">إجمالي الربح مطروحاً منه إجمالي العمولات البنكية</div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
+              <div className="flex items-center gap-2 text-xs text-slate-600">
+                <Landmark className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>تفاصيل العمولات البنكية المسجلة على عمليات الوارد المعتمدة — دون خصم من مبلغ الوارد أو رصيد الحساب.</span>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={onlyWithBankFee}
+                  onChange={(e) => setOnlyWithBankFee(e.target.checked)}
+                />
+                <span>إظهار العمليات التي تحتوي على عمولة بنك فقط</span>
+              </label>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs sm:text-sm">
+                <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="text-right font-medium px-4 py-3">رقم العملية</th>
+                    <th className="text-right font-medium px-4 py-3">التاريخ والوقت</th>
+                    <th className="text-right font-medium px-4 py-3">المرسل / الحساب</th>
+                    <th className="text-right font-medium px-4 py-3">مبلغ الوارد (كامل)</th>
+                    <th className="text-right font-medium px-4 py-3">الربح قبل عمولة البنك</th>
+                    <th className="text-right font-medium px-4 py-3">عمولة البنك</th>
+                    <th className="text-right font-medium px-4 py-3">الربح بعد عمولة البنك</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {bankFeeRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-12 text-center text-slate-500">
+                        {onlyWithBankFee
+                          ? 'لم يتم تسجيل عمولات بنكية على أي عملية وارد معتمدة بعد.'
+                          : 'لا توجد عمليات وارد معتمدة بعد.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    bankFeeRows.map((t) => {
+                      const fee = Number(t.bankFeePiasters || 0);
+                      const after = t.profitPiasters - fee;
+                      return (
+                        <tr
+                          key={t.id}
+                          onClick={() => setSelectedTx(t)}
+                          className={`hover:bg-slate-50 cursor-pointer transition-colors ${t.entryKind === 'reversal' ? 'bg-amber-50/40' : ''}`}
+                        >
+                          <td className="px-4 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">{t.txCode}</td>
+                          <td className="px-4 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{t.txDateCairo}</td>
+                          <td className="px-4 py-3 text-xs">
+                            <div className="text-slate-900">{t.senderName || '—'}</div>
+                            <div className="text-slate-500">{t.walletName}</div>
+                          </td>
+                          <td className="px-4 py-3 font-mono-num text-slate-800 whitespace-nowrap">{formatPiasters(t.amountPiasters)}</td>
+                          <td className="px-4 py-3 font-mono-num font-semibold text-indigo-700 whitespace-nowrap">{formatPiasters(t.profitPiasters)}</td>
+                          <td className="px-4 py-3 font-mono-num font-semibold text-amber-700 whitespace-nowrap">{formatPiasters(fee)}</td>
+                          <td className={`px-4 py-3 font-mono-num font-bold whitespace-nowrap ${after < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                            {formatPiasters(after)}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+                <tfoot className="bg-slate-50 border-t border-slate-200 font-bold text-xs sm:text-sm">
+                  <tr>
+                    <td colSpan={3} className="px-4 py-3 text-slate-800">
+                      مجموع الصفوف الظاهرة ({bankFeeRows.length} عملية)
+                    </td>
+                    <td className="px-4 py-3 font-mono-num text-slate-900">{formatPiasters(bankFeeRowsTotals.amount)}</td>
+                    <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(bankFeeRowsTotals.profitBefore)}</td>
+                    <td className="px-4 py-3 font-mono-num text-amber-700">{formatPiasters(bankFeeRowsTotals.bankFee)}</td>
+                    <td className={`px-4 py-3 font-mono-num ${bankFeeRowsTotals.profitAfter < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      {formatPiasters(bankFeeRowsTotals.profitAfter)}
+                    </td>
                   </tr>
                 </tfoot>
               </table>

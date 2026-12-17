@@ -8,7 +8,7 @@ export type NavTarget =
   | { page: 'dashboard' }
   | { page: 'incoming'; statusFilter?: 'all' | 'approved' | 'pending' }
   | { page: 'outgoing'; statusFilter?: 'all' | 'approved' | 'pending' }
-  | { page: 'profits'; tab?: 'ledger' | 'collections' }
+  | { page: 'profits'; tab?: 'ledger' | 'collections' | 'bank_fees' }
   | { page: 'wallets'; selectedWalletId?: number }
   | { page: 'reconciliation' }
   | { page: 'reports' }
@@ -57,23 +57,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       clickable: canViewOutgoing,
       onClick: () => onNavigate({ page: 'outgoing', statusFilter: 'approved' }),
     },
-    {
-      id: 'book-balance',
-      title: 'الرصيد الدفتري المتاح',
-      value: formatPiasters(summary.availableBookBalancePiasters),
-      sub: 'الموجود الفعلي بالحسابات (شامل العمولة)',
-      accent: 'text-slate-900',
-      icon: Landmark,
-      clickable: canViewWallets,
-      onClick: () => onNavigate({ page: 'wallets' }),
-    },
     ...(canViewProfitTotals
       ? [
           {
             id: 'net-after-commission',
             title: 'الرصيد المتاح بعد خصم العمولة',
             value: formatPiasters(summary.netAvailableAfterProfitPiasters),
-            sub: 'الرصيد الدفتري - إجمالي العمولة (الربح المستحق)',
+            sub: 'إجمالي الرصيد المتاح بعد خصم العمولة المستحقة',
             accent: summary.netAvailableAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700',
             icon: Banknote,
             clickable: canViewWallets,
@@ -88,6 +78,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             icon: TrendingUp,
             clickable: canViewProfits,
             onClick: () => onNavigate({ page: 'profits', tab: 'ledger' }),
+          },
+          {
+            id: 'bank-fees',
+            title: 'العمولات البنكية',
+            value: formatPiasters(summary.totalBankFeesPiasters),
+            sub: `الربح بعد الخصم: ${formatPiasters(summary.netProfitAfterBankFeesPiasters)}`,
+            accent: 'text-amber-700',
+            icon: Landmark,
+            clickable: canViewProfits,
+            onClick: () => onNavigate({ page: 'profits', tab: 'bank_fees' }),
           },
           {
             id: 'profit-collected',
@@ -238,13 +238,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <th className="text-right font-medium px-4 py-3">الرصيد الافتتاحي</th>
                   <th className="text-right font-medium px-4 py-3">إجمالي الوارد</th>
                   <th className="text-right font-medium px-4 py-3">إجمالي الصادر</th>
-                  <th className="text-right font-medium px-4 py-3">الرصيد الدفتري المتاح</th>
-                  {canViewProfitTotals && (
-                    <>
-                      <th className="text-right font-medium px-4 py-3">العمولة</th>
-                      <th className="text-right font-medium px-4 py-3">الصافي بعد العمولة</th>
-                    </>
-                  )}
+                  {canViewProfitTotals && <th className="text-right font-medium px-4 py-3">العمولة</th>}
+                  <th className="text-right font-medium px-4 py-3">
+                    {canViewProfitTotals ? 'الرصيد المتاح بعد خصم العمولة' : 'الرصيد المتاح'}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -267,19 +264,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <td className="px-4 py-3 font-mono-num text-slate-600">{formatPiasters(w.openingBalancePiasters)}</td>
                     <td className="px-4 py-3 font-mono-num text-emerald-700">{formatPiasters(w.totalIncomingPiasters)}</td>
                     <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(w.totalOutgoingPiasters)}</td>
-                    <td className="px-4 py-3 font-mono-num font-bold text-slate-900">{formatPiasters(w.bookBalancePiasters)}</td>
                     {canViewProfitTotals && (
-                      <>
-                        <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(w.totalProfitDuePiasters)}</td>
-                        <td
-                          className={`px-4 py-3 font-mono-num font-bold ${
-                            w.netBalanceAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700'
-                          }`}
-                        >
-                          {formatPiasters(w.netBalanceAfterProfitPiasters)}
-                        </td>
-                      </>
+                      <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(w.totalProfitDuePiasters)}</td>
                     )}
+                    <td
+                      className={`px-4 py-3 font-mono-num font-bold ${
+                        canViewProfitTotals && w.netBalanceAfterProfitPiasters < 0
+                          ? 'text-amber-700'
+                          : canViewProfitTotals
+                          ? 'text-teal-700'
+                          : 'text-slate-900'
+                      }`}
+                    >
+                      {formatPiasters(w.netBalanceAfterProfitPiasters)}
+                    </td>
                   </tr>
                 ))}
               </tbody>

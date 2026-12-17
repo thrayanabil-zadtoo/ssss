@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Plus, Printer, Search } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
 import { formatPercentFromThousandths, formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
@@ -47,6 +47,11 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
   const [page, setPage] = useState(1);
   const [selectedTx, setSelectedTx] = useState<IncomingTransaction | null>(null);
 
+  useEffect(() => {
+    setStatusFilter(initialStatusFilter);
+    setPage(1);
+  }, [initialStatusFilter]);
+
   const totalAllTimeIncoming = useMemo(
     () => transactions.filter((t) => t.status === 'approved').reduce((acc, t) => acc + t.amountPiasters, 0),
     [transactions]
@@ -83,6 +88,10 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
     () => filtered.filter((t) => t.status === 'approved').reduce((acc, t) => acc + t.profitPiasters, 0),
     [filtered]
   );
+  const filteredApprovedBankFees = useMemo(
+    () => filtered.filter((t) => t.status === 'approved').reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
+    [filtered]
+  );
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -105,6 +114,7 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
       t.profitMethod === 'percentage' ? formatPercentFromThousandths(t.profitPercentThousandths) : '—',
       t.profitMethod === 'fixed' ? formatPiasters(t.profitFixedPiasters, false) : '—',
       formatPiasters(t.profitPiasters, false),
+      formatPiasters(Number(t.bankFeePiasters || 0), false),
       t.entryKind === 'reversal' ? 'قيد عكسي' : t.status === 'approved' ? 'معتمدة' : 'معلقة',
       t.createdByUsername,
     ]);
@@ -122,6 +132,7 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
     'النسبة',
     'الربح الثابت',
     'الربح الفعلي (ج.م)',
+    'عمولة البنك (ج.م)',
     'الحالة',
     'المسجل',
   ];
@@ -320,6 +331,7 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                 <th className="text-right font-medium px-3 py-3">طريقة الربح</th>
                 <th className="text-right font-medium px-3 py-3">النسبة / الثابت</th>
                 <th className="text-right font-medium px-3 py-3">الربح الفعلي</th>
+                <th className="text-right font-medium px-3 py-3">عمولة البنك</th>
                 <th className="text-right font-medium px-3 py-3">الحالة</th>
                 <th className="text-right font-medium px-3 py-3">المسجل</th>
               </tr>
@@ -327,7 +339,7 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {pagedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="px-4 py-12 text-center text-slate-500">
+                  <td colSpan={12} className="px-4 py-12 text-center text-slate-500">
                     لا توجد عمليات وارد مطابقة للبحث الحالي.
                   </td>
                 </tr>
@@ -363,6 +375,9 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                     <td className={`px-3 py-3 font-mono-num font-bold whitespace-nowrap ${t.profitPiasters < 0 ? 'text-amber-700' : 'text-indigo-700'}`}>
                       {formatPiasters(t.profitPiasters)}
                     </td>
+                    <td className="px-3 py-3 font-mono-num text-xs text-amber-700 whitespace-nowrap">
+                      {Number(t.bankFeePiasters || 0) !== 0 ? formatPiasters(Number(t.bankFeePiasters || 0)) : '—'}
+                    </td>
                     <td className="px-3 py-3 text-xs whitespace-nowrap">
                       {t.entryKind === 'reversal' ? (
                         <span className="text-amber-800 font-medium">قيد عكسي</span>
@@ -385,6 +400,7 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                 <td className="px-3 py-3 font-mono-num text-emerald-700">{formatPiasters(filteredApprovedAmount)}</td>
                 <td colSpan={4} />
                 <td className="px-3 py-3 font-mono-num text-indigo-700">{formatPiasters(filteredApprovedProfit)}</td>
+                <td className="px-3 py-3 font-mono-num text-amber-700">{formatPiasters(filteredApprovedBankFees)}</td>
                 <td colSpan={2} />
               </tr>
             </tfoot>

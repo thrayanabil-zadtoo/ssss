@@ -79,6 +79,7 @@ export interface IncomingTransaction {
   rawProfitDisplay: string | null;
   profitFormulaText: string | null;
   profitPiasters: number;
+  bankFeePiasters: number;
   noProfitReason: string | null;
   status: TxStatus;
   walletBalanceBeforePiasters: number | null;
@@ -201,6 +202,8 @@ export interface DashboardSummary {
   availableBookBalancePiasters: number;
   netAvailableAfterProfitPiasters: number;
   totalProfitDuePiasters: number;
+  totalBankFeesPiasters: number;
+  netProfitAfterBankFeesPiasters: number;
   totalProfitCollectedPiasters: number;
   uncollectedProfitPiasters: number;
   overCollectedWarning: boolean;

@@ -83,7 +83,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
           <div>
             <h2 className="text-base font-bold text-slate-900">المطابقة المالية وتسوية الأرصدة</h2>
             <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-              أدخل الرصيد الفعلي الظاهر في كل محفظة أو حساب بنكي لمقارنته بالرصيد الدفتري. لا يقوم البرنامج بتعديل الأرصدة تلقائياً؛ بل ينشئ قيد تسوية مستقل بعد مراجعتك واعتمادك.
+              أدخل الرصيد الفعلي الظاهر في كل محفظة أو حساب بنكي لمقارنته بالرصيد المسجل بالحساب (شامل العمولة لأغراض المطابقة الفعلية). لا يقوم البرنامج بتعديل الأرصدة تلقائياً؛ بل ينشئ قيد تسوية مستقل بعد مراجعتك واعتمادك.
             </p>
           </div>
         </div>
@@ -98,9 +98,9 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
             <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
               <tr>
                 <th className="text-right font-medium px-4 py-3">الحساب / المحفظة</th>
-                <th className="text-right font-medium px-4 py-3">الرصيد الدفتري</th>
+                <th className="text-right font-medium px-4 py-3">المسجل بالحساب (شامل العمولة)</th>
                 <th className="text-right font-medium px-4 py-3">الرصيد الفعلي المدخل</th>
-                <th className="text-right font-medium px-4 py-3">الفرق (الفعلي - الدفتري)</th>
+                <th className="text-right font-medium px-4 py-3">الفرق (الفعلي - المسجل)</th>
                 <th className="text-right font-medium px-4 py-3">سبب التسوية (عند وجود فرق)</th>
                 {canCreateAdj && <th className="text-right font-medium px-4 py-3">تسجيل تسوية</th>}
               </tr>
@@ -179,7 +179,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                 <th className="text-right font-medium px-4 py-3">رقم التسوية</th>
                 <th className="text-right font-medium px-4 py-3">التاريخ</th>
                 <th className="text-right font-medium px-4 py-3">الحساب</th>
-                <th className="text-right font-medium px-4 py-3">الدفتري وقت الفحص</th>
+                <th className="text-right font-medium px-4 py-3">المسجل وقت الفحص</th>
                 <th className="text-right font-medium px-4 py-3">الفعلي</th>
                 <th className="text-right font-medium px-4 py-3">قيمة التسوية</th>
                 <th className="text-right font-medium px-4 py-3">السبب</th>

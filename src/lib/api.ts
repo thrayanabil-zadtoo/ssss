@@ -73,6 +73,7 @@ export const api = {
     profitMethod: ProfitMethod;
     profitPercentThousandths?: number | null;
     profitFixedPiasters?: number | null;
+    bankFeePiasters?: number;
     noProfitReason?: string | null;
     approveImmediately: boolean;
   }) => firestoreApi.createIncoming(activeWorkspaceId, body),
@@ -90,6 +91,7 @@ export const api = {
       profitMethod: ProfitMethod;
       profitPercentThousandths?: number | null;
       profitFixedPiasters?: number | null;
+      bankFeePiasters?: number;
       noProfitReason?: string | null;
     }
   ) => firestoreApi.updateIncomingPending(activeWorkspaceId, id, body),
@@ -163,6 +165,8 @@ export const api = {
       isActive?: boolean;
     }
   ) => firestoreApi.updateWallet(activeWorkspaceId, id, body),
+  deleteWallet: (id: number): Promise<{ ok: boolean }> =>
+    firestoreApi.deleteWallet(activeWorkspaceId, id),
 
   listRecipients: (): Promise<{ recipients: RecipientRecord[] }> =>
     firestoreApi.listRecipients(activeWorkspaceId),

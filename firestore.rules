@@ -162,7 +162,7 @@ service cloud.firestore {
 
     function isValidIncomingTx(d) {
       return d.keys().hasAll(['id', 'workspaceId', 'txCode', 'entryKind', 'reversedTxId', 'reversalReason', 'hasReversal', 'amountPiasters', 'txDateCairo', 'channel', 'senderName', 'senderPhone', 'walletId', 'walletName', 'referenceNumber', 'attachmentData', 'notes', 'profitMethod', 'profitPercentThousandths', 'profitFixedPiasters', 'rawProfitDisplay', 'profitFormulaText', 'profitPiasters', 'noProfitReason', 'status', 'walletBalanceBeforePiasters', 'walletBalanceAfterPiasters', 'cumulativeIncomingBeforePiasters', 'cumulativeIncomingAfterPiasters', 'cumulativeProfitBeforePiasters', 'cumulativeProfitAfterPiasters', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
-        && d.keys().hasOnly(['id', 'workspaceId', 'txCode', 'entryKind', 'reversedTxId', 'reversalReason', 'hasReversal', 'amountPiasters', 'txDateCairo', 'channel', 'senderName', 'senderPhone', 'walletId', 'walletName', 'referenceNumber', 'attachmentData', 'notes', 'profitMethod', 'profitPercentThousandths', 'profitFixedPiasters', 'rawProfitDisplay', 'profitFormulaText', 'profitPiasters', 'noProfitReason', 'status', 'walletBalanceBeforePiasters', 'walletBalanceAfterPiasters', 'cumulativeIncomingBeforePiasters', 'cumulativeIncomingAfterPiasters', 'cumulativeProfitBeforePiasters', 'cumulativeProfitAfterPiasters', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'txCode', 'entryKind', 'reversedTxId', 'reversalReason', 'hasReversal', 'amountPiasters', 'txDateCairo', 'channel', 'senderName', 'senderPhone', 'walletId', 'walletName', 'referenceNumber', 'attachmentData', 'notes', 'profitMethod', 'profitPercentThousandths', 'profitFixedPiasters', 'rawProfitDisplay', 'profitFormulaText', 'profitPiasters', 'bankFeePiasters', 'noProfitReason', 'status', 'walletBalanceBeforePiasters', 'walletBalanceAfterPiasters', 'cumulativeIncomingBeforePiasters', 'cumulativeIncomingAfterPiasters', 'cumulativeProfitBeforePiasters', 'cumulativeProfitAfterPiasters', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
         && d.id is int && d.id >= 1
         && d.workspaceId is int && d.workspaceId >= 1
         && d.txCode is string && d.txCode.size() >= 1 && d.txCode.size() <= 40
@@ -186,6 +186,7 @@ service cloud.firestore {
         && validNullableString(d.rawProfitDisplay, 120)
         && validNullableString(d.profitFormulaText, 300)
         && d.profitPiasters is int
+        && (!('bankFeePiasters' in d) || d.bankFeePiasters is int)
         && validNullableString(d.noProfitReason, 300)
         && d.status in ['approved', 'pending']
         && validNullableInt(d.walletBalanceBeforePiasters)
@@ -429,7 +430,9 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().workspaceId == existing().workspaceId
           && incoming().createdAtCairo == existing().createdAtCairo;
-        allow delete: if isValidId(walletDocId) && isSuperAdmin();
+        allow delete: if isValidId(walletDocId)
+          && canAccessWorkspace(wsDocId)
+          && hasPerm('fin.wallets.manage');
       }
 
       match /recipients/{recipientDocId} {

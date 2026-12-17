@@ -134,6 +134,7 @@
         "rawProfitDisplay": { "type": ["string", "null"], "maxLength": 120 },
         "profitFormulaText": { "type": ["string", "null"], "maxLength": 300 },
         "profitPiasters": { "type": "integer" },
+        "bankFeePiasters": { "type": "integer", "description": "Display-only bank fee in piasters; not deducted from incoming amount or wallet balance." },
         "noProfitReason": { "type": ["string", "null"], "maxLength": 300 },
         "status": { "type": "string", "enum": ["approved", "pending"] },
         "walletBalanceBeforePiasters": { "type": ["integer", "null"] },

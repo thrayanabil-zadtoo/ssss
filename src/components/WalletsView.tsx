@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Edit2, Plus, Wallet } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Edit2, Plus, Trash2, Wallet } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
@@ -47,7 +47,17 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
   const [openingStr, setOpeningStr] = useState('0');
   const [isActive, setIsActive] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<WalletRecord | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    if (initialSelectedWalletId !== undefined) {
+      setSelectedWalletId(initialSelectedWalletId);
+    }
+  }, [initialSelectedWalletId]);
 
   const openCreate = (presetType: WalletType = 'bank_account') => {
     setEditingWallet(null);
@@ -115,6 +125,27 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
     }
   };
 
+  const handleDeleteWallet = async () => {
+    if (!deleteTarget) return;
+    setDeleteError(null);
+    setNotice(null);
+    setDeleting(true);
+    try {
+      await api.deleteWallet(deleteTarget.id);
+      const removedName = deleteTarget.name;
+      if (selectedWalletId === deleteTarget.id) {
+        setSelectedWalletId(null);
+      }
+      setDeleteTarget(null);
+      setNotice(`تم حذف الحساب "${removedName}" نهائياً بنجاح.`);
+      onRefresh();
+    } catch (err: any) {
+      setDeleteError(err.message || 'تعذر حذف الحساب');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const filteredWallets = useMemo(() => {
     if (typeFilter === 'all') return wallets;
     if (typeFilter === 'bank_account') return wallets.filter((w) => w.walletType === 'bank_account');
@@ -129,11 +160,10 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
         incoming: acc.incoming + w.totalIncomingPiasters,
         outgoing: acc.outgoing + w.totalOutgoingPiasters,
         adjustments: acc.adjustments + w.totalAdjustmentsPiasters,
-        book: acc.book + w.bookBalancePiasters,
         profitDue: acc.profitDue + w.totalProfitDuePiasters,
         netAfterProfit: acc.netAfterProfit + w.netBalanceAfterProfitPiasters,
       }),
-      { opening: 0, incoming: 0, outgoing: 0, adjustments: 0, book: 0, profitDue: 0, netAfterProfit: 0 }
+      { opening: 0, incoming: 0, outgoing: 0, adjustments: 0, profitDue: 0, netAfterProfit: 0 }
     );
   }, [filteredWallets]);
 
@@ -218,6 +248,16 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
         idPlaceholder: 'مثال: TXxxxxxxxxxxxxxxxxxxxx',
       };
     }
+    if (walletType === 'other') {
+      return {
+        nameLabel: 'اسم الخزنة / الحساب *',
+        namePlaceholder: 'مثال: الخزنة الثانية / خزنة الفرع',
+        bankLabel: 'الوصف / الموقع (اختياري)',
+        bankPlaceholder: 'مثال: خزنة نقدية - المقر الرئيسي',
+        idLabel: 'ملاحظة أو معرّف (اختياري)',
+        idPlaceholder: 'مثال: خزنة رقم 2',
+      };
+    }
     return {
       nameLabel: 'اسم المحفظة / الحساب *',
       namePlaceholder: 'مثال: فودافون كاش الفرع الثاني',
@@ -263,6 +303,15 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
           </div>
         )}
       </div>
+
+      {notice && (
+        <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm flex items-center justify-between gap-3">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="text-xs underline cursor-pointer">
+            إخفاء
+          </button>
+        </div>
+      )}
 
       {/* Category Filter Tabs */}
       <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-200/70 rounded-lg w-fit">
@@ -372,13 +421,10 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 <th className="text-right font-medium px-4 py-3">إجمالي الوارد</th>
                 <th className="text-right font-medium px-4 py-3">إجمالي الصادر</th>
                 <th className="text-right font-medium px-4 py-3">التسويات</th>
-                <th className="text-right font-medium px-4 py-3">الرصيد الدفتري</th>
-                {canViewProfitTotals && (
-                  <>
-                    <th className="text-right font-medium px-4 py-3">العمولة المستحقة</th>
-                    <th className="text-right font-medium px-4 py-3">الصافي بعد العمولة</th>
-                  </>
-                )}
+                {canViewProfitTotals && <th className="text-right font-medium px-4 py-3">العمولة المستحقة</th>}
+                <th className="text-right font-medium px-4 py-3">
+                  {canViewProfitTotals ? 'الرصيد المتاح بعد خصم العمولة' : 'الرصيد المتاح'}
+                </th>
                 <th className="text-right font-medium px-4 py-3">الحالة</th>
                 {canManage && <th className="text-right font-medium px-4 py-3">إجراء</th>}
               </tr>
@@ -387,7 +433,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
               {filteredWallets.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={(canManage ? 9 : 8) + (canViewProfitTotals ? 2 : 0)}
+                    colSpan={8 + (canViewProfitTotals ? 1 : 0) + (canManage ? 1 : 0)}
                     className="px-4 py-10 text-center text-slate-500"
                   >
                     لا توجد حسابات في هذا التصنيف بعد.
@@ -412,29 +458,45 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                     <td className="px-4 py-3 font-mono-num text-emerald-700">{formatPiasters(w.totalIncomingPiasters)}</td>
                     <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(w.totalOutgoingPiasters)}</td>
                     <td className="px-4 py-3 font-mono-num text-slate-700">{formatPiasters(w.totalAdjustmentsPiasters)}</td>
-                    <td className="px-4 py-3 font-mono-num font-bold text-slate-900">{formatPiasters(w.bookBalancePiasters)}</td>
                     {canViewProfitTotals && (
-                      <>
-                        <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(w.totalProfitDuePiasters)}</td>
-                        <td
-                          className={`px-4 py-3 font-mono-num font-bold ${
-                            w.netBalanceAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700'
-                          }`}
-                        >
-                          {formatPiasters(w.netBalanceAfterProfitPiasters)}
-                        </td>
-                      </>
+                      <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(w.totalProfitDuePiasters)}</td>
                     )}
+                    <td
+                      className={`px-4 py-3 font-mono-num font-bold ${
+                        canViewProfitTotals && w.netBalanceAfterProfitPiasters < 0
+                          ? 'text-amber-700'
+                          : canViewProfitTotals
+                          ? 'text-teal-700'
+                          : 'text-slate-900'
+                      }`}
+                    >
+                      {formatPiasters(w.netBalanceAfterProfitPiasters)}
+                    </td>
                     <td className="px-4 py-3 text-xs">{w.isActive ? <span className="text-emerald-700">نشط</span> : <span className="text-slate-400">موقوف</span>}</td>
                     {canManage && (
                       <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          onClick={() => openEdit(w)}
-                          className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
-                          title="تعديل الحساب"
-                        >
-                          <Edit2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => openEdit(w)}
+                            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
+                            title="تعديل الحساب"
+                            aria-label={`تعديل ${w.name}`}
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => {
+                              setDeleteTarget(w);
+                              setDeleteError(null);
+                              setNotice(null);
+                            }}
+                            className="p-1.5 text-rose-500 hover:text-rose-700 rounded-lg hover:bg-rose-50 cursor-pointer"
+                            title="حذف الحساب"
+                            aria-label={`حذف ${w.name}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -450,19 +512,20 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 <td className="px-4 py-3 font-mono-num text-emerald-700">{formatPiasters(totals.incoming)}</td>
                 <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(totals.outgoing)}</td>
                 <td className="px-4 py-3 font-mono-num">{formatPiasters(totals.adjustments)}</td>
-                <td className="px-4 py-3 font-mono-num text-slate-900">{formatPiasters(totals.book)}</td>
                 {canViewProfitTotals && (
-                  <>
-                    <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(totals.profitDue)}</td>
-                    <td
-                      className={`px-4 py-3 font-mono-num ${
-                        totals.netAfterProfit < 0 ? 'text-amber-700' : 'text-teal-700'
-                      }`}
-                    >
-                      {formatPiasters(totals.netAfterProfit)}
-                    </td>
-                  </>
+                  <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(totals.profitDue)}</td>
                 )}
+                <td
+                  className={`px-4 py-3 font-mono-num ${
+                    canViewProfitTotals && totals.netAfterProfit < 0
+                      ? 'text-amber-700'
+                      : canViewProfitTotals
+                      ? 'text-teal-700'
+                      : 'text-slate-900'
+                  }`}
+                >
+                  {formatPiasters(totals.netAfterProfit)}
+                </td>
                 <td colSpan={canManage ? 2 : 1} />
               </tr>
             </tfoot>
@@ -486,20 +549,19 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 الرصيد الافتتاحي: <strong className="font-mono-num">{formatPiasters(selectedWallet.openingBalancePiasters)}</strong>
               </span>
               <span>
-                · الرصيد الدفتري الحالي: <strong className="font-mono-num text-slate-900">{formatPiasters(selectedWallet.bookBalancePiasters)}</strong>
+                · {canViewProfitTotals ? 'الرصيد المتاح بعد خصم العمولة:' : 'الرصيد المتاح:'}{' '}
+                <strong
+                  className={`font-mono-num ${
+                    canViewProfitTotals && selectedWallet.netBalanceAfterProfitPiasters < 0
+                      ? 'text-amber-700'
+                      : canViewProfitTotals
+                      ? 'text-teal-700'
+                      : 'text-slate-900'
+                  }`}
+                >
+                  {formatPiasters(selectedWallet.netBalanceAfterProfitPiasters)}
+                </strong>
               </span>
-              {canViewProfitTotals && (
-                <span>
-                  · الصافي بعد العمولة:{' '}
-                  <strong
-                    className={`font-mono-num ${
-                      selectedWallet.netBalanceAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700'
-                    }`}
-                  >
-                    {formatPiasters(selectedWallet.netBalanceAfterProfitPiasters)}
-                  </strong>
-                </span>
-              )}
             </div>
           </div>
           <div className="overflow-x-auto">
@@ -537,6 +599,47 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Wallet Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl">
+            <h3 className="text-base font-bold text-rose-700">تأكيد حذف الحساب / المحفظة</h3>
+            <p className="text-sm text-slate-700 leading-relaxed">
+              هل أنت متأكد من حذف <strong>{deleteTarget.name}</strong> ({CHANNEL_LABELS[deleteTarget.walletType]}) نهائياً؟
+            </p>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              حفاظاً على السجل المحاسبي، لا يُسمح بحذف أي حساب مرتبط بعمليات وارد أو صادر أو تحصيل أرباح أو تسويات؛ في تلك الحالة يمكنك تعديله وإلغاء تفعيله (إيقاف).
+            </p>
+            {deleteError && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs leading-relaxed">
+                {deleteError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteError(null);
+                }}
+                className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleDeleteWallet}
+                className="px-5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {deleting ? 'جارٍ الحذف...' : 'تأكيد الحذف النهائي'}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -21,6 +21,7 @@ import { DashboardView, type NavTarget } from './components/DashboardView.tsx';
 import { IncomingView } from './components/IncomingView.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { OutgoingView } from './components/OutgoingView.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ProfitsView } from './components/ProfitsView.tsx';
 import { ReconciliationView } from './components/ReconciliationView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
@@ -52,6 +53,8 @@ const EMPTY_SUMMARY: DashboardSummary = {
   availableBookBalancePiasters: 0,
   netAvailableAfterProfitPiasters: 0,
   totalProfitDuePiasters: 0,
+  totalBankFeesPiasters: 0,
+  netProfitAfterBankFeesPiasters: 0,
   totalProfitCollectedPiasters: 0,
   uncollectedProfitPiasters: 0,
   overCollectedWarning: false,
@@ -374,6 +377,7 @@ export default function App() {
                   : `${user.permissions.length} صلاحية`}
               </div>
             </div>
+            <PWAInstallButton />
             <button
               onClick={handleLogout}
               className="w-full px-3 py-2 text-xs font-medium text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg flex items-center justify-center gap-2 cursor-pointer"
@@ -413,7 +417,8 @@ export default function App() {
                   );
                 })}
               </nav>
-              <div className="p-4 border-t border-slate-200">
+              <div className="p-4 border-t border-slate-200 space-y-2.5">
+                <PWAInstallButton />
                 <button
                   onClick={handleLogout}
                   className="w-full px-3 py-2 text-xs font-medium text-rose-700 border border-rose-200 rounded-lg flex items-center justify-center gap-2"

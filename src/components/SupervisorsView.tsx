@@ -411,7 +411,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                           <div className="text-slate-700">{u.permissions.length} صلاحية مفعلة</div>
                           {u.accountScope === 'isolated_branch' && u.branchStats && (
                             <div className="text-slate-500 font-mono-num mt-0.5">
-                              {u.branchStats.walletCount} حساب · الرصيد الدفتري: {formatPiasters(u.branchStats.bookBalancePiasters)} · الصافي بعد العمولة:{' '}
+                              {u.branchStats.walletCount} حساب · الرصيد المتاح بعد العمولة:{' '}
                               <span className="text-teal-700 font-semibold">
                                 {formatPiasters(u.branchStats.netBalanceAfterProfitPiasters)}
                               </span>

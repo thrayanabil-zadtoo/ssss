@@ -82,14 +82,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const list = incoming.filter((t) => t.status === 'approved' && inRange(t.txDateCairo));
       const sumAmt = list.reduce((a, b) => a + b.amountPiasters, 0);
       const sumProf = list.reduce((a, b) => a + b.profitPiasters, 0);
+      const sumBankFees = list.reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
       return {
         title: 'تقرير الوارد التفصيلي',
         summaryPairs: [
           { label: 'عدد العمليات', value: String(list.length) },
           { label: 'إجمالي الوارد', value: formatPiasters(sumAmt) },
           { label: 'إجمالي أرباح الوارد', value: formatPiasters(sumProf) },
+          ...(canViewProfitTotals ? [{ label: 'إجمالي العمولات البنكية (للعرض)', value: formatPiasters(sumBankFees) }] : []),
         ],
-        headers: ['رقم العملية', 'التاريخ', 'المرسل', 'الحساب', 'الوسيلة', 'المبلغ (ج.م)', 'طريقة الربح', 'النسبة / الثابت', 'الربح (ج.م)', 'المستخدم'],
+        headers: ['رقم العملية', 'التاريخ', 'المرسل', 'الحساب', 'الوسيلة', 'المبلغ (ج.م)', 'طريقة الربح', 'النسبة / الثابت', 'الربح (ج.م)', 'عمولة البنك (ج.م)', 'المستخدم'],
         rows: list.map((t) => [
           t.txCode,
           t.txDateCairo,
@@ -104,6 +106,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             ? formatPiasters(t.profitFixedPiasters, false)
             : '0',
           formatPiasters(t.profitPiasters, false),
+          formatPiasters(Number(t.bankFeePiasters || 0), false),
           t.createdByUsername,
         ]),
       };
@@ -181,16 +184,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
 
     if (reportType === 'wallet_statements') {
-      const totalBook = wallets.reduce((a, w) => a + w.bookBalancePiasters, 0);
       const totalNetAfterProfit = wallets.reduce((a, w) => a + w.netBalanceAfterProfitPiasters, 0);
       return {
         title: 'كشف حساب المحافظ والحسابات',
         summaryPairs: [
           { label: 'عدد الحسابات', value: String(wallets.length) },
-          { label: 'إجمالي الأرصدة الدفترية', value: formatPiasters(totalBook) },
-          ...(canViewProfitTotals
-            ? [{ label: 'إجمالي الصافي بعد العمولة', value: formatPiasters(totalNetAfterProfit) }]
-            : []),
+          {
+            label: canViewProfitTotals ? 'إجمالي الرصيد المتاح بعد خصم العمولة' : 'إجمالي الرصيد المتاح',
+            value: formatPiasters(totalNetAfterProfit),
+          },
         ],
         headers: [
           'اسم الحساب',
@@ -199,8 +201,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           'إجمالي الوارد (ج.م)',
           'إجمالي الصادر (ج.م)',
           'التسويات (ج.م)',
-          'الرصيد الدفتري (ج.م)',
-          ...(canViewProfitTotals ? ['العمولة (ج.م)', 'الصافي بعد العمولة (ج.م)'] : []),
+          ...(canViewProfitTotals ? ['العمولة (ج.م)'] : []),
+          canViewProfitTotals ? 'الرصيد المتاح بعد خصم العمولة (ج.م)' : 'الرصيد المتاح (ج.م)',
         ],
         rows: wallets.map((w) => [
           w.name,
@@ -209,13 +211,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           formatPiasters(w.totalIncomingPiasters, false),
           formatPiasters(w.totalOutgoingPiasters, false),
           formatPiasters(w.totalAdjustmentsPiasters, false),
-          formatPiasters(w.bookBalancePiasters, false),
-          ...(canViewProfitTotals
-            ? [
-                formatPiasters(w.totalProfitDuePiasters, false),
-                formatPiasters(w.netBalanceAfterProfitPiasters, false),
-              ]
-            : []),
+          ...(canViewProfitTotals ? [formatPiasters(w.totalProfitDuePiasters, false)] : []),
+          formatPiasters(w.netBalanceAfterProfitPiasters, false),
         ]),
       };
     }
@@ -240,7 +237,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       return {
         title: 'تقرير المطابقة المالية',
         summaryPairs: [{ label: 'عدد عمليات المطابقة', value: String(list.length) }],
-        headers: ['رقم القيد', 'التاريخ', 'الحساب', 'الدفتري', 'الفعلي', 'الفرق / التسوية', 'السبب', 'الحالة'],
+        headers: ['رقم القيد', 'التاريخ', 'الحساب', 'المسجل بالحساب', 'الفعلي', 'الفرق / التسوية', 'السبب', 'الحالة'],
         rows: list.map((a) => [
           a.adjustmentCode,
           a.createdAtCairo,

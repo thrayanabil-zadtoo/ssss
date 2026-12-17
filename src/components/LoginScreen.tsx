@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, User } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api.ts';
 import type { AuthUser } from '../shared/types.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface LoginScreenProps {
   onAuthenticated: (user: AuthUser) => void;
@@ -360,6 +361,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, mustC
             </p>
           </form>
         )}
+        <PWAInstallButton className="mt-4" />
       </div>
     </div>
   );

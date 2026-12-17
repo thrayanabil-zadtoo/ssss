@@ -48,6 +48,7 @@ interface NewIncomingModalProps {
 export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallets, settings, onClose, onCreated }) => {
   const activeWallets = wallets.filter((w) => w.isActive);
   const canSetProfit = userHasPermission(user, 'fin.profit.set');
+  const canViewProfitTotals = userHasPermission(user, 'fin.profits.view_totals');
   const canUpload = userHasPermission(user, 'op.attachments.upload');
   const canApproveDirectly = userHasPermission(user, 'op.incoming.approve') && (!settings.dualApprovalEnabled || user.isSuperAdmin);
 
@@ -57,6 +58,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
   const [idempotencyKey] = useState(() => crypto.randomUUID());
 
   const [amountStr, setAmountStr] = useState('');
+  const [bankFeeStr, setBankFeeStr] = useState('');
   const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
   const [channel, setChannel] = useState<TransferChannel>('instapay');
   const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
@@ -75,6 +77,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
   const [submitting, setSubmitting] = useState(false);
 
   const amountPiasters = parseEgpToPiasters(amountStr);
+  const bankFeePiasters = bankFeeStr.trim() ? parseEgpToPiasters(bankFeeStr) : 0;
   const percentThousandths = parsePercentToThousandths(percentStr);
   const fixedProfitPiasters = parseEgpToPiasters(fixedProfitStr);
 
@@ -122,6 +125,10 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
       setError('يرجى إدخال مبلغ ربح ثابت صحيح');
       return;
     }
+    if (!Number.isInteger(bankFeePiasters) || bankFeePiasters < 0) {
+      setError('يرجى إدخال عمولة البنك كرقم صحيح');
+      return;
+    }
     setStep('review');
   };
 
@@ -143,6 +150,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
         profitMethod,
         profitPercentThousandths: profitMethod === 'percentage' ? percentThousandths : null,
         profitFixedPiasters: profitMethod === 'fixed' ? fixedProfitPiasters : null,
+        bankFeePiasters,
         noProfitReason: profitMethod === 'none' ? noProfitReason : null,
         approveImmediately,
       });
@@ -220,7 +228,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
                 >
                   {activeWallets.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name}{w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} ({formatPiasters(w.bookBalancePiasters)})
+                      {w.name}{w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} ({formatPiasters(w.netBalanceAfterProfitPiasters)})
                     </option>
                   ))}
                 </select>
@@ -256,6 +264,27 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
                   onChange={(e) => setReferenceNumber(e.target.value)}
                   className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
                 />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1.5">عمولة البنك (رقم فقط — للعرض)</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={bankFeeStr}
+                  onChange={(e) => {
+                    const normalized = e.target.value
+                      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+                      .replace(/[,٫]/g, '.')
+                      .replace(/[^0-9.]/g, '')
+                      .replace(/(\..*)\./g, '$1');
+                    setBankFeeStr(normalized);
+                  }}
+                  placeholder="0"
+                  dir="ltr"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">للعرض والإحصاء فقط — لا تُخصم من مبلغ الوارد أو الرصيد</p>
               </div>
 
               {canUpload && (
@@ -412,7 +441,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
               <h3 className="font-bold text-slate-900">مراجعة بيانات الوارد قبل الاعتماد</h3>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <span className="text-slate-500 block text-xs">مبلغ الوارد</span>
+                  <span className="text-slate-500 block text-xs">مبلغ الوارد (كامل)</span>
                   <span className="font-bold text-emerald-700 font-mono-num text-base">{formatPiasters(amountPiasters)}</span>
                 </div>
                 <div>
@@ -420,13 +449,21 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
                   <span className="font-semibold text-slate-900">{selectedWallet?.name}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block text-xs">رصيد الحساب قبل العملية</span>
-                  <span className="font-mono-num text-slate-700">{formatPiasters(selectedWallet?.bookBalancePiasters ?? 0)}</span>
+                  <span className="text-slate-500 block text-xs">
+                    {canViewProfitTotals ? 'الرصيد المتاح بعد العمولة (قبل)' : 'الرصيد المتاح (قبل)'}
+                  </span>
+                  <span className="font-mono-num text-slate-700">{formatPiasters(selectedWallet?.netBalanceAfterProfitPiasters ?? 0)}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block text-xs">رصيد الحساب بعد العملية</span>
-                  <span className="font-mono-num font-bold text-slate-900">
-                    {formatPiasters((selectedWallet?.bookBalancePiasters ?? 0) + amountPiasters)}
+                  <span className="text-slate-500 block text-xs">
+                    {canViewProfitTotals ? 'الرصيد المتاح بعد العمولة (بعد)' : 'الرصيد المتاح (بعد)'}
+                  </span>
+                  <span className="font-mono-num font-bold text-teal-700">
+                    {formatPiasters(
+                      (selectedWallet?.netBalanceAfterProfitPiasters ?? 0) +
+                        amountPiasters -
+                        (canViewProfitTotals ? computedProfit?.profitPiasters ?? 0 : 0)
+                    )}
                   </span>
                 </div>
                 <div>
@@ -437,6 +474,12 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
                   <span className="text-slate-500 block text-xs">الربح المستحق الناتج</span>
                   <span className="font-bold text-indigo-700 font-mono-num text-base">
                     {formatPiasters(computedProfit?.profitPiasters ?? 0)}
+                  </span>
+                </div>
+                <div className="col-span-2">
+                  <span className="text-slate-500 block text-xs">عمولة البنك (للعرض فقط — لا تُخصم)</span>
+                  <span className="font-bold text-amber-700 font-mono-num text-sm">
+                    {formatPiasters(bankFeePiasters)}
                   </span>
                 </div>
               </div>
@@ -657,14 +700,14 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                   {activeWallets.map((w) => (
                     <option key={w.id} value={w.id}>
                       {w.name}
-                      {w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} — الدفتري: {formatPiasters(w.bookBalancePiasters)}
-                      {canViewProfitTotals ? ` | الصافي بعد العمولة: ${formatPiasters(w.netBalanceAfterProfitPiasters)}` : ''}
+                      {w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} —{' '}
+                      {canViewProfitTotals ? 'الرصيد المتاح بعد العمولة' : 'الرصيد المتاح'}: {formatPiasters(w.netBalanceAfterProfitPiasters)}
                     </option>
                   ))}
                 </select>
                 {canViewProfitTotals && selectedWallet && (
                   <p className="text-xs text-slate-500 mt-1">
-                    الصافي بعد خصم العمولة:{' '}
+                    الرصيد المتاح بعد خصم العمولة:{' '}
                     <strong className={`font-mono-num ${netAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700'}`}>
                       {formatPiasters(netAfterProfitPiasters)}
                     </strong>{' '}
@@ -794,39 +837,37 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                   <span className="font-semibold text-slate-900">{recipientName}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block text-xs">رصيد {selectedWallet?.name} قبل التحويل</span>
-                  <span className="font-mono-num text-slate-700">{formatPiasters(availablePiasters)}</span>
+                  <span className="text-slate-500 block text-xs">
+                    {canViewProfitTotals ? 'الرصيد المتاح بعد العمولة (قبل التحويل)' : 'الرصيد المتاح (قبل التحويل)'}
+                  </span>
+                  <span className={`font-mono-num ${canViewProfitTotals ? 'text-teal-700' : 'text-slate-700'}`}>
+                    {formatPiasters(netAfterProfitPiasters)}
+                  </span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block text-xs">رصيد {selectedWallet?.name} بعد التحويل</span>
-                  <span className="font-mono-num font-bold text-slate-900">{formatPiasters(availablePiasters - amountPiasters)}</span>
+                  <span className="text-slate-500 block text-xs">
+                    {canViewProfitTotals ? 'الرصيد المتاح بعد العمولة (بعد التحويل)' : 'الرصيد المتاح (بعد التحويل)'}
+                  </span>
+                  <span
+                    className={`font-mono-num font-bold ${
+                      canViewProfitTotals && netAfterProfitPiasters - amountPiasters < 0
+                        ? 'text-amber-700'
+                        : canViewProfitTotals
+                        ? 'text-teal-700'
+                        : 'text-slate-900'
+                    }`}
+                  >
+                    {formatPiasters(netAfterProfitPiasters - amountPiasters)}
+                  </span>
                 </div>
-                {canViewProfitTotals && (
-                  <>
-                    <div>
-                      <span className="text-slate-500 block text-xs">الصافي بعد العمولة (قبل التحويل)</span>
-                      <span className="font-mono-num text-teal-700">{formatPiasters(netAfterProfitPiasters)}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block text-xs">الصافي بعد العمولة (بعد التحويل)</span>
-                      <span
-                        className={`font-mono-num font-bold ${
-                          netAfterProfitPiasters - amountPiasters < 0 ? 'text-amber-700' : 'text-teal-700'
-                        }`}
-                      >
-                        {formatPiasters(netAfterProfitPiasters - amountPiasters)}
-                      </span>
-                    </div>
-                  </>
-                )}
               </div>
               {exceedsNetAfterProfit && (
                 <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs">
-                  تنبيه: المبلغ يتجاوز الصافي بعد خصم العمولة ({formatPiasters(netAfterProfitPiasters)}) وسيتم السحب من رصيد العمولة المستحقة.
+                  تنبيه: المبلغ يتجاوز الرصيد المتاح بعد خصم العمولة ({formatPiasters(netAfterProfitPiasters)}) وسيتم السحب من رصيد العمولة المستحقة.
                 </div>
               )}
               <div className="text-xs text-slate-600 border-t border-slate-200 pt-2.5">
-                تنبيه محاسبي: يخفض هذا التحويل الرصيد الدفتري المتاح فقط ولا يخفض إجمالي الوارد أو أرباح عمليات الوارد السابقة.
+                تنبيه محاسبي: يخفض هذا التحويل الرصيد المتاح فقط ولا يخفض إجمالي الوارد أو أرباح عمليات الوارد السابقة.
               </div>
             </div>
 
@@ -1119,12 +1160,18 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({ tx, al
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 border border-slate-200 rounded-xl p-4 bg-slate-50/70">
             <div>
-              <span className="text-xs text-slate-500 block">مبلغ الوارد</span>
+              <span className="text-xs text-slate-500 block">مبلغ الوارد (كامل دون خصم)</span>
               <span className="font-bold text-emerald-700 font-mono-num text-base">{formatPiasters(tx.amountPiasters)}</span>
             </div>
             <div>
               <span className="text-xs text-slate-500 block">الربح الناتج</span>
               <span className="font-bold text-indigo-700 font-mono-num text-base">{formatPiasters(tx.profitPiasters)}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">عمولة البنك (للعرض فقط)</span>
+              <span className={`font-bold font-mono-num text-base ${Number(tx.bankFeePiasters || 0) !== 0 ? 'text-amber-700' : 'text-slate-500'}`}>
+                {formatPiasters(Number(tx.bankFeePiasters || 0))}
+              </span>
             </div>
             <div>
               <span className="text-xs text-slate-500 block">تاريخ الاستلام</span>
@@ -1490,7 +1537,7 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({ tx, al
                 </div>
               </div>
               <p className="text-xs text-slate-600 pt-1">
-                توضيح محاسبي: خفض هذا التحويل الرصيد الدفتري المتاح فقط ولم يخفض إجمالي الوارد أو الربح المستحق.
+                توضيح محاسبي: خفض هذا التحويل الرصيد المتاح فقط ولم يخفض إجمالي الوارد أو الربح المستحق.
               </p>
             </div>
           )}
