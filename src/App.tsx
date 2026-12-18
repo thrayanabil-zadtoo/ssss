@@ -5,10 +5,12 @@ import {
   BarChart3,
   Coins,
   FileSearch,
+  History,
   LayoutDashboard,
   Lock,
   LogOut,
   Menu,
+  Pencil,
   Plus,
   Scale,
   Settings,
@@ -28,6 +30,7 @@ import { ReconciliationView } from './components/ReconciliationView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
 import { SupervisorsView } from './components/SupervisorsView.tsx';
 import { CollectProfitModal, NewIncomingModal, NewOutgoingModal } from './components/TransactionModals.tsx';
+import { LoginLogsModal, ProfileEditModal } from './components/UserAccountModals.tsx';
 import { WalletsView } from './components/WalletsView.tsx';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
@@ -158,6 +161,8 @@ export default function App() {
   const [showNewIncoming, setShowNewIncoming] = useState(false);
   const [showNewOutgoing, setShowNewOutgoing] = useState(false);
   const [showCollectProfit, setShowCollectProfit] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showLoginLogsModal, setShowLoginLogsModal] = useState(false);
   const [printReport, setPrintReport] = useState<PrintableReportData | null>(null);
   const [inspectedBranch, setInspectedBranch] = useState<AuthUser | null>(null);
 
@@ -403,6 +408,8 @@ export default function App() {
     } catch {
       // ignore
     }
+    setShowProfileModal(false);
+    setShowLoginLogsModal(false);
     setActiveWorkspaceId(null);
     setInspectedBranch(null);
     setAuthToken(null);
@@ -460,6 +467,14 @@ export default function App() {
   const canAddIncoming = userHasPermission(user, 'op.incoming.create');
   const canAddOutgoing = userHasPermission(user, 'op.outgoing.create');
   const canCollectProfit = userHasPermission(user, 'op.profit.collect');
+  const canOpenFullAudit = isPageVisibleForUser(user, 'audit');
+  const displayName = (user.fullName || '').trim() || user.username;
+  const monogram = Array.from(displayName)[0]?.toUpperCase() || 'م';
+  const roleLabel = user.isSuperAdmin
+    ? 'مرحباً بك · المدير العام'
+    : user.accountScope === 'isolated_branch'
+    ? 'مرحباً بك · حساب فرعي مستقل'
+    : 'مرحباً بك · مشرف لوحة التحكم';
 
   const navigateTo = (target: NavTarget) => {
     if (!isPageVisibleForUser(user, target.page)) return;
@@ -503,10 +518,18 @@ export default function App() {
           </nav>
 
           <div className="p-4 border-t border-slate-200 space-y-3">
-            <div className="text-xs">
-              <div className="font-bold text-slate-900">{user.fullName}</div>
-              <div className="text-slate-500 font-mono-num">
-                {user.username} ·{' '}
+            <button
+              type="button"
+              onClick={() => setShowProfileModal(true)}
+              title="تعديل الاسم الشخصي وكلمة المرور"
+              className="w-full text-right text-xs rounded-lg px-2.5 py-2 border border-transparent hover:border-slate-200 hover:bg-slate-50 transition-colors cursor-pointer group"
+            >
+              <div className="font-bold text-slate-900 flex items-center justify-between gap-2">
+                <span className="truncate">{displayName}</span>
+                <Pencil className="w-3 h-3 text-slate-400 group-hover:text-slate-700 shrink-0" />
+              </div>
+              <div className="text-slate-500 mt-0.5 truncate">
+                <span className="font-mono-num">{user.username}</span> ·{' '}
                 {user.isSuperAdmin
                   ? 'المدير العام'
                   : user.accountScope === 'isolated_branch'
@@ -515,7 +538,7 @@ export default function App() {
                   ? 'لا توجد أقسام متاحة'
                   : `${visibleNavItems.length} أقسام متاحة`}
               </div>
-            </div>
+            </button>
             <PWAInstallButton />
             <button
               onClick={handleLogout}
@@ -616,6 +639,63 @@ export default function App() {
           </header>
 
           <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-5">
+            {/* Top Executive User Identity Bar */}
+            <section
+              aria-label="حساب المستخدم الحالي"
+              className="relative overflow-hidden rounded-2xl bg-gradient-to-l from-slate-950 via-slate-900 to-slate-800 border border-slate-800 px-4 sm:px-7 py-4 sm:py-5 text-white shadow-sm"
+            >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-l from-transparent via-amber-400/75 to-transparent"
+              />
+              <div className="relative flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-5">
+                <button
+                  type="button"
+                  onClick={() => setShowProfileModal(true)}
+                  title="اضغط لتعديل الاسم الشخصي وكلمة المرور"
+                  className="group flex items-center gap-3.5 sm:gap-4 min-w-[200px] sm:min-w-0 flex-1 text-right rounded-xl -m-1.5 p-1.5 hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 transition-colors cursor-pointer"
+                >
+                  <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-amber-400/15 border border-amber-300/35 group-hover:bg-amber-400/20 group-hover:border-amber-300/60 text-amber-200 font-display font-extrabold text-xl sm:text-2xl flex items-center justify-center shrink-0 transition-colors">
+                    {monogram}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] sm:text-xs font-medium text-amber-200/90 leading-snug truncate">
+                      {roleLabel}
+                    </div>
+                    <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 mt-0.5">
+                      <span className="font-display text-2xl sm:text-3xl lg:text-[34px] font-black text-white leading-tight truncate">
+                        {displayName}
+                      </span>
+                      <Pencil className="w-4 h-4 text-slate-400 group-hover:text-amber-300 transition-colors shrink-0" />
+                    </div>
+                    <div className="text-[11px] sm:text-xs text-slate-400 group-hover:text-slate-300 transition-colors mt-0.5 truncate">
+                      <span className="font-mono-num">@{user.username}</span> · اضغط لتعديل الاسم وكلمة المرور
+                    </div>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-2.5 shrink-0 mr-auto">
+                  <button
+                    type="button"
+                    onClick={() => setShowLoginLogsModal(true)}
+                    className="min-h-[44px] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-slate-100 bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
+                  >
+                    <History className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span>سجلات الدخول</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    title="تسجيل الخروج"
+                    aria-label="تسجيل الخروج"
+                    className="min-w-[44px] min-h-[44px] p-2.5 text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-600 border border-rose-400/30 hover:border-rose-500 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                  >
+                    <LogOut className="w-[18px] h-[18px]" />
+                  </button>
+                </div>
+              </div>
+            </section>
+
             {inspectedBranch && (
               <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-3 text-sm">
                 <div className="text-indigo-950">
@@ -795,6 +875,24 @@ export default function App() {
           uncollectedProfitPiasters={summary.uncollectedProfitPiasters}
           onClose={() => setShowCollectProfit(false)}
           onCollected={() => loadWorkspaceData(user)}
+        />
+      )}
+
+      {showProfileModal && (
+        <ProfileEditModal
+          user={user}
+          onClose={() => setShowProfileModal(false)}
+          onUpdated={(updated) => setUser(updated)}
+        />
+      )}
+
+      {showLoginLogsModal && (
+        <LoginLogsModal
+          user={user}
+          inspectedBranchName={inspectedBranch?.fullName || null}
+          canOpenFullAudit={canOpenFullAudit}
+          onOpenFullAudit={() => navigateTo({ page: 'audit' })}
+          onClose={() => setShowLoginLogsModal(false)}
         />
       )}
 

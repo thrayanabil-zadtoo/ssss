@@ -44,6 +44,7 @@ export const api = {
     firestoreApi.bootstrapAdmin(body),
   login: (username: string, password: string) => firestoreApi.login(username, password),
   me: () => firestoreApi.me(),
+  updateOwnProfile: (fullName: string) => firestoreApi.updateOwnProfile(fullName),
   changePassword: (currentPassword: string, newPassword: string) =>
     firestoreApi.changePassword(currentPassword, newPassword),
   logout: () => firestoreApi.logout(),
@@ -201,6 +202,8 @@ export const api = {
 
   listAuditLogs: (): Promise<{ logs: AuditLogEntry[] }> =>
     firestoreApi.listAuditLogs(activeWorkspaceId),
+  listLoginLogs: (): Promise<{ logs: AuditLogEntry[]; canViewAll: boolean }> =>
+    firestoreApi.listLoginLogs(activeWorkspaceId),
 
   listUsers: (): Promise<{
     users: (AuthUser & {

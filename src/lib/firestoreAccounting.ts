@@ -21,6 +21,7 @@ import {
   runTransaction,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { calculatePercentageProfit, getCairoNow } from '../shared/money.ts';
@@ -757,9 +758,45 @@ export const firestoreApi = {
     return { user: actor };
   },
 
+  async updateOwnProfile(fullName: string): Promise<{ user: AuthUser }> {
+    const fbUser = auth.currentUser;
+    if (!fbUser) throw new BusinessError('يرجى تسجيل الدخول أولاً', 401);
+    const cleanName = (fullName || '').trim().replace(/\s+/g, ' ');
+    if (!cleanName) {
+      throw new BusinessError('يرجى إدخال الاسم الشخصي');
+    }
+    if (cleanName.length > 120) {
+      throw new BusinessError('الاسم الشخصي يجب ألا يتجاوز 120 حرفاً');
+    }
+    const actor = await getCurrentActorDoc();
+    if (cleanName === actor.fullName) {
+      return { user: actor };
+    }
+    const path = `users/${fbUser.uid}`;
+    try {
+      await updateDoc(doc(db, 'users', fbUser.uid), { fullName: cleanName });
+      await appendAuditLog({
+        workspaceId: actor.workspaceId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'user.update_profile',
+        targetType: 'user',
+        targetRef: actor.username,
+        before: { fullName: actor.fullName },
+        after: { fullName: cleanName },
+      });
+      return { user: { ...actor, fullName: cleanName } };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, path);
+    }
+  },
+
   async changePassword(currentPassword: string, newPassword: string): Promise<{ user: AuthUser }> {
     const fbUser = auth.currentUser;
     if (!fbUser || !fbUser.email) throw new BusinessError('يرجى تسجيل الدخول أولاً', 401);
+    if (!currentPassword) {
+      throw new BusinessError('يرجى إدخال كلمة المرور الحالية');
+    }
     if (newPassword.length < 6) {
       throw new BusinessError('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل');
     }
@@ -768,11 +805,20 @@ export const firestoreApi = {
       const cred = EmailAuthProvider.credential(fbUser.email, currentPassword);
       await reauthenticateWithCredential(fbUser, cred);
       await updatePassword(fbUser, newPassword);
-    } catch (err) {
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
+        throw new BusinessError('كلمة المرور الحالية غير صحيحة', 401);
+      }
+      if (code === 'auth/requires-recent-login') {
+        throw new BusinessError('يرجى تسجيل الخروج ثم إعادة الدخول قبل تغيير كلمة المرور', 401);
+      }
       mapFirebaseAuthError(err);
     }
     try {
-      await updateDoc(doc(db, 'users', fbUser.uid), { mustChangePassword: false });
+      if (actor.mustChangePassword) {
+        await updateDoc(doc(db, 'users', fbUser.uid), { mustChangePassword: false });
+      }
       await appendAuditLog({
         workspaceId: actor.workspaceId,
         userId: actor.id,
@@ -2399,6 +2445,66 @@ export const firestoreApi = {
       const q = query(collection(db, path), orderBy('id', 'desc'), limit(300));
       const snap = await getDocs(q);
       return { logs: snap.docs.map((d) => d.data() as AuditLogEntry) };
+    } catch (err) {
+      throwWrapped(err, OperationType.LIST, path);
+    }
+  },
+
+  async listLoginLogs(requestedWsId: number | null): Promise<{ logs: AuditLogEntry[]; canViewAll: boolean }> {
+    const actor = await getCurrentActorDoc();
+    const canViewAll =
+      userHasPermission(actor, 'view.audit') || userHasPermission(actor, 'admin.backups');
+    const wsId = canViewAll ? resolveWorkspaceId(actor, requestedWsId) : actor.workspaceId;
+    const path = `workspaces/${wsDocId(wsId)}/auditLogs`;
+    const colRef = collection(db, path);
+    const isSessionAction = (actionType: string) =>
+      actionType === 'auth.login' || actionType === 'auth.logout';
+    try {
+      const byId = new Map<number, AuditLogEntry>();
+      if (canViewAll) {
+        const [recentSnap, loginSnap, logoutSnap] = await Promise.all([
+          getDocs(query(colRef, orderBy('id', 'desc'), limit(300))),
+          getDocs(query(colRef, where('actionType', '==', 'auth.login'), limit(200))),
+          getDocs(query(colRef, where('actionType', '==', 'auth.logout'), limit(100))),
+        ]);
+        for (const snap of [recentSnap, loginSnap, logoutSnap]) {
+          for (const d of snap.docs) {
+            const entry = d.data() as AuditLogEntry;
+            if (isSessionAction(entry.actionType)) {
+              byId.set(entry.id, entry);
+            }
+          }
+        }
+      } else {
+        const [loginSnap, logoutSnap] = await Promise.all([
+          getDocs(
+            query(
+              colRef,
+              where('userId', '==', actor.id),
+              where('actionType', '==', 'auth.login'),
+              limit(200)
+            )
+          ),
+          getDocs(
+            query(
+              colRef,
+              where('userId', '==', actor.id),
+              where('actionType', '==', 'auth.logout'),
+              limit(100)
+            )
+          ),
+        ]);
+        for (const snap of [loginSnap, logoutSnap]) {
+          for (const d of snap.docs) {
+            const entry = d.data() as AuditLogEntry;
+            byId.set(entry.id, entry);
+          }
+        }
+      }
+      const logs = Array.from(byId.values())
+        .sort((a, b) => b.id - a.id)
+        .slice(0, 150);
+      return { logs, canViewAll };
     } catch (err) {
       throwWrapped(err, OperationType.LIST, path);
     }

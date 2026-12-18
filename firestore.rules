@@ -391,7 +391,10 @@ service cloud.firestore {
           ) || (
             uid == request.auth.uid
             && isActiveUser()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginCairo', 'mustChangePassword'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'lastLoginCairo', 'mustChangePassword'])
+            && incoming().uid == existing().uid
+            && incoming().numericId == existing().numericId
+            && incoming().username == existing().username
             && incoming().isSuperAdmin == existing().isSuperAdmin
             && incoming().isActive == existing().isActive
             && incoming().workspaceId == existing().workspaceId
@@ -587,8 +590,23 @@ service cloud.firestore {
       }
 
       match /auditLogs/{logDocId} {
-        allow get: if isValidId(logDocId) && canAccessWorkspace(wsDocId) && hasAnyPerm(['view.audit', 'admin.backups']);
-        allow list: if canAccessWorkspace(wsDocId) && hasAnyPerm(['view.audit', 'admin.backups']);
+        allow get: if isValidId(logDocId)
+          && canAccessWorkspace(wsDocId)
+          && (
+            hasAnyPerm(['view.audit', 'admin.backups'])
+            || (
+              existing().userId == currentUser().numericId
+              && (existing().actionType == 'auth.login' || existing().actionType == 'auth.logout')
+            )
+          );
+        allow list: if canAccessWorkspace(wsDocId)
+          && (
+            hasAnyPerm(['view.audit', 'admin.backups'])
+            || (
+              existing().userId == currentUser().numericId
+              && (existing().actionType == 'auth.login' || existing().actionType == 'auth.logout')
+            )
+          );
         allow create: if isValidId(logDocId)
           && canAccessWorkspace(wsDocId)
           && isValidAuditLog(incoming())
