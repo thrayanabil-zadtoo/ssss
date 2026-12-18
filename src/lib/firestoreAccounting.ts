@@ -366,6 +366,8 @@ async function fetchRawOutgoing(workspaceId: number): Promise<OutgoingTransactio
       const data = d.data() as any;
       return {
         ...data,
+        entryKind: data.entryKind === 'reversal' ? 'reversal' : 'normal',
+        hasReversal: Boolean(data.hasReversal),
         bankFeePiasters: Number(data.bankFeePiasters || 0),
         bankFeeSource: data.bankFeeSource === 'profit' ? 'profit' : 'balance',
       } as OutgoingTransaction;
@@ -1694,6 +1696,9 @@ export const firestoreApi = {
 
     const oldBankFee = Number(existing.bankFeePiasters || 0);
     const oldSource: 'balance' | 'profit' = existing.bankFeeSource === 'profit' ? 'profit' : 'balance';
+    if (oldBankFee === newBankFee && oldSource === newSource) {
+      return { transaction: existing };
+    }
     const feeDelta = newBankFee - oldBankFee;
 
     if (existing.status === 'approved' && feeDelta > 0) {
@@ -1712,10 +1717,10 @@ export const firestoreApi = {
       bankFeeSource: newSource,
     };
     if (existing.status === 'approved') {
-      if (existing.walletBalanceBeforePiasters !== null) {
+      if (typeof existing.walletBalanceBeforePiasters === 'number' && Number.isFinite(existing.walletBalanceBeforePiasters)) {
         patch.walletBalanceAfterPiasters = existing.walletBalanceBeforePiasters - (existing.amountPiasters + newBankFee);
       }
-      if (existing.totalBalanceBeforePiasters !== null) {
+      if (typeof existing.totalBalanceBeforePiasters === 'number' && Number.isFinite(existing.totalBalanceBeforePiasters)) {
         patch.totalBalanceAfterPiasters = existing.totalBalanceBeforePiasters - (existing.amountPiasters + newBankFee);
       }
     }

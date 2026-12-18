@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileText, Image as ImageIcon, Pencil, RotateCcw, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, FileText, Image as ImageIcon, Pencil, Plus, RotateCcw, X } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
   calculatePercentageProfit,
@@ -1706,7 +1706,9 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
   onUpdated,
 }) => {
   const fee = Number(tx.bankFeePiasters || 0);
+  const hasFee = fee > 0;
   const feeSource: BankFeeSource = tx.bankFeeSource === 'profit' ? 'profit' : 'balance';
+  const feeSourceLabel = feeSource === 'profit' ? 'الأرباح' : BANK_FEE_SOURCE_LABELS.balance;
   const mainDeducted = tx.amountPiasters + (feeSource === 'balance' ? fee : 0);
 
   const canApprove = tx.status === 'pending' && userHasPermission(user, 'op.outgoing.approve');
@@ -1722,17 +1724,36 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
     initialMode === 'editBankFee' && canEditBankFee ? 'editBankFee' : 'view'
   );
   const [reason, setReason] = useState('');
-  const [editFeeStr, setEditFeeStr] = useState(() => (fee > 0 ? String(fee / 100) : '0'));
+  const [editFeeStr, setEditFeeStr] = useState(() => (fee > 0 ? String(fee / 100) : ''));
   const [editFeeSource, setEditFeeSource] = useState<BankFeeSource>(feeSource);
   const [editReason, setEditReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const feeInputRef = useRef<HTMLInputElement | null>(null);
+  const editFormRef = useRef<HTMLFormElement | null>(null);
+
+  useEffect(() => {
+    setEditFeeStr(fee > 0 ? String(fee / 100) : '');
+    setEditFeeSource(feeSource);
+    setEditReason('');
+    setError(null);
+    setMode(initialMode === 'editBankFee' && canEditBankFee ? 'editBankFee' : 'view');
+  }, [tx.id, fee, feeSource, initialMode, canEditBankFee]);
+
+  useEffect(() => {
+    if (mode === 'editBankFee' && canEditBankFee) {
+      editFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      feeInputRef.current?.focus();
+    }
+  }, [mode, canEditBankFee]);
 
   const linkedReversal = allOutgoing.find((item) => item.reversedTxId === tx.id);
 
   const parsedEditFee = editFeeStr.trim() ? parseEgpToPiasters(editFeeStr) : 0;
   const editFeeValid = Number.isInteger(parsedEditFee) && parsedEditFee >= 0;
-  const editChanged = editFeeValid && (parsedEditFee !== fee || editFeeSource !== feeSource);
+  const editChanged =
+    editFeeValid &&
+    (parsedEditFee !== fee || (parsedEditFee > 0 && editFeeSource !== feeSource));
 
   const handleApprove = async () => {
     setError(null);
@@ -1790,17 +1811,31 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
     }
   };
 
+  const openBankFeeEditor = () => {
+    setError(null);
+    setEditFeeStr(fee > 0 ? String(fee / 100) : '');
+    setEditFeeSource(feeSource);
+    setMode('editBankFee');
+  };
+
   const editPreviewText = (() => {
     if (!editFeeValid) return 'أدخل رقماً صحيحاً لعمولة البنك لمعاينة الأثر.';
+    if (!hasFee && parsedEditFee === 0) return 'أدخل قيمة عمولة البنك (أكبر من صفر) واختر خصمها من الأرباح أو من الرصيد الأساسي.';
     if (!editChanged) return 'لم يتم تغيير قيمة عمولة البنك أو جهة الخصم بعد.';
+    const targetSourceLabel = editFeeSource === 'profit' ? 'الأرباح' : BANK_FEE_SOURCE_LABELS.balance;
+    const newMain = tx.amountPiasters + (editFeeSource === 'balance' ? parsedEditFee : 0);
+    if (!hasFee && parsedEditFee > 0) {
+      return editFeeSource === 'profit'
+        ? `سيتم إضافة عمولة بنك بقيمة ${formatPiasters(parsedEditFee)} مخصومة من «${targetSourceLabel}» (يبقى المخصوم من الرصيد الأساسي ${formatPiasters(newMain)}، وإجمالي السحب من المحفظة ${formatPiasters(tx.amountPiasters + parsedEditFee)}).`
+        : `سيتم إضافة عمولة بنك بقيمة ${formatPiasters(parsedEditFee)} مخصومة من «${targetSourceLabel}» (سيصبح المخصوم من الرصيد الأساسي ${formatPiasters(newMain)}).`;
+    }
     const parts: string[] = [];
     if (parsedEditFee !== fee) {
       parts.push(`تعديل العمولة من ${formatPiasters(fee)} إلى ${formatPiasters(parsedEditFee)}`);
     }
-    if (editFeeSource !== feeSource) {
-      parts.push(`نقل جهة الخصم من «${BANK_FEE_SOURCE_LABELS[feeSource]}» إلى «${BANK_FEE_SOURCE_LABELS[editFeeSource]}»`);
+    if (parsedEditFee > 0 && editFeeSource !== feeSource) {
+      parts.push(`نقل جهة الخصم من «${feeSourceLabel}» إلى «${targetSourceLabel}»`);
     }
-    const newMain = tx.amountPiasters + (editFeeSource === 'balance' ? parsedEditFee : 0);
     const oldProfitCharge = feeSource === 'profit' ? fee : 0;
     const newProfitCharge = editFeeSource === 'profit' ? parsedEditFee : 0;
     const impact: string[] = [];
@@ -1810,33 +1845,51 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
     if (newProfitCharge !== oldProfitCharge) {
       impact.push(
         newProfitCharge === 0
-          ? 'سيتم إزالة الخصم من الربح المستحق'
-          : `المخصوم من الربح المستحق سيصبح ${formatPiasters(newProfitCharge)}`
+          ? 'سيتم إزالة الخصم من الأرباح'
+          : `المخصوم من الأرباح سيصبح ${formatPiasters(newProfitCharge)}`
       );
     }
     return `${parts.join(' و')}.${impact.length ? ` (${impact.join(' · ')})` : ''}`;
   })();
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-xl">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-lg font-bold text-slate-900">تفاصيل التحويل الصادر</h2>
-              <span className="font-mono-num text-sm text-slate-500">{tx.txCode}</span>
+        <div className="flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <h2 className="text-base sm:text-lg font-bold text-slate-900">تفاصيل التحويل الصادر</h2>
+              <span className="font-mono-num text-xs sm:text-sm text-slate-500">{tx.txCode}</span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               {tx.entryKind === 'reversal' ? 'قيد عكسي لتحويل صادر' : tx.status === 'approved' ? 'تحويل معتمد' : 'بانتظار الاعتماد'}
             </p>
           </div>
-          <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer" aria-label="إغلاق">
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canEditBankFee && mode === 'view' && (
+              <button
+                type="button"
+                onClick={openBankFeeEditor}
+                className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer transition-colors ${
+                  hasFee
+                    ? 'text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100'
+                    : 'text-white bg-amber-600 hover:bg-amber-700'
+                }`}
+              >
+                {hasFee ? <Pencil className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                <span>{hasFee ? 'تعديل العمولة' : 'إضافة عمولة'}</span>
+              </button>
+            )}
+            <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer" aria-label="إغلاق">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        <div className="p-6 space-y-5 text-sm">
-          {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700">{error}</div>}
+        <div className="p-4 sm:p-6 space-y-4 sm:space-y-5 text-sm">
+          {error && mode !== 'editBankFee' && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs sm:text-sm">{error}</div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 border border-slate-200 rounded-xl p-4 bg-slate-50/70">
             <div>
@@ -1845,7 +1898,7 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
             </div>
             <div>
               <span className="text-xs text-slate-500 block">
-                عمولة البنك (من {BANK_FEE_SOURCE_LABELS[feeSource]})
+                {fee !== 0 ? `عمولة البنك (من ${feeSourceLabel})` : 'عمولة البنك'}
               </span>
               <span className="font-bold text-amber-700 font-mono-num text-base">{formatPiasters(fee)}</span>
             </div>
@@ -1879,6 +1932,134 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
               <span className="font-mono-num text-slate-900">{tx.txDateCairo}</span>
             </div>
           </div>
+
+          {canEditBankFee && mode === 'view' && (
+            <div className="border border-amber-200 bg-amber-50/50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-700 leading-relaxed">
+                <span className="font-bold text-slate-900">عمولة البنك: </span>
+                {hasFee ? (
+                  <span>
+                    <strong className="font-mono-num text-amber-800">{formatPiasters(fee)}</strong> — مخصومة من{' '}
+                    <strong className={feeSource === 'profit' ? 'text-indigo-700' : 'text-amber-800'}>{feeSourceLabel}</strong>.
+                  </span>
+                ) : (
+                  <span>غير مضافة بعد — يمكنك إضافتها الآن واختيار خصمها من الأرباح أو من الرصيد الأساسي.</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={openBankFeeEditor}
+                className="px-3.5 py-2 text-xs font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {hasFee ? <Pencil className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                <span>{hasFee ? 'تعديل عمولة البنك' : 'إضافة عمولة البنك'}</span>
+              </button>
+            </div>
+          )}
+
+          {mode === 'editBankFee' && canEditBankFee && (
+            <form
+              ref={editFormRef}
+              onSubmit={handleSaveBankFee}
+              className="border border-amber-300 bg-amber-50/60 rounded-xl p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-bold text-slate-900 text-sm">
+                  {hasFee ? 'تعديل عمولة البنك وجهة الخصم' : 'إضافة عمولة البنك للتحويل'}
+                </h4>
+                <span className="text-[11px] text-amber-800">تُحدَّث الأرصدة والأرباح فوراً ويُسجَّل التعديل في التدقيق</span>
+              </div>
+
+              {error && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">{error}</div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">قيمة عمولة البنك (جنيه مصري)</label>
+                  <input
+                    ref={feeInputRef}
+                    type="text"
+                    inputMode="decimal"
+                    value={editFeeStr}
+                    onChange={(e) => {
+                      const normalized = e.target.value
+                        .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+                        .replace(/[,٫]/g, '.')
+                        .replace(/[^0-9.]/g, '')
+                        .replace(/(\..*)\./g, '$1');
+                      setEditFeeStr(normalized);
+                    }}
+                    placeholder="مثال: 50"
+                    dir="ltr"
+                    className="w-full px-3.5 py-2 text-sm font-mono-num text-right bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">خصم عمولة البنك من:</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditFeeSource('balance')}
+                      className={`py-2 px-2.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        editFeeSource === 'balance'
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      من الرصيد الأساسي
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditFeeSource('profit')}
+                      className={`py-2 px-2.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        editFeeSource === 'profit'
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      من الأرباح
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <input
+                type="text"
+                value={editReason}
+                onChange={(e) => setEditReason(e.target.value)}
+                placeholder="سبب التعديل (اختياري للتدقيق)..."
+                className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+              />
+
+              <div className="p-2.5 rounded-lg bg-white border border-amber-200/80 text-xs text-slate-700 leading-relaxed">
+                {editPreviewText}
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditFeeStr(fee > 0 ? String(fee / 100) : '');
+                    setEditFeeSource(feeSource);
+                    setEditReason('');
+                    setError(null);
+                    setMode('view');
+                  }}
+                  className="px-3.5 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || !editFeeValid || !editChanged}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-40 rounded-lg cursor-pointer"
+                >
+                  {busy ? 'جارٍ الحفظ...' : hasFee ? 'حفظ تعديل عمولة البنك' : 'حفظ عمولة البنك'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {tx.status === 'approved' && (
             <div className="border border-slate-200 rounded-xl p-4 space-y-2.5">
@@ -1938,99 +2119,6 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
             </div>
           )}
 
-          {mode === 'editBankFee' && canEditBankFee && (
-            <form onSubmit={handleSaveBankFee} className="border border-amber-200 bg-amber-50/50 rounded-xl p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="font-bold text-slate-900 text-sm">تعديل عمولة البنك وجهة الخصم</h4>
-                <span className="text-[11px] text-amber-800">تُحدَّث الأرصدة والأرباح فوراً ويُسجَّل التعديل في التدقيق</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">عمولة البنك (جنيه مصري)</label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={editFeeStr}
-                    onChange={(e) => {
-                      const normalized = e.target.value
-                        .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-                        .replace(/[,٫]/g, '.')
-                        .replace(/[^0-9.]/g, '')
-                        .replace(/(\..*)\./g, '$1');
-                      setEditFeeStr(normalized);
-                    }}
-                    placeholder="0"
-                    dir="ltr"
-                    className="w-full px-3.5 py-2 text-sm font-mono-num text-right bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">خصم عمولة البنك من:</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditFeeSource('balance')}
-                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                        editFeeSource === 'balance'
-                          ? 'bg-amber-600 text-white border-amber-600'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      {BANK_FEE_SOURCE_LABELS.balance}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditFeeSource('profit')}
-                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                        editFeeSource === 'profit'
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      {BANK_FEE_SOURCE_LABELS.profit}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <input
-                type="text"
-                value={editReason}
-                onChange={(e) => setEditReason(e.target.value)}
-                placeholder="سبب التعديل (اختياري للتدقيق)..."
-                className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-              />
-
-              <div className="p-2.5 rounded-lg bg-white border border-amber-200/80 text-xs text-slate-700 leading-relaxed">
-                {editPreviewText}
-              </div>
-
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditFeeStr(fee > 0 ? String(fee / 100) : '0');
-                    setEditFeeSource(feeSource);
-                    setEditReason('');
-                    setError(null);
-                    setMode('view');
-                  }}
-                  className="px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy || !editFeeValid || !editChanged}
-                  className="px-4 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-40 rounded-lg cursor-pointer"
-                >
-                  {busy ? 'جارٍ الحفظ...' : 'حفظ تعديل عمولة البنك'}
-                </button>
-              </div>
-            </form>
-          )}
-
           {mode === 'reverse' && (
             <form onSubmit={handleReverse} className="border border-rose-200 bg-rose-50/50 rounded-xl p-4 space-y-3">
               <h4 className="font-bold text-rose-900 text-sm">إنشاء قيد عكسي للتحويل الصادر</h4>
@@ -2067,14 +2155,12 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
               )}
               {canEditBankFee && mode === 'view' && (
                 <button
-                  onClick={() => {
-                    setError(null);
-                    setMode('editBankFee');
-                  }}
+                  type="button"
+                  onClick={openBankFeeEditor}
                   className="px-3.5 py-2 text-xs font-medium text-amber-800 border border-amber-300 hover:bg-amber-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>تعديل عمولة البنك</span>
+                  {hasFee ? <Pencil className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                  <span>{hasFee ? 'تعديل عمولة البنك' : 'إضافة عمولة البنك'}</span>
                 </button>
               )}
               {canReverse && mode === 'view' && (

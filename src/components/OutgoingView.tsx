@@ -379,11 +379,12 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                                 setSelectedTxMode('editBankFee');
                                 setSelectedTx(t);
                               }}
-                              title="تعديل عمولة البنك وجهة الخصم"
-                              aria-label={`تعديل عمولة البنك للعملية ${t.txCode}`}
-                              className="p-1 text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded cursor-pointer"
+                              title={fee === 0 ? 'إضافة عمولة البنك' : 'تعديل عمولة البنك وجهة الخصم'}
+                              aria-label={`${fee === 0 ? 'إضافة' : 'تعديل'} عمولة البنك للعملية ${t.txCode}`}
+                              className="px-1.5 py-0.5 text-[11px] font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded inline-flex items-center gap-0.5 cursor-pointer"
                             >
-                              <Pencil className="w-3.5 h-3.5" />
+                              {fee === 0 ? <Plus className="w-3 h-3" /> : <Pencil className="w-3 h-3" />}
+                              <span>{fee === 0 ? 'إضافة' : 'تعديل'}</span>
                             </button>
                           )}
                         </div>
