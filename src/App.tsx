@@ -5,6 +5,7 @@ import {
   BarChart3,
   Coins,
   FileSearch,
+  Gauge,
   History,
   LayoutDashboard,
   Lock,
@@ -22,6 +23,7 @@ import {
 import { AuditLogView, SettingsAndBackupView } from './components/AuditAndSettingsView.tsx';
 import { DashboardView, type NavTarget } from './components/DashboardView.tsx';
 import { IncomingView } from './components/IncomingView.tsx';
+import { LimitsView } from './components/LimitsView.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { OutgoingView } from './components/OutgoingView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
@@ -90,6 +92,7 @@ const PAGE_ORDER: NavTarget['page'][] = [
   'outgoing',
   'profits',
   'wallets',
+  'limits',
   'reconciliation',
   'reports',
   'supervisors',
@@ -111,6 +114,8 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
       return userHasPermission(u, 'view.profits');
     case 'wallets':
       return userHasPermission(u, 'view.wallets');
+    case 'limits':
+      return userHasPermission(u, 'view.incoming') || userHasPermission(u, 'view.outgoing');
     case 'reconciliation':
       return (
         userHasPermission(u, 'view.reconciliation') ||
@@ -515,6 +520,7 @@ export default function App() {
     { page: 'outgoing', label: 'تفاصيل الصادر', icon: ArrowUpRight, visible: isPageVisibleForUser(user, 'outgoing') },
     { page: 'profits', label: 'الأرباح والتحصيل', icon: Coins, visible: isPageVisibleForUser(user, 'profits') },
     { page: 'wallets', label: 'المحافظ والحسابات', icon: Wallet, visible: isPageVisibleForUser(user, 'wallets') },
+    { page: 'limits', label: 'الحدود', icon: Gauge, visible: isPageVisibleForUser(user, 'limits') },
     { page: 'reconciliation', label: 'المطابقة والتسويات', icon: Scale, visible: isPageVisibleForUser(user, 'reconciliation') },
     { page: 'reports', label: 'التقارير والتصدير', icon: BarChart3, visible: isPageVisibleForUser(user, 'reports') },
     { page: 'supervisors', label: 'إدارة المشرفين', icon: Users, visible: isPageVisibleForUser(user, 'supervisors') },
@@ -868,6 +874,18 @@ export default function App() {
                   />
                 )}
 
+                {nav.page === 'limits' && (
+                  <LimitsView
+                    user={user}
+                    incoming={incoming}
+                    outgoing={outgoing}
+                    wallets={wallets}
+                    initialDirection={nav.direction}
+                    onRefresh={() => loadWorkspaceData(user)}
+                    onPrintReport={handlePrintReport}
+                  />
+                )}
+
                 {nav.page === 'reconciliation' && (
                   <ReconciliationView
                     user={user}
@@ -917,6 +935,8 @@ export default function App() {
           user={user}
           wallets={wallets}
           settings={settings}
+          existingIncoming={incoming}
+          existingOutgoing={outgoing}
           onClose={() => setShowNewIncoming(false)}
           onCreated={() => loadWorkspaceData(user)}
         />
@@ -928,6 +948,8 @@ export default function App() {
           wallets={wallets}
           recipients={recipients}
           settings={settings}
+          existingIncoming={incoming}
+          existingOutgoing={outgoing}
           onClose={() => setShowNewOutgoing(false)}
           onCreated={() => loadWorkspaceData(user)}
         />

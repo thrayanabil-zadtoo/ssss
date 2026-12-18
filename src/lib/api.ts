@@ -70,6 +70,7 @@ export const api = {
     senderName?: string;
     senderPhone?: string;
     walletId: number;
+    limitWalletNumber?: string;
     referenceNumber?: string;
     attachmentData?: string | null;
     notes?: string;
@@ -89,6 +90,7 @@ export const api = {
       senderName?: string;
       senderPhone?: string;
       walletId: number;
+      limitWalletNumber?: string;
       referenceNumber?: string;
       notes?: string;
       profitMethod: ProfitMethod;
@@ -109,6 +111,10 @@ export const api = {
       reason: string;
     }
   ) => firestoreApi.editIncomingProfit(activeWorkspaceId, id, body),
+  updateIncomingLimitWallet: (
+    id: number,
+    body: { limitWalletNumber: string; channel?: TransferChannel }
+  ) => firestoreApi.updateIncomingLimitWallet(activeWorkspaceId, id, body),
   reverseIncoming: (id: number, reason: string) =>
     firestoreApi.reverseIncoming(activeWorkspaceId, id, reason),
 
@@ -124,6 +130,7 @@ export const api = {
     recipientPhone?: string;
     channel: TransferChannel;
     walletId: number;
+    limitWalletNumber?: string;
     referenceNumber?: string;
     attachmentData?: string | null;
     notes?: string;
@@ -138,6 +145,10 @@ export const api = {
       reason?: string;
     }
   ) => firestoreApi.editOutgoingBankFee(activeWorkspaceId, id, body),
+  updateOutgoingLimitWallet: (
+    id: number,
+    body: { limitWalletNumber: string; channel?: TransferChannel }
+  ) => firestoreApi.updateOutgoingLimitWallet(activeWorkspaceId, id, body),
   reverseOutgoing: (id: number, reason: string) =>
     firestoreApi.reverseOutgoing(activeWorkspaceId, id, reason),
 

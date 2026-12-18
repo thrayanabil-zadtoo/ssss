@@ -1,6 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileText, Image as ImageIcon, Pencil, Plus, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FileText, Gauge, Image as ImageIcon, Pencil, Plus, RotateCcw, X } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import {
+  CHANNEL_LIMIT_RULES,
+  cleanWalletNumberInput,
+  collectKnownWalletNumbers,
+  getDirectionLimits,
+  isLimitChannel,
+  previewTransactionLimitImpact,
+  resolveTxLimitWalletNumber,
+  type LimitDirection,
+  type TransactionLimitPreview,
+} from '../shared/limits.ts';
 import {
   calculatePercentageProfit,
   formatPercentFromThousandths,
@@ -38,16 +49,229 @@ function readImageAsDataUrl(file: File): Promise<string> {
   });
 }
 
+interface LimitImpactStripProps {
+  channel: TransferChannel;
+  direction: LimitDirection;
+  preview: TransactionLimitPreview | null;
+  hasWalletNumber: boolean;
+  canViewHistory: boolean;
+}
+
+const LimitImpactStrip: React.FC<LimitImpactStripProps> = ({
+  channel,
+  direction,
+  preview,
+  hasWalletNumber,
+  canViewHistory,
+}) => {
+  if (!isLimitChannel(channel)) return null;
+  const dirLimits = getDirectionLimits(channel, direction);
+  const { rule } = dirLimits;
+  const dirLabel = direction === 'send' ? 'الإرسال' : 'الاستقبال';
+
+  if (dirLimits.isUnlimited) {
+    if (!hasWalletNumber) {
+      return (
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          الاستقبال عبر {rule.shortLabel} <strong className="text-teal-700">مفتوح (بلا حد)</strong>. يمكنك إدخال رقم أو عنوان الحساب لتسجيل الإحصائيات في قسم الحدود.
+        </div>
+      );
+    }
+    if (!canViewHistory || !preview) {
+      return (
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          الاستقبال عبر {rule.shortLabel} <strong className="text-teal-700">مفتوح (بلا حد)</strong> — سيتم ربط العملية بالحساب للإحصاء في قسم الحدود.
+        </div>
+      );
+    }
+    return (
+      <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2.5 text-xs space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700">
+          <span className="font-semibold text-slate-900">
+            إحصائيات {dirLabel} · {rule.shortLabel} (
+            <span dir="ltr" className="font-mono-num">
+              {preview.walletNumberDisplay}
+            </span>
+            )
+          </span>
+          <span className="text-[11px] font-semibold text-teal-700">مفتوح (بلا حد)</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] sm:text-xs text-slate-700">
+          <div>
+            <span className="text-slate-500">المستقبَل اليوم: </span>
+            <span className="font-mono-num font-semibold text-slate-900">
+              {formatPiasters(preview.dailyUsedBeforePiasters)}
+            </span>
+            {preview.dailyUsedAfterPiasters !== preview.dailyUsedBeforePiasters && (
+              <span className="font-mono-num font-bold text-teal-700">
+                {' '}
+                ← بعد العملية: {formatPiasters(preview.dailyUsedAfterPiasters)}
+              </span>
+            )}
+          </div>
+          <div>
+            <span className="text-slate-500">المستقبَل الشهري: </span>
+            <span className="font-mono-num font-semibold text-slate-900">
+              {formatPiasters(preview.monthlyUsedBeforePiasters)}
+            </span>
+            {preview.monthlyUsedAfterPiasters !== preview.monthlyUsedBeforePiasters && (
+              <span className="font-mono-num font-bold text-teal-700">
+                {' '}
+                ← بعد العملية: {formatPiasters(preview.monthlyUsedAfterPiasters)}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!hasWalletNumber) {
+    return (
+      <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+        أدخل رقم محفظة {rule.shortLabel} لتطبيق إحصائيات حد {dirLabel} اليومي والشهري تلقائياً في قسم الحدود.
+      </div>
+    );
+  }
+
+  if (!canViewHistory || !preview) {
+    return (
+      <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+        سيتم ربط هذه العملية برقم المحفظة المدخل لاحتساب حدود {rule.shortLabel} في قسم الحدود.
+      </div>
+    );
+  }
+
+  const hasWarning = preview.belowMinPerTx || preview.exceedsMaxPerTx || preview.exceedsDaily || preview.exceedsMonthly;
+  const containerCls = hasWarning
+    ? 'border-amber-300 bg-amber-50/70'
+    : preview.nearLimit
+    ? 'border-amber-200 bg-amber-50/40'
+    : 'border-slate-200 bg-slate-50/80';
+
+  return (
+    <div className={`rounded-lg border px-3 py-2.5 text-xs space-y-2 ${containerCls}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700">
+        <span className="font-semibold text-slate-900">
+          معاينة حد {dirLabel} · {rule.shortLabel} (
+          <span dir="ltr" className="font-mono-num">
+            {preview.walletNumberDisplay}
+          </span>
+          )
+        </span>
+        {rule.isPreliminary && <span className="text-[11px] text-slate-500">حدود مبدئية لحين تحديثها</span>}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] sm:text-xs">
+        <div className="text-slate-700">
+          <span className="text-slate-500">
+            اليومي ({preview.dailyLimitPiasters !== null ? formatPiasters(preview.dailyLimitPiasters) : 'مفتوح'}):{' '}
+          </span>
+          {preview.dailyRemainingBeforePiasters !== null && preview.dailyRemainingAfterPiasters !== null ? (
+            <>
+              <span className="font-mono-num font-semibold text-slate-900">
+                متبقي {formatPiasters(preview.dailyRemainingBeforePiasters)}
+              </span>
+              {preview.dailyRemainingAfterPiasters !== preview.dailyRemainingBeforePiasters && (
+                <span
+                  className={`font-mono-num font-bold ${
+                    preview.dailyRemainingAfterPiasters < 0 ? 'text-rose-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {' '}
+                  ← بعد العملية: {formatPiasters(preview.dailyRemainingAfterPiasters)}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="font-semibold text-teal-700">مفتوح</span>
+          )}
+        </div>
+        <div className="text-slate-700">
+          <span className="text-slate-500">
+            الشهري ({preview.monthlyLimitPiasters !== null ? formatPiasters(preview.monthlyLimitPiasters) : 'مفتوح'}):{' '}
+          </span>
+          {preview.monthlyRemainingBeforePiasters !== null && preview.monthlyRemainingAfterPiasters !== null ? (
+            <>
+              <span className="font-mono-num font-semibold text-slate-900">
+                متبقي {formatPiasters(preview.monthlyRemainingBeforePiasters)}
+              </span>
+              {preview.monthlyRemainingAfterPiasters !== preview.monthlyRemainingBeforePiasters && (
+                <span
+                  className={`font-mono-num font-bold ${
+                    preview.monthlyRemainingAfterPiasters < 0 ? 'text-rose-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {' '}
+                  ← بعد العملية: {formatPiasters(preview.monthlyRemainingAfterPiasters)}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="font-semibold text-teal-700">مفتوح</span>
+          )}
+        </div>
+      </div>
+
+      {hasWarning && (
+        <div className="space-y-1 pt-1 border-t border-amber-200/80 text-[11px] text-amber-900">
+          {preview.belowMinPerTx && preview.minPerTxPiasters !== null && (
+            <div className="flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700" />
+              <span>المبلغ أقل من الحد الأدنى للعملية الواحدة ({formatPiasters(preview.minPerTxPiasters)}).</span>
+            </div>
+          )}
+          {preview.exceedsMaxPerTx && preview.maxPerTxPiasters !== null && (
+            <div className="flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700" />
+              <span>المبلغ يتجاوز الحد الأقصى للعملية الواحدة ({formatPiasters(preview.maxPerTxPiasters)}).</span>
+            </div>
+          )}
+          {preview.exceedsDaily && preview.dailyRemainingAfterPiasters !== null && (
+            <div className="flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-700" />
+              <span className="text-rose-800">
+                هذه العملية ستتجاوز الحد اليومي لهذه المحفظة بمقدار{' '}
+                <strong className="font-mono-num">{formatPiasters(Math.abs(preview.dailyRemainingAfterPiasters))}</strong>.
+              </span>
+            </div>
+          )}
+          {preview.exceedsMonthly && preview.monthlyRemainingAfterPiasters !== null && (
+            <div className="flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-700" />
+              <span className="text-rose-800">
+                هذه العملية ستتجاوز الحد الشهري لهذه المحفظة بمقدار{' '}
+                <strong className="font-mono-num">{formatPiasters(Math.abs(preview.monthlyRemainingAfterPiasters))}</strong>.
+              </span>
+            </div>
+          )}
+          <div className="text-slate-600">تنبيه استرشادي فقط ويمكنك متابعة الحفظ إذا لزم الأمر.</div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 /* ==================== NEW INCOMING MODAL ==================== */
 interface NewIncomingModalProps {
   user: AuthUser;
   wallets: WalletRecord[];
   settings: AppSettings;
+  existingIncoming?: IncomingTransaction[];
+  existingOutgoing?: OutgoingTransaction[];
   onClose: () => void;
   onCreated: () => void;
 }
 
-export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallets, settings, onClose, onCreated }) => {
+export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
+  user,
+  wallets,
+  settings,
+  existingIncoming = [],
+  existingOutgoing = [],
+  onClose,
+  onCreated,
+}) => {
   const activeWallets = wallets.filter((w) => w.isActive);
   const canSetProfit = userHasPermission(user, 'fin.profit.set');
   const canViewProfitTotals = userHasPermission(user, 'fin.profits.view_totals');
@@ -64,6 +288,11 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
   const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
   const [channel, setChannel] = useState<TransferChannel>('instapay');
   const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
+  const [limitWalletNumber, setLimitWalletNumber] = useState<string>(() => {
+    const first = activeWallets[0];
+    return first && first.walletType === 'instapay' ? cleanWalletNumberInput(first.accountIdentifier) : '';
+  });
+  const walletNumberTouchedRef = useRef(false);
   const [senderName, setSenderName] = useState('');
   const [senderPhone, setSenderPhone] = useState('');
   const [referenceNumber, setReferenceNumber] = useState('');
@@ -107,6 +336,59 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
   }, [amountPiasters, profitMethod, percentThousandths, fixedProfitPiasters, noProfitReason]);
 
   const selectedWallet = wallets.find((w) => w.id === walletId);
+  const canViewIncomingHistory = userHasPermission(user, 'view.incoming');
+  const walletSuggestions = useMemo(
+    () => collectKnownWalletNumbers(wallets, existingIncoming, existingOutgoing, isLimitChannel(channel) ? channel : undefined),
+    [wallets, existingIncoming, existingOutgoing, channel]
+  );
+
+  const handleIncomingChannelChange = (nextChannel: TransferChannel) => {
+    setChannel(nextChannel);
+    if (!walletNumberTouchedRef.current) {
+      if (isLimitChannel(nextChannel) && selectedWallet && selectedWallet.walletType === nextChannel) {
+        setLimitWalletNumber(cleanWalletNumberInput(selectedWallet.accountIdentifier));
+      } else {
+        setLimitWalletNumber('');
+      }
+    }
+  };
+
+  const handleIncomingWalletChange = (nextWalletId: number) => {
+    setWalletId(nextWalletId);
+    if (!walletNumberTouchedRef.current) {
+      const nextW = wallets.find((w) => w.id === nextWalletId);
+      if (nextW && isLimitChannel(channel) && nextW.walletType === channel) {
+        setLimitWalletNumber(cleanWalletNumberInput(nextW.accountIdentifier));
+      } else if (!nextW || nextW.walletType !== channel) {
+        setLimitWalletNumber('');
+      }
+    }
+  };
+
+  const effectiveLimitWalletNumber = useMemo(() => {
+    const typed = cleanWalletNumberInput(limitWalletNumber);
+    if (typed) return typed;
+    if (selectedWallet && isLimitChannel(channel) && selectedWallet.walletType === channel) {
+      return cleanWalletNumberInput(selectedWallet.accountIdentifier);
+    }
+    return '';
+  }, [limitWalletNumber, selectedWallet, channel]);
+
+  const limitPreview = useMemo(
+    () =>
+      canViewIncomingHistory
+        ? previewTransactionLimitImpact({
+            direction: 'receive',
+            channel,
+            walletNumber: effectiveLimitWalletNumber,
+            amountPiasters: Number.isInteger(amountPiasters) && amountPiasters > 0 ? amountPiasters : 0,
+            txDateCairo,
+            incoming: existingIncoming,
+            wallets,
+          })
+        : null,
+    [canViewIncomingHistory, channel, effectiveLimitWalletNumber, amountPiasters, txDateCairo, existingIncoming, wallets]
+  );
 
   const goToReview = (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,6 +428,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
         senderName,
         senderPhone,
         walletId,
+        limitWalletNumber: cleanWalletNumberInput(limitWalletNumber),
         referenceNumber,
         attachmentData,
         notes,
@@ -210,7 +493,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">وسيلة الاستلام *</label>
                 <select
                   value={channel}
-                  onChange={(e) => setChannel(e.target.value as TransferChannel)}
+                  onChange={(e) => handleIncomingChannelChange(e.target.value as TransferChannel)}
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
                 >
                   {Object.entries(CHANNEL_LABELS).map(([k, label]) => (
@@ -225,7 +508,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">الحساب أو المحفظة المستلمة *</label>
                 <select
                   value={walletId}
-                  onChange={(e) => setWalletId(Number(e.target.value))}
+                  onChange={(e) => handleIncomingWalletChange(Number(e.target.value))}
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
                 >
                   {activeWallets.map((w) => (
@@ -234,6 +517,57 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="sm:col-span-2 space-y-2">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                    رقم المحفظة المستلمة (لحساب الحدود)
+                    {isLimitChannel(channel) ? (
+                      <span className="text-xs font-normal text-slate-500 mr-1.5">
+                        — {CHANNEL_LIMIT_RULES[channel].shortLabel}
+                        {channel === 'instapay' ? ' (الاستقبال مفتوح)' : ''}
+                      </span>
+                    ) : (
+                      <span className="text-xs font-normal text-slate-500 mr-1.5">— اختياري</span>
+                    )}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={64}
+                    list="incoming-limit-wallet-suggestions"
+                    dir="ltr"
+                    value={limitWalletNumber}
+                    onChange={(e) => {
+                      walletNumberTouchedRef.current = true;
+                      setLimitWalletNumber(e.target.value);
+                    }}
+                    placeholder={
+                      channel === 'vodafone_cash'
+                        ? 'مثال: 01012345678'
+                        : channel === 'instapay'
+                        ? 'مثال: name@instapay أو 010xxxxxxxx'
+                        : 'يُستخدم لحدود فودافون كاش وإنستاباي'
+                    }
+                    className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  />
+                  {walletSuggestions.length > 0 && (
+                    <datalist id="incoming-limit-wallet-suggestions">
+                      {walletSuggestions.map((s) => (
+                        <option key={`${s.channel}-${s.normalized}`} value={s.number}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </datalist>
+                  )}
+                </div>
+                <LimitImpactStrip
+                  channel={channel}
+                  direction="receive"
+                  preview={limitPreview}
+                  hasWalletNumber={Boolean(effectiveLimitWalletNumber)}
+                  canViewHistory={canViewIncomingHistory}
+                />
               </div>
 
               <div>
@@ -478,6 +812,16 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({ user, wallet
                     {formatPiasters(computedProfit?.profitPiasters ?? 0)}
                   </span>
                 </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">وسيلة الاستلام</span>
+                  <span className="font-medium text-slate-900">{CHANNEL_LABELS[channel]}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">رقم المحفظة (للحدود)</span>
+                  <span dir="ltr" className="font-mono-num font-medium text-slate-900 inline-block">
+                    {cleanWalletNumberInput(limitWalletNumber) || effectiveLimitWalletNumber || 'غير محدد'}
+                  </span>
+                </div>
                 <div className="col-span-2">
                   <span className="text-slate-500 block text-xs">عمولة البنك (للعرض فقط — لا تُخصم)</span>
                   <span className="font-bold text-amber-700 font-mono-num text-sm">
@@ -534,11 +878,22 @@ interface NewOutgoingModalProps {
   wallets: WalletRecord[];
   recipients: RecipientRecord[];
   settings: AppSettings;
+  existingIncoming?: IncomingTransaction[];
+  existingOutgoing?: OutgoingTransaction[];
   onClose: () => void;
   onCreated: () => void;
 }
 
-export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallets, recipients, settings, onClose, onCreated }) => {
+export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
+  user,
+  wallets,
+  recipients,
+  settings,
+  existingIncoming = [],
+  existingOutgoing = [],
+  onClose,
+  onCreated,
+}) => {
   const activeWallets = wallets.filter((w) => w.isActive);
   const canUpload = userHasPermission(user, 'op.attachments.upload');
   const canViewProfitTotals = userHasPermission(user, 'fin.profits.view_totals');
@@ -553,6 +908,11 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
   const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
   const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
   const [channel, setChannel] = useState<TransferChannel>('instapay');
+  const [limitWalletNumber, setLimitWalletNumber] = useState<string>(() => {
+    const first = activeWallets[0];
+    return first && first.walletType === 'instapay' ? cleanWalletNumberInput(first.accountIdentifier) : '';
+  });
+  const walletNumberTouchedRef = useRef(false);
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
   const [referenceNumber, setReferenceNumber] = useState('');
@@ -569,6 +929,59 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
   const mainBalanceDeduction = validAmount + (bankFeeSource === 'balance' ? validBankFee : 0);
 
   const selectedWallet = wallets.find((w) => w.id === walletId);
+  const canViewOutgoingHistory = userHasPermission(user, 'view.outgoing');
+  const walletSuggestions = useMemo(
+    () => collectKnownWalletNumbers(wallets, existingIncoming, existingOutgoing, isLimitChannel(channel) ? channel : undefined),
+    [wallets, existingIncoming, existingOutgoing, channel]
+  );
+
+  const handleOutgoingChannelChange = (nextChannel: TransferChannel) => {
+    setChannel(nextChannel);
+    if (!walletNumberTouchedRef.current) {
+      if (isLimitChannel(nextChannel) && selectedWallet && selectedWallet.walletType === nextChannel) {
+        setLimitWalletNumber(cleanWalletNumberInput(selectedWallet.accountIdentifier));
+      } else {
+        setLimitWalletNumber('');
+      }
+    }
+  };
+
+  const handleOutgoingWalletChange = (nextWalletId: number) => {
+    setWalletId(nextWalletId);
+    if (!walletNumberTouchedRef.current) {
+      const nextW = wallets.find((w) => w.id === nextWalletId);
+      if (nextW && isLimitChannel(channel) && nextW.walletType === channel) {
+        setLimitWalletNumber(cleanWalletNumberInput(nextW.accountIdentifier));
+      } else if (!nextW || nextW.walletType !== channel) {
+        setLimitWalletNumber('');
+      }
+    }
+  };
+
+  const effectiveLimitWalletNumber = useMemo(() => {
+    const typed = cleanWalletNumberInput(limitWalletNumber);
+    if (typed) return typed;
+    if (selectedWallet && isLimitChannel(channel) && selectedWallet.walletType === channel) {
+      return cleanWalletNumberInput(selectedWallet.accountIdentifier);
+    }
+    return '';
+  }, [limitWalletNumber, selectedWallet, channel]);
+
+  const limitPreview = useMemo(
+    () =>
+      canViewOutgoingHistory
+        ? previewTransactionLimitImpact({
+            direction: 'send',
+            channel,
+            walletNumber: effectiveLimitWalletNumber,
+            amountPiasters: validAmount,
+            txDateCairo,
+            outgoing: existingOutgoing,
+            wallets,
+          })
+        : null,
+    [canViewOutgoingHistory, channel, effectiveLimitWalletNumber, validAmount, txDateCairo, existingOutgoing, wallets]
+  );
   const availablePiasters = selectedWallet?.bookBalancePiasters ?? 0;
   const prevBankFees = selectedWallet?.totalOutgoingBankFeesPiasters ?? 0;
   const prevBankFeesFromBalance = selectedWallet?.totalOutgoingBankFeesFromBalancePiasters ?? prevBankFees;
@@ -636,6 +1049,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
         recipientPhone: recipientPhone.trim(),
         channel,
         walletId,
+        limitWalletNumber: cleanWalletNumberInput(limitWalletNumber),
         referenceNumber,
         attachmentData,
         notes,
@@ -677,7 +1091,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                     if (rec) {
                       setRecipientName(rec.name);
                       setRecipientPhone(rec.phone);
-                      setChannel(rec.preferredChannel);
+                      handleOutgoingChannelChange(rec.preferredChannel);
                     }
                   }}
                   className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50"
@@ -733,7 +1147,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">الحساب أو المحفظة المصدر *</label>
                 <select
                   value={walletId}
-                  onChange={(e) => setWalletId(Number(e.target.value))}
+                  onChange={(e) => handleOutgoingWalletChange(Number(e.target.value))}
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   {activeWallets.map((w) => (
@@ -788,7 +1202,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">وسيلة التحويل *</label>
                 <select
                   value={channel}
-                  onChange={(e) => setChannel(e.target.value as TransferChannel)}
+                  onChange={(e) => handleOutgoingChannelChange(e.target.value as TransferChannel)}
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   {Object.entries(CHANNEL_LABELS).map(([k, label]) => (
@@ -841,6 +1255,55 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                   />
                 </div>
               )}
+              <div className="sm:col-span-2 space-y-2">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1.5">
+                    رقم المحفظة المرسِل منها (لحساب الحدود)
+                    {isLimitChannel(channel) ? (
+                      <span className="text-xs font-normal text-slate-500 mr-1.5">
+                        — {CHANNEL_LIMIT_RULES[channel].shortLabel}
+                      </span>
+                    ) : (
+                      <span className="text-xs font-normal text-slate-500 mr-1.5">— اختياري</span>
+                    )}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={64}
+                    list="outgoing-limit-wallet-suggestions"
+                    dir="ltr"
+                    value={limitWalletNumber}
+                    onChange={(e) => {
+                      walletNumberTouchedRef.current = true;
+                      setLimitWalletNumber(e.target.value);
+                    }}
+                    placeholder={
+                      channel === 'vodafone_cash'
+                        ? 'مثال: 01012345678'
+                        : channel === 'instapay'
+                        ? 'مثال: name@instapay أو 010xxxxxxxx'
+                        : 'يُستخدم لحدود فودافون كاش وإنستاباي'
+                    }
+                    className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-600/20 focus:border-rose-600"
+                  />
+                  {walletSuggestions.length > 0 && (
+                    <datalist id="outgoing-limit-wallet-suggestions">
+                      {walletSuggestions.map((s) => (
+                        <option key={`${s.channel}-${s.normalized}`} value={s.number}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </datalist>
+                  )}
+                </div>
+                <LimitImpactStrip
+                  channel={channel}
+                  direction="send"
+                  preview={limitPreview}
+                  hasWalletNumber={Boolean(effectiveLimitWalletNumber)}
+                  canViewHistory={canViewOutgoingHistory}
+                />
+              </div>
             </div>
 
             {/* Bank Fee Section & Live Balance Breakdown */}
@@ -1071,6 +1534,16 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                 <div>
                   <span className="text-slate-500 block text-xs">المستلم</span>
                   <span className="font-semibold text-slate-900">{recipientName}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">وسيلة التحويل</span>
+                  <span className="font-medium text-slate-900">{CHANNEL_LABELS[channel]}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">رقم المحفظة (للحدود)</span>
+                  <span dir="ltr" className="font-mono-num font-medium text-slate-900 inline-block">
+                    {cleanWalletNumberInput(limitWalletNumber) || effectiveLimitWalletNumber || 'غير محدد'}
+                  </span>
                 </div>
                 <div>
                   <span className="text-slate-500 block text-xs">
@@ -1332,13 +1805,35 @@ export const CollectProfitModal: React.FC<CollectProfitModalProps> = ({ wallets,
 interface IncomingDetailModalProps {
   tx: IncomingTransaction;
   allIncoming: IncomingTransaction[];
+  wallets?: WalletRecord[];
   user: AuthUser;
+  initialMode?: 'view' | 'editLimitWallet';
   onClose: () => void;
   onUpdated: () => void;
 }
 
-export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({ tx, allIncoming, user, onClose, onUpdated }) => {
-  const [mode, setMode] = useState<'view' | 'reverse' | 'editProfit'>('view');
+export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
+  tx,
+  allIncoming,
+  wallets = [],
+  user,
+  initialMode = 'view',
+  onClose,
+  onUpdated,
+}) => {
+  const canApprove = tx.status === 'pending' && userHasPermission(user, 'op.incoming.approve');
+  const canEditProfit = tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.profit.edit_method');
+  const canEditLimitWallet =
+    tx.entryKind === 'normal' &&
+    !tx.hasReversal &&
+    (userHasPermission(user, 'op.incoming.approve') ||
+      userHasPermission(user, 'fin.tx.correct') ||
+      (tx.status === 'pending' && userHasPermission(user, 'op.incoming.create')));
+  const canReverse = tx.status === 'approved' && tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.reversal.create');
+
+  const [mode, setMode] = useState<'view' | 'reverse' | 'editProfit' | 'editLimitWallet'>(
+    initialMode === 'editLimitWallet' && canEditLimitWallet ? 'editLimitWallet' : 'view'
+  );
   const [reason, setReason] = useState('');
   const [profitMethod, setProfitMethod] = useState<ProfitMethod>(tx.profitMethod);
   const [percentStr, setPercentStr] = useState(
@@ -1346,13 +1841,30 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({ tx, al
   );
   const [fixedStr, setFixedStr] = useState(tx.profitFixedPiasters !== null ? String(tx.profitFixedPiasters / 100) : '');
   const [noProfitReason, setNoProfitReason] = useState(tx.noProfitReason || '');
+  const [editWalletNumber, setEditWalletNumber] = useState(tx.limitWalletNumber || '');
+  const [editChannel, setEditChannel] = useState<TransferChannel>(tx.channel);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setEditWalletNumber(tx.limitWalletNumber || '');
+    setEditChannel(tx.channel);
+    setError(null);
+    setMode(initialMode === 'editLimitWallet' && canEditLimitWallet ? 'editLimitWallet' : 'view');
+  }, [tx.id, tx.limitWalletNumber, tx.channel, initialMode, canEditLimitWallet]);
+
+  const walletsById = useMemo(() => {
+    const m = new Map<number, WalletRecord>();
+    for (const w of wallets) m.set(w.id, w);
+    return m;
+  }, [wallets]);
+  const resolvedLimitWallet = useMemo(() => resolveTxLimitWalletNumber(tx, walletsById), [tx, walletsById]);
+  const walletSuggestions = useMemo(
+    () => collectKnownWalletNumbers(wallets, allIncoming, [], isLimitChannel(editChannel) ? editChannel : undefined),
+    [wallets, allIncoming, editChannel]
+  );
+
   const linkedReversal = allIncoming.find((item) => item.reversedTxId === tx.id);
-  const canApprove = tx.status === 'pending' && userHasPermission(user, 'op.incoming.approve');
-  const canEditProfit = tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.profit.edit_method');
-  const canReverse = tx.status === 'approved' && tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.reversal.create');
 
   const handleApprove = async () => {
     setError(null);
@@ -1399,6 +1911,29 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({ tx, al
       onClose();
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveLimitWallet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const cleaned = cleanWalletNumberInput(editWalletNumber);
+    if (cleaned === cleanWalletNumberInput(tx.limitWalletNumber) && editChannel === tx.channel) {
+      setMode('view');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.updateIncomingLimitWallet(tx.id, {
+        limitWalletNumber: cleaned,
+        channel: editChannel,
+      });
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'تعذر حفظ رقم المحفظة');
     } finally {
       setBusy(false);
     }
@@ -1454,12 +1989,120 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({ tx, al
               <span className="text-slate-900">{CHANNEL_LABELS[tx.channel]}</span>
             </div>
             <div>
+              <span className="text-xs text-slate-500 block">رقم المحفظة (للحدود)</span>
+              {resolvedLimitWallet.source !== 'none' ? (
+                <div>
+                  <span dir="ltr" className="font-mono-num font-medium text-slate-900 inline-block">
+                    {resolvedLimitWallet.display}
+                  </span>
+                  {resolvedLimitWallet.source === 'wallet' && (
+                    <span className="block text-[11px] text-slate-500">من بيانات المحفظة</span>
+                  )}
+                </div>
+              ) : (
+                <span className="text-slate-400">غير محدد</span>
+              )}
+            </div>
+            <div className="col-span-2 sm:col-span-2">
               <span className="text-xs text-slate-500 block">المرسل والرقم المرجعي</span>
               <span className="text-slate-900">
                 {tx.senderName || '—'} {tx.senderPhone ? `(${tx.senderPhone})` : ''} {tx.referenceNumber ? `· ${tx.referenceNumber}` : ''}
               </span>
             </div>
           </div>
+
+          {canEditLimitWallet && mode === 'view' && isLimitChannel(tx.channel) && resolvedLimitWallet.source === 'none' && (
+            <div className="border border-slate-200 bg-slate-50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-700">
+                {tx.channel === 'instapay'
+                  ? 'لم يُسجل رقم أو عنوان حساب إنستاباي بعد (الاستقبال مفتوح بلا حد) — أضفه اختيارياً لإدراجه في إحصائيات قسم الحدود.'
+                  : 'لم يُسجل رقم محفظة لهذه العملية بعد — أضف الرقم لإدراجها في إحصائيات قسم الحدود.'}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setEditWalletNumber(tx.limitWalletNumber || '');
+                  setEditChannel(tx.channel);
+                  setMode('editLimitWallet');
+                }}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-900 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <Gauge className="w-3.5 h-3.5" />
+                <span>إضافة رقم المحفظة</span>
+              </button>
+            </div>
+          )}
+
+          {mode === 'editLimitWallet' && canEditLimitWallet && (
+            <form onSubmit={handleSaveLimitWallet} className="border border-slate-300 bg-slate-50 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-bold text-slate-900 text-sm">
+                  {tx.limitWalletNumber ? 'تعديل رقم المحفظة والوسيلة' : 'إضافة رقم المحفظة لإحصائيات الحدود'}
+                </h4>
+                <span className="text-[11px] text-slate-600">لا يؤثر هذا التعديل على الأرصدة أو الأرباح</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">وسيلة الاستلام</label>
+                  <select
+                    value={editChannel}
+                    onChange={(e) => setEditChannel(e.target.value as TransferChannel)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    {Object.entries(CHANNEL_LABELS).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">رقم المحفظة / حساب إنستاباي</label>
+                  <input
+                    type="text"
+                    maxLength={64}
+                    dir="ltr"
+                    list="edit-incoming-limit-wallet-suggestions"
+                    value={editWalletNumber}
+                    onChange={(e) => setEditWalletNumber(e.target.value)}
+                    placeholder={editChannel === 'vodafone_cash' ? '01012345678' : 'name@instapay أو 010xxxxxxxx'}
+                    className="w-full px-3 py-2 text-sm font-mono-num text-right bg-white border border-slate-300 rounded-lg"
+                  />
+                  {walletSuggestions.length > 0 && (
+                    <datalist id="edit-incoming-limit-wallet-suggestions">
+                      {walletSuggestions.map((s) => (
+                        <option key={`${s.channel}-${s.normalized}`} value={s.number}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </datalist>
+                  )}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditWalletNumber(tx.limitWalletNumber || '');
+                    setEditChannel(tx.channel);
+                    setError(null);
+                    setMode('view');
+                  }}
+                  className="px-3.5 py-1.5 text-xs text-slate-700 hover:bg-slate-200/70 rounded-lg cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 rounded-lg cursor-pointer"
+                >
+                  {busy ? 'جارٍ الحفظ...' : 'حفظ التعديل'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {/* Profit calculation transparency */}
           <div className="border border-indigo-200 rounded-xl p-4 bg-indigo-50/30 space-y-2">
@@ -1659,6 +2302,21 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({ tx, al
                   <span>اعتماد العملية</span>
                 </button>
               )}
+              {canEditLimitWallet && mode === 'view' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setEditWalletNumber(tx.limitWalletNumber || '');
+                    setEditChannel(tx.channel);
+                    setMode('editLimitWallet');
+                  }}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Gauge className="w-3.5 h-3.5" />
+                  <span>{tx.limitWalletNumber ? 'تعديل رقم المحفظة' : 'إضافة رقم المحفظة'}</span>
+                </button>
+              )}
               {canEditProfit && mode === 'view' && (
                 <button
                   onClick={() => setMode('editProfit')}
@@ -1691,8 +2349,9 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({ tx, al
 interface OutgoingDetailModalProps {
   tx: OutgoingTransaction;
   allOutgoing: OutgoingTransaction[];
+  wallets?: WalletRecord[];
   user: AuthUser;
-  initialMode?: 'view' | 'editBankFee';
+  initialMode?: 'view' | 'editBankFee' | 'editLimitWallet';
   onClose: () => void;
   onUpdated: () => void;
 }
@@ -1700,6 +2359,7 @@ interface OutgoingDetailModalProps {
 export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
   tx,
   allOutgoing,
+  wallets = [],
   user,
   initialMode = 'view',
   onClose,
@@ -1719,33 +2379,57 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
     (userHasPermission(user, 'op.outgoing.approve') ||
       userHasPermission(user, 'fin.tx.correct') ||
       (tx.status === 'pending' && userHasPermission(user, 'op.outgoing.create')));
+  const canEditLimitWallet = canEditBankFee;
 
-  const [mode, setMode] = useState<'view' | 'editBankFee' | 'reverse'>(
-    initialMode === 'editBankFee' && canEditBankFee ? 'editBankFee' : 'view'
-  );
+  const resolveInitialMode = (): 'view' | 'editBankFee' | 'editLimitWallet' | 'reverse' => {
+    if (initialMode === 'editBankFee' && canEditBankFee) return 'editBankFee';
+    if (initialMode === 'editLimitWallet' && canEditLimitWallet) return 'editLimitWallet';
+    return 'view';
+  };
+
+  const [mode, setMode] = useState<'view' | 'editBankFee' | 'editLimitWallet' | 'reverse'>(resolveInitialMode);
   const [reason, setReason] = useState('');
   const [editFeeStr, setEditFeeStr] = useState(() => (fee > 0 ? String(fee / 100) : ''));
   const [editFeeSource, setEditFeeSource] = useState<BankFeeSource>(feeSource);
   const [editReason, setEditReason] = useState('');
+  const [editWalletNumber, setEditWalletNumber] = useState(tx.limitWalletNumber || '');
+  const [editChannel, setEditChannel] = useState<TransferChannel>(tx.channel);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const feeInputRef = useRef<HTMLInputElement | null>(null);
   const editFormRef = useRef<HTMLFormElement | null>(null);
+  const walletEditFormRef = useRef<HTMLFormElement | null>(null);
 
   useEffect(() => {
     setEditFeeStr(fee > 0 ? String(fee / 100) : '');
     setEditFeeSource(feeSource);
     setEditReason('');
+    setEditWalletNumber(tx.limitWalletNumber || '');
+    setEditChannel(tx.channel);
     setError(null);
-    setMode(initialMode === 'editBankFee' && canEditBankFee ? 'editBankFee' : 'view');
-  }, [tx.id, fee, feeSource, initialMode, canEditBankFee]);
+    setMode(resolveInitialMode());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tx.id, fee, feeSource, tx.limitWalletNumber, tx.channel, initialMode, canEditBankFee]);
 
   useEffect(() => {
     if (mode === 'editBankFee' && canEditBankFee) {
       editFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       feeInputRef.current?.focus();
+    } else if (mode === 'editLimitWallet' && canEditLimitWallet) {
+      walletEditFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [mode, canEditBankFee]);
+  }, [mode, canEditBankFee, canEditLimitWallet]);
+
+  const walletsById = useMemo(() => {
+    const m = new Map<number, WalletRecord>();
+    for (const w of wallets) m.set(w.id, w);
+    return m;
+  }, [wallets]);
+  const resolvedLimitWallet = useMemo(() => resolveTxLimitWalletNumber(tx, walletsById), [tx, walletsById]);
+  const walletSuggestions = useMemo(
+    () => collectKnownWalletNumbers(wallets, [], allOutgoing, isLimitChannel(editChannel) ? editChannel : undefined),
+    [wallets, allOutgoing, editChannel]
+  );
 
   const linkedReversal = allOutgoing.find((item) => item.reversedTxId === tx.id);
 
@@ -1806,6 +2490,29 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
       onClose();
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveLimitWallet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const cleaned = cleanWalletNumberInput(editWalletNumber);
+    if (cleaned === cleanWalletNumberInput(tx.limitWalletNumber) && editChannel === tx.channel) {
+      setMode('view');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.updateOutgoingLimitWallet(tx.id, {
+        limitWalletNumber: cleaned,
+        channel: editChannel,
+      });
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'تعذر حفظ رقم المحفظة');
     } finally {
       setBusy(false);
     }
@@ -1931,7 +2638,123 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
               <span className="text-xs text-slate-500 block">التاريخ والوقت</span>
               <span className="font-mono-num text-slate-900">{tx.txDateCairo}</span>
             </div>
+            <div className="col-span-2">
+              <span className="text-xs text-slate-500 block">رقم المحفظة المرسِل منها (للحدود)</span>
+              {resolvedLimitWallet.source !== 'none' ? (
+                <div className="flex flex-wrap items-center gap-x-2">
+                  <span dir="ltr" className="font-mono-num font-medium text-slate-900 inline-block">
+                    {resolvedLimitWallet.display}
+                  </span>
+                  {resolvedLimitWallet.source === 'wallet' && (
+                    <span className="text-[11px] text-slate-500">· من بيانات المحفظة</span>
+                  )}
+                </div>
+              ) : (
+                <span className="text-slate-400">غير محدد</span>
+              )}
+            </div>
+            {tx.referenceNumber && (
+              <div className="col-span-2">
+                <span className="text-xs text-slate-500 block">الرقم المرجعي</span>
+                <span className="font-mono-num text-slate-900">{tx.referenceNumber}</span>
+              </div>
+            )}
           </div>
+
+          {canEditLimitWallet && mode === 'view' && isLimitChannel(tx.channel) && resolvedLimitWallet.source === 'none' && (
+            <div className="border border-slate-200 bg-slate-50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-700">
+                لم يُسجل رقم محفظة لهذا التحويل بعد — أضف الرقم لإدراجه في إحصائيات قسم الحدود.
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setEditWalletNumber(tx.limitWalletNumber || '');
+                  setEditChannel(tx.channel);
+                  setMode('editLimitWallet');
+                }}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-900 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <Gauge className="w-3.5 h-3.5" />
+                <span>إضافة رقم المحفظة</span>
+              </button>
+            </div>
+          )}
+
+          {mode === 'editLimitWallet' && canEditLimitWallet && (
+            <form
+              ref={walletEditFormRef}
+              onSubmit={handleSaveLimitWallet}
+              className="border border-slate-300 bg-slate-50 rounded-xl p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-bold text-slate-900 text-sm">
+                  {tx.limitWalletNumber ? 'تعديل رقم المحفظة والوسيلة' : 'إضافة رقم المحفظة لإحصائيات الحدود'}
+                </h4>
+                <span className="text-[11px] text-slate-600">لا يؤثر هذا التعديل على الأرصدة أو الأرباح</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">وسيلة التحويل</label>
+                  <select
+                    value={editChannel}
+                    onChange={(e) => setEditChannel(e.target.value as TransferChannel)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    {Object.entries(CHANNEL_LABELS).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">رقم المحفظة / حساب إنستاباي</label>
+                  <input
+                    type="text"
+                    maxLength={64}
+                    dir="ltr"
+                    list="edit-outgoing-limit-wallet-suggestions"
+                    value={editWalletNumber}
+                    onChange={(e) => setEditWalletNumber(e.target.value)}
+                    placeholder={editChannel === 'vodafone_cash' ? '01012345678' : 'name@instapay أو 010xxxxxxxx'}
+                    className="w-full px-3 py-2 text-sm font-mono-num text-right bg-white border border-slate-300 rounded-lg"
+                  />
+                  {walletSuggestions.length > 0 && (
+                    <datalist id="edit-outgoing-limit-wallet-suggestions">
+                      {walletSuggestions.map((s) => (
+                        <option key={`${s.channel}-${s.normalized}`} value={s.number}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </datalist>
+                  )}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditWalletNumber(tx.limitWalletNumber || '');
+                    setEditChannel(tx.channel);
+                    setError(null);
+                    setMode('view');
+                  }}
+                  className="px-3.5 py-1.5 text-xs text-slate-700 hover:bg-slate-200/70 rounded-lg cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 rounded-lg cursor-pointer"
+                >
+                  {busy ? 'جارٍ الحفظ...' : 'حفظ التعديل'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {canEditBankFee && mode === 'view' && (
             <div className="border border-amber-200 bg-amber-50/50 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -2161,6 +2984,21 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
                 >
                   {hasFee ? <Pencil className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
                   <span>{hasFee ? 'تعديل عمولة البنك' : 'إضافة عمولة البنك'}</span>
+                </button>
+              )}
+              {canEditLimitWallet && mode === 'view' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setEditWalletNumber(tx.limitWalletNumber || '');
+                    setEditChannel(tx.channel);
+                    setMode('editLimitWallet');
+                  }}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Gauge className="w-3.5 h-3.5" />
+                  <span>{tx.limitWalletNumber ? 'تعديل رقم المحفظة' : 'إضافة رقم المحفظة'}</span>
                 </button>
               )}
               {canReverse && mode === 'view' && (

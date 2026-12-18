@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Pencil, Plus, Printer, Search } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
+import { isLimitChannel, resolveTxLimitWalletNumber } from '../shared/limits.ts';
 import { formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
@@ -45,7 +46,13 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
   const [maxAmountStr, setMaxAmountStr] = useState('');
   const [page, setPage] = useState(1);
   const [selectedTx, setSelectedTx] = useState<OutgoingTransaction | null>(null);
-  const [selectedTxMode, setSelectedTxMode] = useState<'view' | 'editBankFee'>('view');
+  const [selectedTxMode, setSelectedTxMode] = useState<'view' | 'editBankFee' | 'editLimitWallet'>('view');
+
+  const walletsById = useMemo(() => {
+    const m = new Map<number, WalletRecord>();
+    for (const w of wallets) m.set(w.id, w);
+    return m;
+  }, [wallets]);
 
   useEffect(() => {
     setStatusFilter(initialStatusFilter);
@@ -93,7 +100,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
       if (minP !== null && Number.isInteger(minP) && Math.abs(t.amountPiasters) < minP) return false;
       if (maxP !== null && Number.isInteger(maxP) && Math.abs(t.amountPiasters) > maxP) return false;
       if (q) {
-        const hay = `${t.txCode} ${t.recipientName} ${t.recipientPhone} ${t.referenceNumber} ${t.walletName} ${t.notes}`.toLowerCase();
+        const hay = `${t.txCode} ${t.recipientName} ${t.recipientPhone} ${t.limitWalletNumber || ''} ${t.referenceNumber} ${t.walletName} ${t.notes}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -155,6 +162,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
     'المخصوم من الرصيد الأساسي (ج.م)',
     'وسيلة التحويل',
     'الحساب المصدر',
+    'رقم المحفظة',
     'الرقم المرجعي',
     'الحالة',
     'المسجل',
@@ -176,6 +184,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
         formatPiasters(mainDeducted, false),
         CHANNEL_LABELS[t.channel],
         t.walletName,
+        resolveTxLimitWalletNumber(t, walletsById).display || '—',
         t.referenceNumber || '—',
         t.entryKind === 'reversal' ? 'قيد عكسي' : t.status === 'approved' ? 'معتمدة' : 'معلقة',
         t.createdByUsername,
@@ -225,7 +234,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="بحث برقم العملية، اسم المستلم، الهاتف، أو الرقم المرجعي..."
+              placeholder="بحث برقم العملية، اسم المستلم، الهاتف، رقم المحفظة، أو الرقم المرجعي..."
               className="w-full pr-10 pl-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
             />
             <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
@@ -345,6 +354,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                   const feeSource: BankFeeSource = t.bankFeeSource === 'profit' ? 'profit' : 'balance';
                   const mainDeducted = t.amountPiasters + (feeSource === 'balance' ? fee : 0);
                   const editable = canEditRow(t);
+                  const resolvedWallet = resolveTxLimitWalletNumber(t, walletsById);
                   return (
                     <tr
                       key={t.id}
@@ -397,7 +407,26 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="px-3 py-3 text-xs text-slate-700">{CHANNEL_LABELS[t.channel]}</td>
+                      <td className="px-3 py-3 text-xs text-slate-700">
+                        <div>{CHANNEL_LABELS[t.channel]}</div>
+                        {resolvedWallet.source !== 'none' ? (
+                          <div dir="ltr" className="text-[11px] text-slate-500 font-mono-num inline-block mt-0.5">
+                            {resolvedWallet.display}
+                          </div>
+                        ) : isLimitChannel(t.channel) && editable ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedTxMode('editLimitWallet');
+                              setSelectedTx(t);
+                            }}
+                            className="text-[11px] text-amber-800 hover:text-amber-950 underline underline-offset-2 mt-0.5 block cursor-pointer"
+                          >
+                            إضافة رقم محفظة
+                          </button>
+                        ) : null}
+                      </td>
                       <td className="px-3 py-3 text-xs text-slate-700">{t.walletName}</td>
                       <td className="px-3 py-3 font-mono-num text-xs text-slate-600">{t.referenceNumber || '—'}</td>
                       <td className="px-3 py-3 text-xs whitespace-nowrap">
@@ -451,6 +480,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
           key={`${selectedTx.id}-${selectedTxMode}`}
           tx={selectedTx}
           allOutgoing={transactions}
+          wallets={wallets}
           user={user}
           initialMode={selectedTxMode}
           onClose={() => {

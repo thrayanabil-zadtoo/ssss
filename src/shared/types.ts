@@ -83,6 +83,7 @@ export interface IncomingTransaction {
   senderPhone: string;
   walletId: number;
   walletName: string;
+  limitWalletNumber?: string;
   referenceNumber: string;
   attachmentData: string | null;
   notes: string;
@@ -125,6 +126,7 @@ export interface OutgoingTransaction {
   channel: TransferChannel;
   walletId: number;
   walletName: string;
+  limitWalletNumber?: string;
   referenceNumber: string;
   attachmentData: string | null;
   notes: string;

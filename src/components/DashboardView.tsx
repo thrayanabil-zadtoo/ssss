@@ -10,6 +10,7 @@ export type NavTarget =
   | { page: 'outgoing'; statusFilter?: 'all' | 'approved' | 'pending' }
   | { page: 'profits'; tab?: 'ledger' | 'collections' | 'bank_fees' }
   | { page: 'wallets'; selectedWalletId?: number }
+  | { page: 'limits'; direction?: 'send' | 'receive' }
   | { page: 'reconciliation' }
   | { page: 'reports' }
   | { page: 'supervisors' }

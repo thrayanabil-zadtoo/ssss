@@ -28,6 +28,7 @@ import {
   type DocumentReference,
   type DocumentSnapshot,
 } from 'firebase/firestore';
+import { cleanWalletNumberInput } from '../shared/limits.ts';
 import { calculatePercentageProfit, getCairoNow } from '../shared/money.ts';
 import { ALL_PERMISSION_KEYS, type PermissionKey } from '../shared/permissions.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
@@ -524,7 +525,10 @@ async function fetchRawIncoming(workspaceId: number): Promise<IncomingTransactio
       const data = d.data() as any;
       return {
         ...data,
+        entryKind: data.entryKind === 'reversal' ? 'reversal' : 'normal',
+        hasReversal: Boolean(data.hasReversal),
         bankFeePiasters: Number(data.bankFeePiasters || 0),
+        limitWalletNumber: String(data.limitWalletNumber || ''),
       } as IncomingTransaction;
     });
   } catch (err) {
@@ -545,6 +549,7 @@ async function fetchRawOutgoing(workspaceId: number): Promise<OutgoingTransactio
         hasReversal: Boolean(data.hasReversal),
         bankFeePiasters: Number(data.bankFeePiasters || 0),
         bankFeeSource: data.bankFeeSource === 'profit' ? 'profit' : 'balance',
+        limitWalletNumber: String(data.limitWalletNumber || ''),
       } as OutgoingTransaction;
     });
   } catch (err) {
@@ -1171,6 +1176,7 @@ export const firestoreApi = {
       senderName?: string;
       senderPhone?: string;
       walletId: number;
+      limitWalletNumber?: string;
       referenceNumber?: string;
       attachmentData?: string | null;
       notes?: string;
@@ -1270,6 +1276,7 @@ export const firestoreApi = {
           senderPhone: (body.senderPhone || '').trim().slice(0, 64),
           walletId: wallet.id,
           walletName: wallet.name.slice(0, 120),
+          limitWalletNumber: cleanWalletNumberInput(body.limitWalletNumber),
           referenceNumber: (body.referenceNumber || '').trim().slice(0, 120),
           attachmentData: attachment,
           notes: (body.notes || '').trim().slice(0, 1000),
@@ -1331,6 +1338,7 @@ export const firestoreApi = {
       senderName?: string;
       senderPhone?: string;
       walletId: number;
+      limitWalletNumber?: string;
       referenceNumber?: string;
       notes?: string;
       profitMethod: ProfitMethod;
@@ -1395,6 +1403,10 @@ export const firestoreApi = {
       senderPhone: (body.senderPhone || '').trim().slice(0, 64),
       walletId: body.walletId,
       walletName: String(walletData.name || '').slice(0, 120),
+      limitWalletNumber:
+        body.limitWalletNumber !== undefined
+          ? cleanWalletNumberInput(body.limitWalletNumber)
+          : cleanWalletNumberInput(existing.limitWalletNumber),
       referenceNumber: (body.referenceNumber || '').trim().slice(0, 120),
       notes: (body.notes || '').trim().slice(0, 1000),
       profitMethod: profitInfo.profitMethod,
@@ -1552,6 +1564,76 @@ export const firestoreApi = {
     }
   },
 
+  async updateIncomingLimitWallet(
+    requestedWsId: number | null,
+    id: number,
+    body: { limitWalletNumber: string; channel?: TransferChannel }
+  ): Promise<{ transaction: IncomingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.incoming.create', 'op.incoming.approve', 'fin.tx.correct']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const txRef = doc(db, 'workspaces', wsKey, 'incomingTransactions', String(id));
+    const snap = await getDoc(txRef);
+    if (!snap.exists()) throw new BusinessError('عملية الوارد غير موجودة', 404);
+    const raw = snap.data() as any;
+    const existing: IncomingTransaction = {
+      ...raw,
+      entryKind: raw.entryKind === 'reversal' ? 'reversal' : 'normal',
+      hasReversal: Boolean(raw.hasReversal),
+      bankFeePiasters: Number(raw.bankFeePiasters || 0),
+      limitWalletNumber: String(raw.limitWalletNumber || ''),
+    };
+    if (existing.entryKind !== 'normal' || existing.hasReversal) {
+      throw new BusinessError('لا يمكن تعديل رقم المحفظة لعملية معكوسة أو قيد عكسي');
+    }
+    if (
+      existing.status === 'approved' &&
+      !userHasPermission(actor, 'op.incoming.approve') &&
+      !userHasPermission(actor, 'fin.tx.correct')
+    ) {
+      throw new BusinessError('ليس لديك صلاحية تعديل رقم المحفظة لعملية معتمدة', 403);
+    }
+
+    const nextWalletNumber = cleanWalletNumberInput(body.limitWalletNumber);
+    const nextChannel: TransferChannel = body.channel ?? existing.channel;
+    if (!VALID_CHANNELS.includes(nextChannel)) {
+      throw new BusinessError('وسيلة الاستلام غير صالحة');
+    }
+
+    const oldWalletNumber = String(existing.limitWalletNumber || '');
+    const patch: Record<string, any> = {};
+    if (nextWalletNumber !== oldWalletNumber) patch.limitWalletNumber = nextWalletNumber;
+    if (nextChannel !== existing.channel) patch.channel = nextChannel;
+    if (Object.keys(patch).length === 0) {
+      return { transaction: existing };
+    }
+
+    try {
+      await updateDoc(txRef, patch);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'incoming.update_limit_wallet',
+        targetType: 'incoming_transaction',
+        targetRef: existing.txCode,
+        before: { limitWalletNumber: oldWalletNumber, channel: existing.channel },
+        after: { limitWalletNumber: nextWalletNumber, channel: nextChannel },
+        reason: 'تحديث رقم المحفظة أو الوسيلة لإحصائيات الحدود',
+      });
+      return {
+        transaction: {
+          ...existing,
+          limitWalletNumber: nextWalletNumber,
+          channel: nextChannel,
+        },
+      };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/incomingTransactions/${id}`);
+    }
+  },
+
   async reverseIncoming(
     requestedWsId: number | null,
     id: number,
@@ -1608,6 +1690,7 @@ export const firestoreApi = {
           senderPhone: orig.senderPhone,
           walletId: orig.walletId,
           walletName: orig.walletName,
+          limitWalletNumber: cleanWalletNumberInput(orig.limitWalletNumber),
           referenceNumber: orig.referenceNumber,
           attachmentData: null,
           notes: `قيد عكسي للعملية ${orig.txCode} — ${cleanReason}`.slice(0, 1000),
@@ -1675,6 +1758,7 @@ export const firestoreApi = {
       recipientPhone?: string;
       channel: TransferChannel;
       walletId: number;
+      limitWalletNumber?: string;
       referenceNumber?: string;
       attachmentData?: string | null;
       notes?: string;
@@ -1763,6 +1847,7 @@ export const firestoreApi = {
           channel: body.channel,
           walletId: wallet.id,
           walletName: wallet.name.slice(0, 120),
+          limitWalletNumber: cleanWalletNumberInput(body.limitWalletNumber),
           referenceNumber: (body.referenceNumber || '').trim().slice(0, 120),
           attachmentData: attachment,
           notes: (body.notes || '').trim().slice(0, 1000),
@@ -1973,6 +2058,77 @@ export const firestoreApi = {
     }
   },
 
+  async updateOutgoingLimitWallet(
+    requestedWsId: number | null,
+    id: number,
+    body: { limitWalletNumber: string; channel?: TransferChannel }
+  ): Promise<{ transaction: OutgoingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.outgoing.create', 'op.outgoing.approve', 'fin.tx.correct']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const txRef = doc(db, 'workspaces', wsKey, 'outgoingTransactions', String(id));
+    const snap = await getDoc(txRef);
+    if (!snap.exists()) throw new BusinessError('التحويل الصادر غير موجود', 404);
+    const raw = snap.data() as any;
+    const existing: OutgoingTransaction = {
+      ...raw,
+      entryKind: raw.entryKind === 'reversal' ? 'reversal' : 'normal',
+      hasReversal: Boolean(raw.hasReversal),
+      bankFeePiasters: Number(raw.bankFeePiasters || 0),
+      bankFeeSource: raw.bankFeeSource === 'profit' ? 'profit' : 'balance',
+      limitWalletNumber: String(raw.limitWalletNumber || ''),
+    };
+    if (existing.entryKind !== 'normal' || existing.hasReversal) {
+      throw new BusinessError('لا يمكن تعديل رقم المحفظة لتحويل معكوس أو قيد عكسي');
+    }
+    if (
+      existing.status === 'approved' &&
+      !userHasPermission(actor, 'op.outgoing.approve') &&
+      !userHasPermission(actor, 'fin.tx.correct')
+    ) {
+      throw new BusinessError('ليس لديك صلاحية تعديل رقم المحفظة لتحويل معتمد', 403);
+    }
+
+    const nextWalletNumber = cleanWalletNumberInput(body.limitWalletNumber);
+    const nextChannel: TransferChannel = body.channel ?? existing.channel;
+    if (!VALID_CHANNELS.includes(nextChannel)) {
+      throw new BusinessError('وسيلة التحويل غير صالحة');
+    }
+
+    const oldWalletNumber = String(existing.limitWalletNumber || '');
+    const patch: Record<string, any> = {};
+    if (nextWalletNumber !== oldWalletNumber) patch.limitWalletNumber = nextWalletNumber;
+    if (nextChannel !== existing.channel) patch.channel = nextChannel;
+    if (Object.keys(patch).length === 0) {
+      return { transaction: existing };
+    }
+
+    try {
+      await updateDoc(txRef, patch);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'outgoing.update_limit_wallet',
+        targetType: 'outgoing_transaction',
+        targetRef: existing.txCode,
+        before: { limitWalletNumber: oldWalletNumber, channel: existing.channel },
+        after: { limitWalletNumber: nextWalletNumber, channel: nextChannel },
+        reason: 'تحديث رقم المحفظة أو الوسيلة لإحصائيات الحدود',
+      });
+      return {
+        transaction: {
+          ...existing,
+          limitWalletNumber: nextWalletNumber,
+          channel: nextChannel,
+        },
+      };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/outgoingTransactions/${id}`);
+    }
+  },
+
   async reverseOutgoing(
     requestedWsId: number | null,
     id: number,
@@ -2033,6 +2189,7 @@ export const firestoreApi = {
           channel: orig.channel,
           walletId: orig.walletId,
           walletName: orig.walletName,
+          limitWalletNumber: cleanWalletNumberInput(orig.limitWalletNumber),
           referenceNumber: orig.referenceNumber,
           attachmentData: null,
           notes: `قيد عكسي للتحويل ${orig.txCode} — ${cleanReason}`.slice(0, 1000),
