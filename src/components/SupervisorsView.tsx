@@ -1,8 +1,35 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, Eye, KeyRound, Shield, Trash2, UserCheck, UserPlus, UserX } from 'lucide-react';
+import {
+  Building2,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Pencil,
+  Shield,
+  SlidersHorizontal,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  UserX,
+} from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { formatPiasters } from '../shared/money.ts';
-import { PERMISSIONS, ROLE_TEMPLATES, type PermissionCategory, type PermissionKey } from '../shared/permissions.ts';
+import {
+  PERMISSIONS,
+  ROLE_TEMPLATES,
+  SECTION_ACCESS_CONFIG,
+  applyAllSectionsLevel,
+  getSectionAccessLevel,
+  isSectionCustom,
+  setSectionAccessLevel,
+  summarizeSectionAccess,
+  type PermissionCategory,
+  type PermissionKey,
+  type SectionAccessLevel,
+} from '../shared/permissions.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import type { AccountScope, AuthUser } from '../shared/types.ts';
 
@@ -21,12 +48,225 @@ interface SupervisorsViewProps {
   onInspectBranch?: (branchUser: AuthUser) => void;
 }
 
-const CATEGORIES: { key: PermissionCategory; label: string }[] = [
+const SUB_SUPERVISOR_CATEGORIES: { key: PermissionCategory; label: string }[] = [
   { key: 'view', label: '1. صلاحيات الاطلاع' },
   { key: 'operations', label: '2. صلاحيات العمليات' },
   { key: 'finance', label: '3. صلاحيات الإدارة المالية الحساسة' },
-  { key: 'admin', label: '4. صلاحيات الإدارة' },
 ];
+
+const SUB_SUPERVISOR_PERMS = PERMISSIONS.filter((p) => p.category !== 'admin');
+
+interface SectionAccessMatrixProps {
+  perms: PermissionKey[];
+  onChange: (next: PermissionKey[]) => void;
+  accountScope: AccountScope;
+}
+
+const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChange, accountScope }) => {
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const summary = summarizeSectionAccess(perms);
+  const selectedNonAdminCount = perms.filter((p) => !p.startsWith('admin.')).length;
+
+  const handleSetLevel = (sectionId: (typeof SECTION_ACCESS_CONFIG)[number]['id'], level: SectionAccessLevel) => {
+    onChange(setSectionAccessLevel(perms, sectionId, level));
+  };
+
+  const handleTogglePerm = (perm: PermissionKey) => {
+    if (perms.includes(perm)) {
+      onChange(perms.filter((p) => p !== perm));
+    } else {
+      onChange([...perms, perm]);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Quick Role Templates */}
+      <div className="space-y-2">
+        <div className="text-xs font-semibold text-slate-700">قوالب صلاحيات سريعة (اختياري — قابلة للتعديل لكل قسم)</div>
+        <div className="flex flex-wrap gap-1.5">
+          {ROLE_TEMPLATES.filter((t) => accountScope === 'isolated_branch' || t.id !== 'branch_full').map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => onChange([...tpl.permissions])}
+              className="px-3 py-1.5 text-xs text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              title={tpl.description}
+            >
+              {tpl.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Bulk Controls & Live Summary */}
+      <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+        <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="text-xs font-bold text-slate-900">تحديد صلاحية كل قسم (حجب / مشاهدة / تعديل)</div>
+            <div className="text-[11px] flex flex-wrap items-center gap-2.5 text-slate-600">
+              <span>
+                تعديل: <strong className="text-emerald-700 font-mono-num">{summary.editCount}</strong>
+              </span>
+              <span>·</span>
+              <span>
+                مشاهدة: <strong className="text-sky-700 font-mono-num">{summary.viewCount}</strong>
+              </span>
+              <span>·</span>
+              <span>
+                محجوب: <strong className="text-rose-700 font-mono-num">{summary.hiddenCount}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onChange(applyAllSectionsLevel('hidden'))}
+              className="px-2.5 py-1 text-[11px] font-medium text-rose-700 bg-white border border-rose-200 hover:bg-rose-50 rounded-md cursor-pointer"
+            >
+              حجب الكل
+            </button>
+            <button
+              type="button"
+              onClick={() => onChange(applyAllSectionsLevel('view'))}
+              className="px-2.5 py-1 text-[11px] font-medium text-sky-700 bg-white border border-sky-200 hover:bg-sky-50 rounded-md cursor-pointer"
+            >
+              مشاهدة الكل
+            </button>
+            <button
+              type="button"
+              onClick={() => onChange(applyAllSectionsLevel('edit'))}
+              className="px-2.5 py-1 text-[11px] font-medium text-emerald-700 bg-white border border-emerald-200 hover:bg-emerald-50 rounded-md cursor-pointer"
+            >
+              تعديل الكل
+            </button>
+          </div>
+        </div>
+
+        <div className="divide-y divide-slate-100">
+          {SECTION_ACCESS_CONFIG.map((section) => {
+            const level = getSectionAccessLevel(perms, section.id);
+            const custom = isSectionCustom(perms, section.id);
+            return (
+              <div
+                key={section.id}
+                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 hover:bg-slate-50/60 transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs sm:text-sm font-semibold text-slate-900">{section.label}</span>
+                    {!section.supportsEdit && (
+                      <span className="text-[11px] text-slate-500 border border-slate-200 bg-slate-50 rounded px-1.5 py-0.5">
+                        قسم للعرض فقط
+                      </span>
+                    )}
+                    {custom && (
+                      <span className="text-[11px] font-medium text-amber-800 border border-amber-200 bg-amber-50 rounded px-1.5 py-0.5">
+                        مخصص
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">{section.description}</p>
+                </div>
+
+                <div
+                  className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 gap-0.5 shrink-0 self-start sm:self-center"
+                  role="group"
+                  aria-label={`صلاحية قسم ${section.label}`}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={level === 'hidden'}
+                    onClick={() => handleSetLevel(section.id, 'hidden')}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                      level === 'hidden'
+                        ? 'bg-rose-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                    }`}
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>حجب</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={level === 'view'}
+                    onClick={() => handleSetLevel(section.id, 'view')}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                      level === 'view'
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>مشاهدة</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!section.supportsEdit}
+                    aria-pressed={level === 'edit'}
+                    title={section.supportsEdit ? 'السماح بالعرض والإضافة والتعديل والاعتماد في هذا القسم' : 'هذا القسم للعرض فقط ولا يحتوي على عمليات تعديل'}
+                    onClick={() => handleSetLevel(section.id, 'edit')}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                      !section.supportsEdit
+                        ? 'text-slate-300 cursor-not-allowed'
+                        : level === 'edit'
+                        ? 'bg-emerald-600 text-white shadow-xs cursor-pointer'
+                        : 'text-slate-600 hover:bg-white hover:text-slate-900 cursor-pointer'
+                    }`}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>تعديل</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center gap-2 text-[11px] text-slate-600">
+          <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <span>قسما «إدارة المشرفين» و«الإعدادات والنسخ» محجوبان تلقائياً عن المشرفين الفرعيين ومقصوران على المدير العام فقط.</span>
+        </div>
+      </div>
+
+      {/* Collapsible Advanced Fine-Grained Permissions */}
+      <div className="border border-slate-200 rounded-xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((prev) => !prev)}
+          className="w-full px-4 py-2.5 bg-slate-50/70 hover:bg-slate-50 flex items-center justify-between text-xs font-medium text-slate-700 cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-2">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
+            <span>
+              صلاحيات تفصيلية متقدمة ({selectedNonAdminCount} من {SUB_SUPERVISOR_PERMS.length})
+            </span>
+          </span>
+          {showAdvanced ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+        </button>
+
+        {showAdvanced && (
+          <div className="p-3.5 bg-white border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-3">
+            {SUB_SUPERVISOR_CATEGORIES.map((cat) => (
+              <div key={cat.key} className="border border-slate-200 rounded-lg p-3 space-y-2">
+                <div className="text-xs font-bold text-slate-900">{cat.label}</div>
+                <div className="space-y-1.5">
+                  {SUB_SUPERVISOR_PERMS.filter((p) => p.category === cat.key).map((p) => (
+                    <label key={p.key} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input type="checkbox" checked={perms.includes(p.key)} onChange={() => handleTogglePerm(p.key)} />
+                      <span>{p.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
 
 export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, onInspectBranch }) => {
   const [users, setUsers] = useState<UserWithStats[]>([]);
@@ -74,13 +314,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
     loadUsers();
   }, []);
 
-  const togglePerm = (list: PermissionKey[], perm: PermissionKey, setter: (p: PermissionKey[]) => void) => {
-    if (list.includes(perm)) {
-      setter(list.filter((p) => p !== perm));
-    } else {
-      setter([...list, perm]);
-    }
-  };
+
 
   const handleScopeChange = (scope: AccountScope) => {
     setAccountScope(scope);
@@ -133,7 +367,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
 
   const openPermEditor = (u: AuthUser) => {
     setSelectedUser(u);
-    setEditPerms([...u.permissions]);
+    setEditPerms(u.permissions.filter((p) => !p.startsWith('admin.')));
     setError(null);
     setNotice(null);
   };
@@ -203,9 +437,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
     }
   };
 
-  const visibleCategoriesForCreate = accountScope === 'isolated_branch' ? CATEGORIES.filter((c) => c.key !== 'admin') : CATEGORIES;
-  const visibleCategoriesForEdit =
-    selectedUser?.accountScope === 'isolated_branch' ? CATEGORIES.filter((c) => c.key !== 'admin') : CATEGORIES;
+
 
   return (
     <div className="space-y-6">
@@ -306,50 +538,8 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
           </div>
 
           {canEditPerms && (
-            <div className="border-t border-slate-200 pt-4 space-y-4">
-              <div>
-                <div className="text-xs font-semibold text-slate-700 mb-2">مجموعات صلاحيات جاهزة (اختياري — قابلة للتعديل يدوياً)</div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setNewPerms([])}
-                    className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                  >
-                    بدون صلاحيات
-                  </button>
-                  {ROLE_TEMPLATES.filter((t) => accountScope === 'isolated_branch' || t.id !== 'branch_full').map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => setNewPerms([...tpl.permissions])}
-                      className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                      title={tpl.description}
-                    >
-                      {tpl.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {visibleCategoriesForCreate.map((cat) => (
-                  <div key={cat.key} className="border border-slate-200 rounded-xl p-3.5 space-y-2">
-                    <div className="text-xs font-bold text-slate-900">{cat.label}</div>
-                    <div className="space-y-1.5">
-                      {PERMISSIONS.filter((p) => p.category === cat.key).map((p) => (
-                        <label key={p.key} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={newPerms.includes(p.key)}
-                            onChange={() => togglePerm(newPerms, p.key, setNewPerms)}
-                          />
-                          <span>{p.label}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
+            <div className="border-t border-slate-200 pt-4">
+              <SectionAccessMatrix perms={newPerms} onChange={setNewPerms} accountScope={accountScope} />
             </div>
           )}
 
@@ -406,19 +596,35 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                     <td className="px-4 py-3 text-xs">
                       {u.isSuperAdmin ? (
                         <span className="font-bold text-indigo-700">صلاحيات كاملة</span>
-                      ) : (
-                        <div>
-                          <div className="text-slate-700">{u.permissions.length} صلاحية مفعلة</div>
-                          {u.accountScope === 'isolated_branch' && u.branchStats && (
-                            <div className="text-slate-500 font-mono-num mt-0.5">
-                              {u.branchStats.walletCount} حساب · الرصيد المتاح بعد العمولة:{' '}
-                              <span className="text-teal-700 font-semibold">
-                                {formatPiasters(u.branchStats.netBalanceAfterProfitPiasters)}
-                              </span>
+                      ) : (() => {
+                        const secSummary = summarizeSectionAccess(u.permissions);
+                        return (
+                          <div className="space-y-0.5 max-w-xs">
+                            <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+                              <span className="text-emerald-700 font-medium">تعديل: {secSummary.editCount}</span>
+                              <span className="text-slate-300">·</span>
+                              <span className="text-sky-700 font-medium">مشاهدة: {secSummary.viewCount}</span>
+                              <span className="text-slate-300">·</span>
+                              <span className="text-rose-700 font-medium">محجوب: {secSummary.hiddenCount}</span>
                             </div>
-                          )}
-                        </div>
-                      )}
+                            {secSummary.hiddenCount === SECTION_ACCESS_CONFIG.length ? (
+                              <div className="text-[11px] text-rose-600">جميع الأقسام محجوبة حالياً</div>
+                            ) : secSummary.hiddenCount > 0 ? (
+                              <div className="text-[11px] text-slate-500 leading-snug">
+                                محجوب: <span className="text-rose-700">{secSummary.hiddenLabels.join('، ')}</span>
+                              </div>
+                            ) : null}
+                            {u.accountScope === 'isolated_branch' && u.branchStats && (
+                              <div className="text-slate-500 font-mono-num pt-0.5">
+                                {u.branchStats.walletCount} حساب · الرصيد المتاح بعد الخصومات:{' '}
+                                <span className="text-teal-700 font-semibold">
+                                  {formatPiasters(u.branchStats.netBalanceAfterProfitPiasters)}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="px-4 py-3 font-mono-num text-xs text-slate-600">{u.lastLoginCairo || 'لم يسجل دخول'}</td>
                     <td className="px-4 py-3 text-xs">
@@ -510,41 +716,12 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => setEditPerms([])} className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer">
-                إلغاء جميع الصلاحيات
-              </button>
-              {ROLE_TEMPLATES.filter((t) => selectedUser.accountScope === 'isolated_branch' || t.id !== 'branch_full').map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => setEditPerms([...tpl.permissions])}
-                  className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                >
-                  {tpl.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {visibleCategoriesForEdit.map((cat) => (
-                <div key={cat.key} className="border border-slate-200 rounded-xl p-3.5 space-y-2">
-                  <div className="text-xs font-bold text-slate-900">{cat.label}</div>
-                  <div className="space-y-1.5">
-                    {PERMISSIONS.filter((p) => p.category === cat.key).map((p) => (
-                      <label key={p.key} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={editPerms.includes(p.key)}
-                          onChange={() => togglePerm(editPerms, p.key, setEditPerms)}
-                        />
-                        <span>{p.label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
+            <SectionAccessMatrix
+              key={selectedUser.id}
+              perms={editPerms}
+              onChange={setEditPerms}
+              accountScope={selectedUser.accountScope}
+            />
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
               <button onClick={() => setSelectedUser(null)} className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">

@@ -705,7 +705,7 @@ async function startServer() {
     '/api/wallets',
     authenticateRequest,
     requireActiveAccount,
-    requireAnyPermission(['view.wallets', 'view.dashboard', 'op.incoming.create', 'op.outgoing.create', 'op.profit.collect', 'view.reports']),
+    requireAnyPermission(['view.wallets', 'view.dashboard', 'view.reconciliation', 'fin.reversal.create', 'fin.adjustment.approve', 'op.incoming.create', 'op.outgoing.create', 'op.profit.collect', 'view.reports']),
     (req: AuthedRequest, res) => {
       const wsId = resolveWorkspaceId(req);
       res.json({ wallets: listWallets(wsId) });
@@ -877,7 +877,7 @@ async function startServer() {
     '/api/adjustments',
     authenticateRequest,
     requireActiveAccount,
-    requireAnyPermission(['view.wallets', 'view.reports', 'fin.reversal.create', 'fin.adjustment.approve']),
+    requireAnyPermission(['view.wallets', 'view.reconciliation', 'view.reports', 'fin.reversal.create', 'fin.adjustment.approve']),
     (req: AuthedRequest, res) => {
       const wsId = resolveWorkspaceId(req);
       res.json({ adjustments: listAdjustments(wsId) });

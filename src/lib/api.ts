@@ -3,6 +3,7 @@ import type {
   AppSettings,
   AuditLogEntry,
   AuthUser,
+  BankFeeSource,
   DashboardSummary,
   IncomingTransaction,
   OutgoingTransaction,
@@ -114,6 +115,8 @@ export const api = {
   createOutgoing: (body: {
     idempotencyKey: string;
     amountPiasters: number;
+    bankFeePiasters?: number;
+    bankFeeSource?: BankFeeSource;
     txDateCairo?: string;
     recipientName: string;
     recipientPhone?: string;
@@ -125,12 +128,21 @@ export const api = {
     approveImmediately: boolean;
   }) => firestoreApi.createOutgoing(activeWorkspaceId, body),
   approveOutgoing: (id: number) => firestoreApi.approveOutgoing(activeWorkspaceId, id),
+  editOutgoingBankFee: (
+    id: number,
+    body: {
+      bankFeePiasters: number;
+      bankFeeSource: BankFeeSource;
+      reason?: string;
+    }
+  ) => firestoreApi.editOutgoingBankFee(activeWorkspaceId, id, body),
   reverseOutgoing: (id: number, reason: string) =>
     firestoreApi.reverseOutgoing(activeWorkspaceId, id, reason),
 
   listProfits: (): Promise<{
     summary: DashboardSummary;
     incoming: IncomingTransaction[];
+    outgoing: OutgoingTransaction[];
     collections: ProfitCollection[];
     canViewTotals: boolean;
   }> => firestoreApi.listProfits(activeWorkspaceId),

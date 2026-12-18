@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from 'react';
-import { Download, Plus, Printer, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Download, Pencil, Plus, Printer, Search } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
 import { formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
+  BANK_FEE_SOURCE_LABELS,
   CHANNEL_LABELS,
   type AuthUser,
+  type BankFeeSource,
   type OutgoingTransaction,
   type TransferChannel,
   type WalletRecord,
@@ -43,9 +45,36 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
   const [maxAmountStr, setMaxAmountStr] = useState('');
   const [page, setPage] = useState(1);
   const [selectedTx, setSelectedTx] = useState<OutgoingTransaction | null>(null);
+  const [selectedTxMode, setSelectedTxMode] = useState<'view' | 'editBankFee'>('view');
+
+  useEffect(() => {
+    setStatusFilter(initialStatusFilter);
+    setPage(1);
+  }, [initialStatusFilter]);
 
   const totalAllTimeOutgoing = useMemo(
     () => transactions.filter((t) => t.status === 'approved').reduce((acc, t) => acc + t.amountPiasters, 0),
+    [transactions]
+  );
+
+  const totalAllTimeBankFees = useMemo(
+    () => transactions.filter((t) => t.status === 'approved').reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
+    [transactions]
+  );
+
+  const totalAllTimeBankFeesFromBalance = useMemo(
+    () =>
+      transactions
+        .filter((t) => t.status === 'approved' && t.bankFeeSource !== 'profit')
+        .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
+    [transactions]
+  );
+
+  const totalAllTimeBankFeesFromProfit = useMemo(
+    () =>
+      transactions
+        .filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit')
+        .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
     [transactions]
   );
 
@@ -76,6 +105,30 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
     [filtered]
   );
 
+  const filteredApprovedBankFees = useMemo(
+    () => filtered.filter((t) => t.status === 'approved').reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
+    [filtered]
+  );
+
+  const filteredApprovedBankFeesFromBalance = useMemo(
+    () =>
+      filtered
+        .filter((t) => t.status === 'approved' && t.bankFeeSource !== 'profit')
+        .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
+    [filtered]
+  );
+
+  const filteredApprovedBankFeesFromProfit = useMemo(
+    () =>
+      filtered
+        .filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit')
+        .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
+    [filtered]
+  );
+
+  const filteredApprovedMainDeducted = filteredApprovedTotal + filteredApprovedBankFeesFromBalance;
+  const hasProfitChargedFees = filteredApprovedBankFeesFromProfit !== 0 || totalAllTimeBankFeesFromProfit !== 0;
+
   const uniqueRecipientsCount = useMemo(() => {
     const s = new Set(filtered.filter((t) => t.entryKind === 'normal').map((t) => `${t.recipientName}|${t.recipientPhone}`));
     return s.size;
@@ -86,6 +139,9 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
   const pagedRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const canCreate = userHasPermission(user, 'op.outgoing.create');
+  const canEditApproved = userHasPermission(user, 'op.outgoing.approve') || userHasPermission(user, 'fin.tx.correct');
+  const canEditRow = (t: OutgoingTransaction) =>
+    t.entryKind === 'normal' && !t.hasReversal && (canEditApproved || (t.status === 'pending' && canCreate));
   const canExport = userHasPermission(user, 'view.reports') || userHasPermission(user, 'view.outgoing');
 
   const exportHeaders = [
@@ -94,6 +150,9 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
     'اسم المستلم',
     'هاتف المستلم',
     'المبلغ المحول (ج.م)',
+    'عمولة البنك (ج.م)',
+    'جهة خصم العمولة',
+    'المخصوم من الرصيد الأساسي (ج.م)',
     'وسيلة التحويل',
     'الحساب المصدر',
     'الرقم المرجعي',
@@ -102,18 +161,26 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
   ];
 
   const buildRows = () =>
-    filtered.map((t) => [
-      t.txCode,
-      t.txDateCairo,
-      t.recipientName,
-      t.recipientPhone || '—',
-      formatPiasters(t.amountPiasters, false),
-      CHANNEL_LABELS[t.channel],
-      t.walletName,
-      t.referenceNumber || '—',
-      t.entryKind === 'reversal' ? 'قيد عكسي' : t.status === 'approved' ? 'معتمدة' : 'معلقة',
-      t.createdByUsername,
-    ]);
+    filtered.map((t) => {
+      const fee = Number(t.bankFeePiasters || 0);
+      const feeSource: BankFeeSource = t.bankFeeSource === 'profit' ? 'profit' : 'balance';
+      const mainDeducted = t.amountPiasters + (feeSource === 'balance' ? fee : 0);
+      return [
+        t.txCode,
+        t.txDateCairo,
+        t.recipientName,
+        t.recipientPhone || '—',
+        formatPiasters(t.amountPiasters, false),
+        formatPiasters(fee, false),
+        fee !== 0 ? BANK_FEE_SOURCE_LABELS[feeSource] : '—',
+        formatPiasters(mainDeducted, false),
+        CHANNEL_LABELS[t.channel],
+        t.walletName,
+        t.referenceNumber || '—',
+        t.entryKind === 'reversal' ? 'قيد عكسي' : t.status === 'approved' ? 'معتمدة' : 'معلقة',
+        t.createdByUsername,
+      ];
+    });
 
   return (
     <div className="space-y-5">
@@ -121,18 +188,30 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">إجمالي الصادر (الفلتر الحالي)</div>
           <div className="text-xl font-bold text-rose-700 font-mono-num mt-1">{formatPiasters(filteredApprovedTotal)}</div>
+          <div className="text-[11px] text-slate-500 font-mono-num mt-1">
+            المخصوم من الرصيد الأساسي: {formatPiasters(filteredApprovedMainDeducted)}
+          </div>
+        </div>
+        <div className="bg-white border border-amber-200 rounded-xl p-4">
+          <div className="text-xs text-slate-500">خصومات البنك (الصادر)</div>
+          <div className="text-xl font-bold text-amber-700 font-mono-num mt-1">{formatPiasters(filteredApprovedBankFees)}</div>
+          <div className="text-[11px] text-slate-500 font-mono-num mt-1">
+            {hasProfitChargedFees
+              ? `من الرصيد: ${formatPiasters(filteredApprovedBankFeesFromBalance)} · من الربح: ${formatPiasters(filteredApprovedBankFeesFromProfit)}`
+              : `منذ بداية العمل: ${formatPiasters(totalAllTimeBankFees)}`}
+          </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">إجمالي الصادر منذ بداية العمل</div>
           <div className="text-xl font-bold text-slate-900 font-mono-num mt-1">{formatPiasters(totalAllTimeOutgoing)}</div>
+          <div className="text-[11px] text-slate-500 font-mono-num mt-1">
+            المخصوم من الرصيد الأساسي: {formatPiasters(totalAllTimeOutgoing + totalAllTimeBankFeesFromBalance)}
+          </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">عدد التحويلات</div>
+          <div className="text-xs text-slate-500">عدد التحويلات / المستلمين</div>
           <div className="text-xl font-bold text-slate-900 font-mono-num mt-1">{filtered.length}</div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">عدد المستلمين</div>
-          <div className="text-xl font-bold text-slate-900 font-mono-num mt-1">{uniqueRecipientsCount}</div>
+          <div className="text-[11px] text-slate-500 mt-1">{uniqueRecipientsCount} مستلم</div>
         </div>
       </div>
 
@@ -170,6 +249,14 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                       generatedAt: new Date().toLocaleString('ar-EG'),
                       summaryPairs: [
                         { label: 'إجمالي الصادر (الفلتر)', value: formatPiasters(filteredApprovedTotal) },
+                        { label: 'إجمالي خصومات البنك', value: formatPiasters(filteredApprovedBankFees) },
+                        ...(filteredApprovedBankFeesFromProfit !== 0
+                          ? [
+                              { label: 'بنك من الرصيد', value: formatPiasters(filteredApprovedBankFeesFromBalance) },
+                              { label: 'بنك من الربح', value: formatPiasters(filteredApprovedBankFeesFromProfit) },
+                            ]
+                          : []),
+                        { label: 'المخصوم من الرصيد الأساسي', value: formatPiasters(filteredApprovedMainDeducted) },
                         { label: 'عدد المستلمين', value: String(uniqueRecipientsCount) },
                       ],
                       headers: exportHeaders,
@@ -236,6 +323,8 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                 <th className="text-right font-medium px-3 py-3">المستلم</th>
                 <th className="text-right font-medium px-3 py-3">هاتف المستلم</th>
                 <th className="text-right font-medium px-3 py-3">المبلغ المحول</th>
+                <th className="text-right font-medium px-3 py-3">عمولة البنك</th>
+                <th className="text-right font-medium px-3 py-3">المخصوم من الرصيد الأساسي</th>
                 <th className="text-right font-medium px-3 py-3">وسيلة التحويل</th>
                 <th className="text-right font-medium px-3 py-3">الحساب المصدر</th>
                 <th className="text-right font-medium px-3 py-3">الرقم المرجعي</th>
@@ -246,39 +335,83 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {pagedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="px-4 py-12 text-center text-slate-500">
+                  <td colSpan={12} className="px-4 py-12 text-center text-slate-500">
                     لا توجد تحويلات صادرة مطابقة للبحث الحالي.
                   </td>
                 </tr>
               ) : (
-                pagedRows.map((t) => (
-                  <tr
-                    key={t.id}
-                    onClick={() => setSelectedTx(t)}
-                    className={`hover:bg-slate-50 cursor-pointer transition-colors ${t.entryKind === 'reversal' ? 'bg-amber-50/40' : ''}`}
-                  >
-                    <td className="px-3 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">{t.txCode}</td>
-                    <td className="px-3 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{t.txDateCairo}</td>
-                    <td className="px-3 py-3 font-medium text-slate-900">{t.recipientName}</td>
-                    <td className="px-3 py-3 font-mono-num text-xs text-slate-600">{t.recipientPhone || '—'}</td>
-                    <td className={`px-3 py-3 font-mono-num font-bold whitespace-nowrap ${t.amountPiasters < 0 ? 'text-amber-700' : 'text-rose-700'}`}>
-                      {formatPiasters(t.amountPiasters)}
-                    </td>
-                    <td className="px-3 py-3 text-xs text-slate-700">{CHANNEL_LABELS[t.channel]}</td>
-                    <td className="px-3 py-3 text-xs text-slate-700">{t.walletName}</td>
-                    <td className="px-3 py-3 font-mono-num text-xs text-slate-600">{t.referenceNumber || '—'}</td>
-                    <td className="px-3 py-3 text-xs whitespace-nowrap">
-                      {t.entryKind === 'reversal' ? (
-                        <span className="text-amber-800 font-medium">قيد عكسي</span>
-                      ) : t.status === 'approved' ? (
-                        <span className="text-emerald-700 font-medium">{t.hasReversal ? 'معتمدة (معكوسة)' : 'معتمدة'}</span>
-                      ) : (
-                        <span className="text-amber-700 font-medium">معلقة</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-3 text-xs text-slate-600">{t.createdByUsername}</td>
-                  </tr>
-                ))
+                pagedRows.map((t) => {
+                  const fee = Number(t.bankFeePiasters || 0);
+                  const feeSource: BankFeeSource = t.bankFeeSource === 'profit' ? 'profit' : 'balance';
+                  const mainDeducted = t.amountPiasters + (feeSource === 'balance' ? fee : 0);
+                  const editable = canEditRow(t);
+                  return (
+                    <tr
+                      key={t.id}
+                      onClick={() => {
+                        setSelectedTxMode('view');
+                        setSelectedTx(t);
+                      }}
+                      className={`hover:bg-slate-50 cursor-pointer transition-colors ${t.entryKind === 'reversal' ? 'bg-amber-50/40' : ''}`}
+                    >
+                      <td className="px-3 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">{t.txCode}</td>
+                      <td className="px-3 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{t.txDateCairo}</td>
+                      <td className="px-3 py-3 font-medium text-slate-900">{t.recipientName}</td>
+                      <td className="px-3 py-3 font-mono-num text-xs text-slate-600">{t.recipientPhone || '—'}</td>
+                      <td className={`px-3 py-3 font-mono-num font-bold whitespace-nowrap ${t.amountPiasters < 0 ? 'text-amber-700' : 'text-rose-700'}`}>
+                        {formatPiasters(t.amountPiasters)}
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <div>
+                            <div className="font-mono-num font-semibold text-amber-700">{formatPiasters(fee)}</div>
+                            {fee !== 0 && (
+                              <div className={`text-[11px] font-medium ${feeSource === 'profit' ? 'text-indigo-700' : 'text-slate-500'}`}>
+                                من {BANK_FEE_SOURCE_LABELS[feeSource]}
+                              </div>
+                            )}
+                          </div>
+                          {editable && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedTxMode('editBankFee');
+                                setSelectedTx(t);
+                              }}
+                              title="تعديل عمولة البنك وجهة الخصم"
+                              aria-label={`تعديل عمولة البنك للعملية ${t.txCode}`}
+                              className="p-1 text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        <div className="font-mono-num font-bold text-slate-900">{formatPiasters(mainDeducted)}</div>
+                        {feeSource === 'profit' && fee !== 0 && (
+                          <div className="text-[11px] text-slate-500 font-mono-num">
+                            سحب المحفظة: {formatPiasters(t.amountPiasters + fee)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-xs text-slate-700">{CHANNEL_LABELS[t.channel]}</td>
+                      <td className="px-3 py-3 text-xs text-slate-700">{t.walletName}</td>
+                      <td className="px-3 py-3 font-mono-num text-xs text-slate-600">{t.referenceNumber || '—'}</td>
+                      <td className="px-3 py-3 text-xs whitespace-nowrap">
+                        {t.entryKind === 'reversal' ? (
+                          <span className="text-amber-800 font-medium">قيد عكسي</span>
+                        ) : t.status === 'approved' ? (
+                          <span className="text-emerald-700 font-medium">{t.hasReversal ? 'معتمدة (معكوسة)' : 'معتمدة'}</span>
+                        ) : (
+                          <span className="text-amber-700 font-medium">معلقة</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-xs text-slate-600">{t.createdByUsername}</td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
             <tfoot className="bg-slate-50 border-t border-slate-200 font-bold text-xs sm:text-sm">
@@ -287,6 +420,8 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                   الإجمالي للنتائج الظاهرة ({filtered.length} تحويل)
                 </td>
                 <td className="px-3 py-3 font-mono-num text-rose-700">{formatPiasters(filteredApprovedTotal)}</td>
+                <td className="px-3 py-3 font-mono-num text-amber-700">{formatPiasters(filteredApprovedBankFees)}</td>
+                <td className="px-3 py-3 font-mono-num text-slate-900">{formatPiasters(filteredApprovedMainDeducted)}</td>
                 <td colSpan={5} />
               </tr>
             </tfoot>
@@ -312,10 +447,15 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
 
       {selectedTx && (
         <OutgoingDetailModal
+          key={`${selectedTx.id}-${selectedTxMode}`}
           tx={selectedTx}
           allOutgoing={transactions}
           user={user}
-          onClose={() => setSelectedTx(null)}
+          initialMode={selectedTxMode}
+          onClose={() => {
+            setSelectedTx(null);
+            setSelectedTxMode('view');
+          }}
           onUpdated={onRefresh}
         />
       )}

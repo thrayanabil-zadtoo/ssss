@@ -4,6 +4,7 @@ import { api } from '../lib/api.ts';
 import { formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
+  BANK_FEE_SOURCE_LABELS,
   CHANNEL_LABELS,
   type AuthUser,
   type IncomingTransaction,
@@ -159,11 +160,12 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
         opening: acc.opening + w.openingBalancePiasters,
         incoming: acc.incoming + w.totalIncomingPiasters,
         outgoing: acc.outgoing + w.totalOutgoingPiasters,
+        outgoingBankFees: acc.outgoingBankFees + w.totalOutgoingBankFeesPiasters,
         adjustments: acc.adjustments + w.totalAdjustmentsPiasters,
         profitDue: acc.profitDue + w.totalProfitDuePiasters,
         netAfterProfit: acc.netAfterProfit + w.netBalanceAfterProfitPiasters,
       }),
-      { opening: 0, incoming: 0, outgoing: 0, adjustments: 0, profitDue: 0, netAfterProfit: 0 }
+      { opening: 0, incoming: 0, outgoing: 0, outgoingBankFees: 0, adjustments: 0, profitDue: 0, netAfterProfit: 0 }
     );
   }, [filteredWallets]);
 
@@ -194,13 +196,19 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
     }
     for (const t of outgoing) {
       if (t.walletId === selectedWallet.id && t.status === 'approved') {
+        const fee = Number(t.bankFeePiasters || 0);
+        const feeSource = t.bankFeeSource === 'profit' ? 'profit' : 'balance';
+        const totalOut = t.amountPiasters + fee;
         items.push({
           id: `out-${t.id}`,
           date: t.txDateCairo,
           code: t.txCode,
           kind: t.entryKind === 'reversal' ? 'قيد عكسي صادر' : 'صادر',
-          desc: `إلى: ${t.recipientName}`,
-          deltaPiasters: -t.amountPiasters,
+          desc:
+            fee !== 0
+              ? `إلى: ${t.recipientName} (المبلغ ${formatPiasters(Math.abs(t.amountPiasters))} + عمولة بنك ${formatPiasters(Math.abs(fee))} — من ${BANK_FEE_SOURCE_LABELS[feeSource]})`
+              : `إلى: ${t.recipientName}`,
+          deltaPiasters: -totalOut,
         });
       }
     }
@@ -420,10 +428,11 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 <th className="text-right font-medium px-4 py-3">الافتتاحي</th>
                 <th className="text-right font-medium px-4 py-3">إجمالي الوارد</th>
                 <th className="text-right font-medium px-4 py-3">إجمالي الصادر</th>
+                <th className="text-right font-medium px-4 py-3">خصومات البنك</th>
                 <th className="text-right font-medium px-4 py-3">التسويات</th>
                 {canViewProfitTotals && <th className="text-right font-medium px-4 py-3">العمولة المستحقة</th>}
                 <th className="text-right font-medium px-4 py-3">
-                  {canViewProfitTotals ? 'الرصيد المتاح بعد خصم العمولة' : 'الرصيد المتاح'}
+                  {canViewProfitTotals ? 'الرصيد المتاح بعد الخصومات' : 'الرصيد المتاح'}
                 </th>
                 <th className="text-right font-medium px-4 py-3">الحالة</th>
                 {canManage && <th className="text-right font-medium px-4 py-3">إجراء</th>}
@@ -433,7 +442,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
               {filteredWallets.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={8 + (canViewProfitTotals ? 1 : 0) + (canManage ? 1 : 0)}
+                    colSpan={9 + (canViewProfitTotals ? 1 : 0) + (canManage ? 1 : 0)}
                     className="px-4 py-10 text-center text-slate-500"
                   >
                     لا توجد حسابات في هذا التصنيف بعد.
@@ -457,9 +466,29 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                     <td className="px-4 py-3 font-mono-num text-slate-700">{formatPiasters(w.openingBalancePiasters)}</td>
                     <td className="px-4 py-3 font-mono-num text-emerald-700">{formatPiasters(w.totalIncomingPiasters)}</td>
                     <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(w.totalOutgoingPiasters)}</td>
+                    <td className="px-4 py-3 font-mono-num text-amber-700">
+                      <div>{formatPiasters(w.totalOutgoingBankFeesPiasters)}</div>
+                      {canViewProfitTotals && w.totalOutgoingBankFeesFromProfitPiasters !== 0 && (
+                        <div className="text-[11px] text-slate-500 font-normal mt-0.5 whitespace-nowrap">
+                          {w.totalOutgoingBankFeesFromBalancePiasters !== 0
+                            ? `من الرصيد: ${formatPiasters(w.totalOutgoingBankFeesFromBalancePiasters)} · `
+                            : ''}
+                          <span className="text-indigo-700">
+                            من الربح: {formatPiasters(w.totalOutgoingBankFeesFromProfitPiasters)}
+                          </span>
+                        </div>
+                      )}
+                    </td>
                     <td className="px-4 py-3 font-mono-num text-slate-700">{formatPiasters(w.totalAdjustmentsPiasters)}</td>
                     {canViewProfitTotals && (
-                      <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(w.totalProfitDuePiasters)}</td>
+                      <td className="px-4 py-3 font-mono-num text-indigo-700">
+                        <div>{formatPiasters(w.totalProfitDuePiasters)}</div>
+                        {w.totalOutgoingBankFeesFromProfitPiasters !== 0 && (
+                          <div className="text-[11px] text-slate-500 font-normal mt-0.5 whitespace-nowrap">
+                            الأصل: {formatPiasters(w.grossProfitDuePiasters)}
+                          </div>
+                        )}
+                      </td>
                     )}
                     <td
                       className={`px-4 py-3 font-mono-num font-bold ${
@@ -511,6 +540,7 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 <td className="px-4 py-3 font-mono-num">{formatPiasters(totals.opening)}</td>
                 <td className="px-4 py-3 font-mono-num text-emerald-700">{formatPiasters(totals.incoming)}</td>
                 <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(totals.outgoing)}</td>
+                <td className="px-4 py-3 font-mono-num text-amber-700">{formatPiasters(totals.outgoingBankFees)}</td>
                 <td className="px-4 py-3 font-mono-num">{formatPiasters(totals.adjustments)}</td>
                 {canViewProfitTotals && (
                   <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(totals.profitDue)}</td>
@@ -546,10 +576,36 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
             </div>
             <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
               <span>
-                الرصيد الافتتاحي: <strong className="font-mono-num">{formatPiasters(selectedWallet.openingBalancePiasters)}</strong>
+                الافتتاحي: <strong className="font-mono-num text-slate-800">{formatPiasters(selectedWallet.openingBalancePiasters)}</strong>
               </span>
               <span>
-                · {canViewProfitTotals ? 'الرصيد المتاح بعد خصم العمولة:' : 'الرصيد المتاح:'}{' '}
+                · قيمة الرصيد:{' '}
+                <strong className="font-mono-num text-slate-900">
+                  {formatPiasters(selectedWallet.bookBalancePiasters + selectedWallet.totalOutgoingBankFeesPiasters)}
+                </strong>
+              </span>
+              <span>
+                · خصومات البنك:{' '}
+                <strong className="font-mono-num text-amber-700">
+                  {formatPiasters(selectedWallet.totalOutgoingBankFeesPiasters)}
+                </strong>
+                {canViewProfitTotals && selectedWallet.totalOutgoingBankFeesFromProfitPiasters !== 0 && (
+                  <span className="text-slate-500 font-mono-num mr-1">
+                    (من الرصيد: {formatPiasters(selectedWallet.totalOutgoingBankFeesFromBalancePiasters)} · من الربح:{' '}
+                    {formatPiasters(selectedWallet.totalOutgoingBankFeesFromProfitPiasters)})
+                  </span>
+                )}
+              </span>
+              {canViewProfitTotals && (
+                <span>
+                  · خصومات العمولة:{' '}
+                  <strong className="font-mono-num text-indigo-700">
+                    {formatPiasters(selectedWallet.totalProfitDuePiasters)}
+                  </strong>
+                </span>
+              )}
+              <span>
+                · {canViewProfitTotals ? 'الرصيد المتاح بعد الخصومات:' : 'الرصيد المتاح:'}{' '}
                 <strong
                   className={`font-mono-num ${
                     canViewProfitTotals && selectedWallet.netBalanceAfterProfitPiasters < 0

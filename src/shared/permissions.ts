@@ -6,6 +6,7 @@ export type PermissionKey =
   | 'view.outgoing'
   | 'view.profits'
   | 'view.wallets'
+  | 'view.reconciliation'
   | 'view.reports'
   | 'view.audit'
   | 'op.incoming.create'
@@ -44,6 +45,7 @@ export const PERMISSIONS: PermissionDef[] = [
   { key: 'view.outgoing', label: 'مشاهدة الصادر وتفاصيل عملياته', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.profits', label: 'مشاهدة الأرباح وتفاصيلها', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.wallets', label: 'مشاهدة المحافظ والحسابات وأرصدتها', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
+  { key: 'view.reconciliation', label: 'مشاهدة المطابقة والتسويات', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.reports', label: 'مشاهدة التقارير والتصدير', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.audit', label: 'مشاهدة سجل التدقيق', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
 
@@ -88,7 +90,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
     id: 'view_only',
     label: 'مشرف عرض فقط',
     description: 'اطلاع على لوحة التحكم والعمليات والأرباح والمحافظ والتقارير دون تنفيذ أي حركة مالية.',
-    permissions: ['view.dashboard', 'view.incoming', 'view.outgoing', 'view.profits', 'view.wallets', 'view.reports'],
+    permissions: ['view.dashboard', 'view.incoming', 'view.outgoing', 'view.profits', 'view.wallets', 'view.reconciliation', 'view.reports', 'fin.profits.view_totals'],
   },
   {
     id: 'incoming_clerk',
@@ -125,6 +127,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       'view.outgoing',
       'view.profits',
       'view.wallets',
+      'view.reconciliation',
       'view.reports',
       'view.audit',
       'op.incoming.create',
@@ -148,7 +151,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
     id: 'reports_supervisor',
     label: 'مشرف تقارير وتدقيق',
     description: 'عرض شامل للأرباح والتقارير والتصدير وسجل التدقيق دون تعديل أو اعتماد.',
-    permissions: ['view.dashboard', 'view.incoming', 'view.outgoing', 'view.profits', 'view.wallets', 'view.reports', 'view.audit', 'fin.profits.view_totals'],
+    permissions: ['view.dashboard', 'view.incoming', 'view.outgoing', 'view.profits', 'view.wallets', 'view.reconciliation', 'view.reports', 'view.audit', 'fin.profits.view_totals'],
   },
   {
     id: 'branch_full',
@@ -160,6 +163,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       'view.outgoing',
       'view.profits',
       'view.wallets',
+      'view.reconciliation',
       'view.reports',
       'view.audit',
       'op.incoming.create',
@@ -180,3 +184,199 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
     ],
   },
 ];
+
+export type SectionAccessLevel = 'hidden' | 'view' | 'edit';
+
+export type SectionId =
+  | 'dashboard'
+  | 'incoming'
+  | 'outgoing'
+  | 'profits'
+  | 'wallets'
+  | 'reconciliation'
+  | 'reports'
+  | 'audit';
+
+export interface SectionAccessDef {
+  id: SectionId;
+  label: string;
+  description: string;
+  supportsEdit: boolean;
+  viewPerms: PermissionKey[];
+  editPerms: PermissionKey[];
+  sharedEditPerms?: PermissionKey[];
+}
+
+export const SECTION_ACCESS_CONFIG: SectionAccessDef[] = [
+  {
+    id: 'dashboard',
+    label: 'لوحة التحكم',
+    description: 'الملخص العام ومؤشرات الأداء والأقسام المفعلة للحساب',
+    supportsEdit: false,
+    viewPerms: ['view.dashboard'],
+    editPerms: [],
+  },
+  {
+    id: 'incoming',
+    label: 'تفاصيل الوارد',
+    description: 'استعراض السجل أو إضافة/تعديل/اعتماد عمليات الوارد وتحديد أرباحها',
+    supportsEdit: true,
+    viewPerms: ['view.incoming'],
+    editPerms: [
+      'op.incoming.create',
+      'op.incoming.edit_pending',
+      'op.incoming.approve',
+      'fin.profit.set',
+      'fin.profit.edit_method',
+      'fin.tx.correct',
+    ],
+    sharedEditPerms: ['op.attachments.upload'],
+  },
+  {
+    id: 'outgoing',
+    label: 'تفاصيل الصادر',
+    description: 'استعراض السجل أو إضافة/اعتماد عمليات الصادر وإدارة المستلمين',
+    supportsEdit: true,
+    viewPerms: ['view.outgoing'],
+    editPerms: ['op.outgoing.create', 'op.outgoing.approve', 'op.recipient.manage'],
+    sharedEditPerms: ['op.attachments.upload'],
+  },
+  {
+    id: 'profits',
+    label: 'الأرباح والتحصيل',
+    description: 'عرض إجماليات الأرباح والعمولات البنكية أو تسجيل تحصيل الأرباح',
+    supportsEdit: true,
+    viewPerms: ['view.profits', 'fin.profits.view_totals'],
+    editPerms: ['op.profit.collect'],
+  },
+  {
+    id: 'wallets',
+    label: 'المحافظ والحسابات',
+    description: 'عرض أرصدة المحافظ والحسابات أو إضافتها وتعديلها وحذفها',
+    supportsEdit: true,
+    viewPerms: ['view.wallets'],
+    editPerms: ['fin.wallets.manage'],
+  },
+  {
+    id: 'reconciliation',
+    label: 'المطابقة والتسويات',
+    description: 'مراجعة الفروقات أو إنشاء واعتماد التسويات والقيود العكسية',
+    supportsEdit: true,
+    viewPerms: ['view.reconciliation'],
+    editPerms: ['fin.reversal.create', 'fin.adjustment.approve'],
+  },
+  {
+    id: 'reports',
+    label: 'التقارير والتصدير',
+    description: 'عرض وطباعة وتصدير التقارير إلى Excel وPDF',
+    supportsEdit: false,
+    viewPerms: ['view.reports'],
+    editPerms: [],
+  },
+  {
+    id: 'audit',
+    label: 'سجل التدقيق',
+    description: 'متابعة سجل جميع العمليات والتعديلات داخل الحساب',
+    supportsEdit: false,
+    viewPerms: ['view.audit'],
+    editPerms: [],
+  },
+];
+
+export function getSectionAccessLevel(perms: PermissionKey[], sectionId: SectionId): SectionAccessLevel {
+  const section = SECTION_ACCESS_CONFIG.find((s) => s.id === sectionId);
+  if (!section) return 'hidden';
+  const set = new Set<PermissionKey>(perms);
+  if (section.supportsEdit && section.editPerms.some((p) => set.has(p))) return 'edit';
+  if (section.viewPerms.some((p) => set.has(p))) return 'view';
+  return 'hidden';
+}
+
+export function isSectionCustom(perms: PermissionKey[], sectionId: SectionId): boolean {
+  const section = SECTION_ACCESS_CONFIG.find((s) => s.id === sectionId);
+  if (!section) return false;
+  const level = getSectionAccessLevel(perms, sectionId);
+  if (level === 'hidden') return false;
+  const set = new Set<PermissionKey>(perms);
+  if (level === 'view') {
+    return section.viewPerms.some((p) => !set.has(p));
+  }
+  const expected = [...section.viewPerms, ...section.editPerms, ...(section.sharedEditPerms ?? [])];
+  return expected.some((p) => !set.has(p));
+}
+
+export function setSectionAccessLevel(
+  perms: PermissionKey[],
+  sectionId: SectionId,
+  level: SectionAccessLevel
+): PermissionKey[] {
+  const target = SECTION_ACCESS_CONFIG.find((s) => s.id === sectionId);
+  if (!target) return Array.from(new Set(perms));
+
+  const effectiveLevel: SectionAccessLevel = level === 'edit' && !target.supportsEdit ? 'view' : level;
+  const next = new Set<PermissionKey>(perms);
+
+  for (const p of target.viewPerms) next.delete(p);
+  for (const p of target.editPerms) next.delete(p);
+
+  if (effectiveLevel === 'view') {
+    for (const p of target.viewPerms) next.add(p);
+  } else if (effectiveLevel === 'edit') {
+    for (const p of target.viewPerms) next.add(p);
+    for (const p of target.editPerms) next.add(p);
+    for (const p of target.sharedEditPerms ?? []) next.add(p);
+  }
+
+  if (effectiveLevel !== 'edit' && target.sharedEditPerms?.length) {
+    const currentArr = Array.from(next);
+    for (const sharedPerm of target.sharedEditPerms) {
+      const stillNeeded = SECTION_ACCESS_CONFIG.some(
+        (other) =>
+          other.id !== target.id &&
+          other.sharedEditPerms?.includes(sharedPerm) &&
+          getSectionAccessLevel(currentArr, other.id) === 'edit'
+      );
+      if (!stillNeeded) {
+        next.delete(sharedPerm);
+      }
+    }
+  }
+
+  return Array.from(next);
+}
+
+export function applyAllSectionsLevel(level: SectionAccessLevel): PermissionKey[] {
+  if (level === 'hidden') return [];
+  let result: PermissionKey[] = [];
+  for (const section of SECTION_ACCESS_CONFIG) {
+    result = setSectionAccessLevel(result, section.id, level);
+  }
+  return result;
+}
+
+export function summarizeSectionAccess(perms: PermissionKey[]): {
+  editCount: number;
+  viewCount: number;
+  hiddenCount: number;
+  editLabels: string[];
+  viewLabels: string[];
+  hiddenLabels: string[];
+} {
+  const editLabels: string[] = [];
+  const viewLabels: string[] = [];
+  const hiddenLabels: string[] = [];
+  for (const section of SECTION_ACCESS_CONFIG) {
+    const level = getSectionAccessLevel(perms, section.id);
+    if (level === 'edit') editLabels.push(section.label);
+    else if (level === 'view') viewLabels.push(section.label);
+    else hiddenLabels.push(section.label);
+  }
+  return {
+    editCount: editLabels.length,
+    viewCount: viewLabels.length,
+    hiddenCount: hiddenLabels.length,
+    editLabels,
+    viewLabels,
+    hiddenLabels,
+  };
+}

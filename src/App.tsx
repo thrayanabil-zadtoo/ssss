@@ -6,6 +6,7 @@ import {
   Coins,
   FileSearch,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Plus,
@@ -28,10 +29,12 @@ import { ReportsView } from './components/ReportsView.tsx';
 import { SupervisorsView } from './components/SupervisorsView.tsx';
 import { CollectProfitModal, NewIncomingModal, NewOutgoingModal } from './components/TransactionModals.tsx';
 import { WalletsView } from './components/WalletsView.tsx';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { api, setActiveWorkspaceId, setAuthToken } from './lib/api.ts';
-import { auth } from './lib/firebase.ts';
+import { auth, db } from './lib/firebase.ts';
 import type { PrintableReportData } from './lib/exportUtils.ts';
+import { ALL_PERMISSION_KEYS, type PermissionKey } from './shared/permissions.ts';
 import { userHasPermission } from './shared/permissions_client.ts';
 import type {
   AppSettings,
@@ -49,10 +52,15 @@ const EMPTY_SUMMARY: DashboardSummary = {
   totalOpeningBalancePiasters: 0,
   totalIncomingPiasters: 0,
   totalOutgoingPiasters: 0,
+  totalOutgoingBankFeesPiasters: 0,
+  totalOutgoingBankFeesFromBalancePiasters: 0,
+  totalOutgoingBankFeesFromProfitPiasters: 0,
   totalAdjustmentsPiasters: 0,
   availableBookBalancePiasters: 0,
   netAvailableAfterProfitPiasters: 0,
+  grossProfitDuePiasters: 0,
   totalProfitDuePiasters: 0,
+  totalIncomingBankFeesPiasters: 0,
   totalBankFeesPiasters: 0,
   netProfitAfterBankFeesPiasters: 0,
   totalProfitCollectedPiasters: 0,
@@ -73,8 +81,60 @@ const EMPTY_SUMMARY: DashboardSummary = {
   },
 };
 
+const PAGE_ORDER: NavTarget['page'][] = [
+  'dashboard',
+  'incoming',
+  'outgoing',
+  'profits',
+  'wallets',
+  'reconciliation',
+  'reports',
+  'supervisors',
+  'audit',
+  'settings',
+];
+
+const VALID_PERM_SET = new Set<string>(ALL_PERMISSION_KEYS);
+
+function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
+  switch (page) {
+    case 'dashboard':
+      return userHasPermission(u, 'view.dashboard');
+    case 'incoming':
+      return userHasPermission(u, 'view.incoming');
+    case 'outgoing':
+      return userHasPermission(u, 'view.outgoing');
+    case 'profits':
+      return userHasPermission(u, 'view.profits');
+    case 'wallets':
+      return userHasPermission(u, 'view.wallets');
+    case 'reconciliation':
+      return (
+        userHasPermission(u, 'view.reconciliation') ||
+        userHasPermission(u, 'fin.reversal.create') ||
+        userHasPermission(u, 'fin.adjustment.approve')
+      );
+    case 'reports':
+      return userHasPermission(u, 'view.reports');
+    case 'supervisors':
+      return u.isSuperAdmin && u.accountScope === 'shared_main';
+    case 'audit':
+      return userHasPermission(u, 'view.audit');
+    case 'settings':
+      return u.isSuperAdmin && u.accountScope === 'shared_main';
+    default:
+      return false;
+  }
+}
+
+function getDefaultNavForUser(u: AuthUser): NavTarget {
+  const firstVisible = PAGE_ORDER.find((page) => isPageVisibleForUser(u, page));
+  return { page: firstVisible ?? 'dashboard' } as NavTarget;
+}
+
 export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
+  const [fbUid, setFbUid] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [nav, setNav] = useState<NavTarget>({ page: 'dashboard' });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -107,6 +167,7 @@ export default function App() {
       if (!active) return;
       if (!fbUser) {
         setAuthToken(null);
+        setFbUid(null);
         setUser(null);
         setAuthChecking(false);
         return;
@@ -115,10 +176,13 @@ export default function App() {
         setAuthToken(fbUser.uid);
         const res = await api.me();
         if (!active) return;
+        setFbUid(fbUser.uid);
         setUser(res.user);
+        setNav(getDefaultNavForUser(res.user));
       } catch {
         if (!active) return;
         setAuthToken(null);
+        setFbUid(null);
         setUser(null);
       } finally {
         if (active) setAuthChecking(false);
@@ -130,15 +194,60 @@ export default function App() {
     };
   }, []);
 
-  const getDefaultNavForUser = (u: AuthUser): NavTarget => {
-    if (userHasPermission(u, 'view.dashboard')) return { page: 'dashboard' };
-    if (userHasPermission(u, 'view.incoming') || userHasPermission(u, 'op.incoming.create')) return { page: 'incoming' };
-    if (userHasPermission(u, 'view.outgoing') || userHasPermission(u, 'op.outgoing.create')) return { page: 'outgoing' };
-    if (userHasPermission(u, 'view.profits')) return { page: 'profits' };
-    if (userHasPermission(u, 'view.wallets')) return { page: 'wallets' };
-    if (userHasPermission(u, 'view.reports')) return { page: 'reports' };
-    return { page: 'dashboard' };
-  };
+  // Live-sync current user's permissions and active status when updated by the Super Admin
+  useEffect(() => {
+    if (!fbUid) return;
+    const userRef = doc(db, 'users', fbUid);
+    const unsubscribe = onSnapshot(
+      userRef,
+      (snap) => {
+        if (!snap.exists()) {
+          void signOut(auth).catch(() => {});
+          setAuthToken(null);
+          setFbUid(null);
+          setUser(null);
+          return;
+        }
+        const d = snap.data() as Record<string, unknown>;
+        const isActive = Boolean(d.isActive);
+        if (!isActive) {
+          void signOut(auth).catch(() => {});
+          setAuthToken(null);
+          setFbUid(null);
+          setUser(null);
+          return;
+        }
+        const isSuperAdmin = Boolean(d.isSuperAdmin);
+        const nextPerms: PermissionKey[] = isSuperAdmin
+          ? [...ALL_PERMISSION_KEYS]
+          : Array.isArray(d.permissions)
+          ? (d.permissions.filter((p): p is PermissionKey => typeof p === 'string' && VALID_PERM_SET.has(p)))
+          : [];
+        const nextMustChange = Boolean(d.mustChangePassword);
+        const nextFullName = String(d.fullName || '');
+        const nextScope = d.accountScope === 'isolated_branch' ? 'isolated_branch' : 'shared_main';
+
+        setUser((prev) => {
+          if (!prev) return prev;
+          const prevKey = JSON.stringify([prev.isSuperAdmin, prev.mustChangePassword, prev.fullName, prev.accountScope, [...prev.permissions].sort()]);
+          const nextKey = JSON.stringify([isSuperAdmin, nextMustChange, nextFullName, nextScope, [...nextPerms].sort()]);
+          if (prevKey === nextKey) return prev;
+          return {
+            ...prev,
+            isSuperAdmin,
+            mustChangePassword: nextMustChange,
+            fullName: nextFullName,
+            accountScope: nextScope,
+            permissions: nextPerms,
+          };
+        });
+      },
+      () => {
+        // Ignore transient snapshot errors; explicit API calls still enforce permissions
+      }
+    );
+    return () => unsubscribe();
+  }, [fbUid]);
 
   const loadWorkspaceData = useCallback(async (activeUser: AuthUser) => {
     if (activeUser.mustChangePassword) return;
@@ -151,7 +260,37 @@ export default function App() {
         api.getSettings().then((r) => setSettings(r.settings)).catch(() => {})
       );
 
-      if (userHasPermission(activeUser, 'view.dashboard')) {
+      const canFetchDashboard = userHasPermission(activeUser, 'view.dashboard');
+      const canFetchWallets =
+        userHasPermission(activeUser, 'view.wallets') ||
+        userHasPermission(activeUser, 'view.reconciliation') ||
+        userHasPermission(activeUser, 'fin.reversal.create') ||
+        userHasPermission(activeUser, 'fin.adjustment.approve') ||
+        userHasPermission(activeUser, 'op.incoming.create') ||
+        userHasPermission(activeUser, 'op.outgoing.create') ||
+        userHasPermission(activeUser, 'op.profit.collect') ||
+        userHasPermission(activeUser, 'view.reports');
+      const canFetchIncoming =
+        userHasPermission(activeUser, 'view.incoming') ||
+        userHasPermission(activeUser, 'view.profits') ||
+        userHasPermission(activeUser, 'view.reports');
+      const canFetchOutgoing = userHasPermission(activeUser, 'view.outgoing') || userHasPermission(activeUser, 'view.reports');
+      const canFetchProfits =
+        userHasPermission(activeUser, 'view.profits') ||
+        userHasPermission(activeUser, 'view.reports') ||
+        userHasPermission(activeUser, 'fin.profits.view_totals');
+      const canFetchRecipients =
+        userHasPermission(activeUser, 'view.outgoing') ||
+        userHasPermission(activeUser, 'op.outgoing.create') ||
+        userHasPermission(activeUser, 'view.reports');
+      const canFetchAdjustments =
+        userHasPermission(activeUser, 'view.wallets') ||
+        userHasPermission(activeUser, 'view.reconciliation') ||
+        userHasPermission(activeUser, 'view.reports') ||
+        userHasPermission(activeUser, 'fin.reversal.create') ||
+        userHasPermission(activeUser, 'fin.adjustment.approve');
+
+      if (canFetchDashboard) {
         tasks.push(
           api.dashboard().then((r) => {
             setSummary(r.summary);
@@ -159,51 +298,52 @@ export default function App() {
             setSettings(r.settings);
           })
         );
+      } else if (!canFetchProfits) {
+        setSummary(EMPTY_SUMMARY);
+        setCanViewProfitTotals(false);
       }
 
-      if (
-        userHasPermission(activeUser, 'view.wallets') ||
-        userHasPermission(activeUser, 'op.incoming.create') ||
-        userHasPermission(activeUser, 'op.outgoing.create') ||
-        userHasPermission(activeUser, 'op.profit.collect') ||
-        userHasPermission(activeUser, 'view.reports')
-      ) {
+      if (canFetchWallets) {
         tasks.push(api.listWallets().then((r) => setWallets(r.wallets)));
+      } else {
+        setWallets([]);
       }
 
-      if (
-        userHasPermission(activeUser, 'view.incoming') ||
-        userHasPermission(activeUser, 'view.profits') ||
-        userHasPermission(activeUser, 'view.reports')
-      ) {
+      if (canFetchIncoming) {
         tasks.push(api.listIncoming().then((r) => setIncoming(r.transactions)));
+      } else {
+        setIncoming([]);
       }
 
-      if (userHasPermission(activeUser, 'view.outgoing') || userHasPermission(activeUser, 'view.reports')) {
+      if (canFetchOutgoing) {
         tasks.push(api.listOutgoing().then((r) => setOutgoing(r.transactions)));
+      } else if (!canFetchProfits) {
+        setOutgoing([]);
       }
 
-      if (userHasPermission(activeUser, 'view.profits') || userHasPermission(activeUser, 'view.reports') || userHasPermission(activeUser, 'fin.profits.view_totals')) {
+      if (canFetchProfits) {
         tasks.push(
           api.listProfits().then((r) => {
+            setOutgoing(r.outgoing);
             setCollections(r.collections);
             setSummary(r.summary);
             setCanViewProfitTotals(r.canViewTotals);
           })
         );
+      } else {
+        setCollections([]);
       }
 
-      if (userHasPermission(activeUser, 'view.outgoing') || userHasPermission(activeUser, 'op.outgoing.create') || userHasPermission(activeUser, 'view.reports')) {
+      if (canFetchRecipients) {
         tasks.push(api.listRecipients().then((r) => setRecipients(r.recipients)));
+      } else {
+        setRecipients([]);
       }
 
-      if (
-        userHasPermission(activeUser, 'view.wallets') ||
-        userHasPermission(activeUser, 'view.reports') ||
-        userHasPermission(activeUser, 'fin.reversal.create') ||
-        userHasPermission(activeUser, 'fin.adjustment.approve')
-      ) {
+      if (canFetchAdjustments) {
         tasks.push(api.listAdjustments().then((r) => setAdjustments(r.adjustments)));
+      } else {
+        setAdjustments([]);
       }
 
       await Promise.all(tasks);
@@ -215,6 +355,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!user || user.mustChangePassword) return;
+    if (!isPageVisibleForUser(user, nav.page)) {
+      const fallback = getDefaultNavForUser(user);
+      if (fallback.page !== nav.page) {
+        setNav(fallback);
+      }
+    }
+    if (!userHasPermission(user, 'op.incoming.create')) setShowNewIncoming(false);
+    if (!userHasPermission(user, 'op.outgoing.create')) setShowNewOutgoing(false);
+    if (!userHasPermission(user, 'op.profit.collect')) setShowCollectProfit(false);
+  }, [user, nav.page]);
+
+  useEffect(() => {
     if (user && !user.mustChangePassword) {
       loadWorkspaceData(user);
     }
@@ -223,6 +376,7 @@ export default function App() {
   const handleAuthenticated = (loggedUser: AuthUser) => {
     setActiveWorkspaceId(null);
     setInspectedBranch(null);
+    setFbUid(auth.currentUser?.uid ?? null);
     setUser(loggedUser);
     if (!loggedUser.mustChangePassword) {
       setNav(getDefaultNavForUser(loggedUser));
@@ -252,11 +406,14 @@ export default function App() {
     setActiveWorkspaceId(null);
     setInspectedBranch(null);
     setAuthToken(null);
+    setFbUid(null);
     setUser(null);
     setWallets([]);
     setIncoming([]);
     setOutgoing([]);
     setCollections([]);
+    setRecipients([]);
+    setAdjustments([]);
   };
 
   const handlePrintReport = (report: PrintableReportData) => {
@@ -284,48 +441,28 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
     visible: boolean;
   }[] = [
-    { page: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, visible: userHasPermission(user, 'view.dashboard') },
-    { page: 'incoming', label: 'تفاصيل الوارد', icon: ArrowDownLeft, visible: userHasPermission(user, 'view.incoming') },
-    { page: 'outgoing', label: 'تفاصيل الصادر', icon: ArrowUpRight, visible: userHasPermission(user, 'view.outgoing') },
-    { page: 'profits', label: 'الأرباح والتحصيل', icon: Coins, visible: userHasPermission(user, 'view.profits') },
-    { page: 'wallets', label: 'المحافظ والحسابات', icon: Wallet, visible: userHasPermission(user, 'view.wallets') },
-    {
-      page: 'reconciliation',
-      label: 'المطابقة والتسويات',
-      icon: Scale,
-      visible:
-        userHasPermission(user, 'view.wallets') ||
-        userHasPermission(user, 'fin.reversal.create') ||
-        userHasPermission(user, 'fin.adjustment.approve'),
-    },
-    { page: 'reports', label: 'التقارير والتصدير', icon: BarChart3, visible: userHasPermission(user, 'view.reports') },
-    {
-      page: 'supervisors',
-      label: 'إدارة المشرفين',
-      icon: Users,
-      visible:
-        user.accountScope === 'shared_main' &&
-        (userHasPermission(user, 'admin.users.create') ||
-          userHasPermission(user, 'admin.users.permissions') ||
-          userHasPermission(user, 'admin.users.toggle')),
-    },
-    { page: 'audit', label: 'سجل التدقيق', icon: FileSearch, visible: userHasPermission(user, 'view.audit') },
-    {
-      page: 'settings',
-      label: 'الإعدادات والنسخ',
-      icon: Settings,
-      visible: user.accountScope === 'shared_main' && (userHasPermission(user, 'admin.settings') || userHasPermission(user, 'admin.backups')),
-    },
+    { page: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, visible: isPageVisibleForUser(user, 'dashboard') },
+    { page: 'incoming', label: 'تفاصيل الوارد', icon: ArrowDownLeft, visible: isPageVisibleForUser(user, 'incoming') },
+    { page: 'outgoing', label: 'تفاصيل الصادر', icon: ArrowUpRight, visible: isPageVisibleForUser(user, 'outgoing') },
+    { page: 'profits', label: 'الأرباح والتحصيل', icon: Coins, visible: isPageVisibleForUser(user, 'profits') },
+    { page: 'wallets', label: 'المحافظ والحسابات', icon: Wallet, visible: isPageVisibleForUser(user, 'wallets') },
+    { page: 'reconciliation', label: 'المطابقة والتسويات', icon: Scale, visible: isPageVisibleForUser(user, 'reconciliation') },
+    { page: 'reports', label: 'التقارير والتصدير', icon: BarChart3, visible: isPageVisibleForUser(user, 'reports') },
+    { page: 'supervisors', label: 'إدارة المشرفين', icon: Users, visible: isPageVisibleForUser(user, 'supervisors') },
+    { page: 'audit', label: 'سجل التدقيق', icon: FileSearch, visible: isPageVisibleForUser(user, 'audit') },
+    { page: 'settings', label: 'الإعدادات والنسخ', icon: Settings, visible: isPageVisibleForUser(user, 'settings') },
   ];
 
   const visibleNavItems = navItems.filter((item) => item.visible);
-  const currentTitle = navItems.find((n) => n.page === nav.page)?.label || 'تحويلات';
+  const currentPageAllowed = isPageVisibleForUser(user, nav.page);
+  const currentTitle = currentPageAllowed ? navItems.find((n) => n.page === nav.page)?.label || 'تحويلات' : 'تحويلات';
 
   const canAddIncoming = userHasPermission(user, 'op.incoming.create');
   const canAddOutgoing = userHasPermission(user, 'op.outgoing.create');
   const canCollectProfit = userHasPermission(user, 'op.profit.collect');
 
   const navigateTo = (target: NavTarget) => {
+    if (!isPageVisibleForUser(user, target.page)) return;
     setNav(target);
     setMobileMenuOpen(false);
   };
@@ -374,7 +511,9 @@ export default function App() {
                   ? 'المدير العام'
                   : user.accountScope === 'isolated_branch'
                   ? 'حساب فرعي مستقل'
-                  : `${user.permissions.length} صلاحية`}
+                  : visibleNavItems.length === 0
+                  ? 'لا توجد أقسام متاحة'
+                  : `${visibleNavItems.length} أقسام متاحة`}
               </div>
             </div>
             <PWAInstallButton />
@@ -507,8 +646,20 @@ export default function App() {
               </div>
             )}
 
-            {loadingData && wallets.length === 0 && incoming.length === 0 ? (
+            {loadingData && wallets.length === 0 && incoming.length === 0 && visibleNavItems.length > 0 ? (
               <div className="py-16 text-center text-sm text-slate-500">جارٍ تحميل البيانات المحاسبية...</div>
+            ) : visibleNavItems.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-lg mx-auto my-8 space-y-3">
+                <div className="w-11 h-11 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <h2 className="text-base font-bold text-slate-900">لا توجد أقسام متاحة لحسابك حالياً</h2>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  جميع الأقسام محجوبة عن هذا الحساب في الوقت الحالي. يرجى التواصل مع المدير العام لتفعيل صلاحيات المشاهدة أو التعديل المطلوبة.
+                </p>
+              </div>
+            ) : !currentPageAllowed ? (
+              <div className="py-16 text-center text-sm text-slate-500">جارٍ التحويل إلى القسم المتاح...</div>
             ) : (
               <>
                 {nav.page === 'dashboard' && (
@@ -550,6 +701,7 @@ export default function App() {
                     user={user}
                     summary={summary}
                     incoming={incoming}
+                    outgoing={outgoing}
                     collections={collections}
                     wallets={wallets}
                     canViewTotals={canViewProfitTotals}
@@ -616,7 +768,7 @@ export default function App() {
       </div>
 
       {/* Transaction Modals */}
-      {showNewIncoming && (
+      {showNewIncoming && canAddIncoming && (
         <NewIncomingModal
           user={user}
           wallets={wallets}
@@ -626,7 +778,7 @@ export default function App() {
         />
       )}
 
-      {showNewOutgoing && (
+      {showNewOutgoing && canAddOutgoing && (
         <NewOutgoingModal
           user={user}
           wallets={wallets}
@@ -637,7 +789,7 @@ export default function App() {
         />
       )}
 
-      {showCollectProfit && (
+      {showCollectProfit && canCollectProfit && (
         <CollectProfitModal
           wallets={wallets}
           uncollectedProfitPiasters={summary.uncollectedProfitPiasters}

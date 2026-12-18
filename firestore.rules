@@ -61,6 +61,26 @@ service cloud.firestore {
       );
     }
 
+    function canReadWorkspaceBalances() {
+      return hasAnyPerm([
+        'view.dashboard',
+        'view.profits',
+        'view.wallets',
+        'view.reconciliation',
+        'view.reports',
+        'fin.profits.view_totals',
+        'fin.reversal.create',
+        'fin.adjustment.approve',
+        'fin.wallets.manage',
+        'op.incoming.create',
+        'op.incoming.approve',
+        'op.outgoing.create',
+        'op.outgoing.approve',
+        'op.profit.collect',
+        'admin.backups'
+      ]);
+    }
+
     function validChannel(ch) {
       return ch in ['instapay', 'vodafone_cash', 'orange_cash', 'etisalat_cash', 'bank_account', 'usdt', 'other'];
     }
@@ -205,7 +225,7 @@ service cloud.firestore {
 
     function isValidOutgoingTx(d) {
       return d.keys().hasAll(['id', 'workspaceId', 'txCode', 'entryKind', 'reversedTxId', 'reversalReason', 'hasReversal', 'amountPiasters', 'txDateCairo', 'recipientName', 'recipientPhone', 'channel', 'walletId', 'walletName', 'referenceNumber', 'attachmentData', 'notes', 'status', 'walletBalanceBeforePiasters', 'walletBalanceAfterPiasters', 'totalBalanceBeforePiasters', 'totalBalanceAfterPiasters', 'cumulativeIncomingAtTxPiasters', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
-        && d.keys().hasOnly(['id', 'workspaceId', 'txCode', 'entryKind', 'reversedTxId', 'reversalReason', 'hasReversal', 'amountPiasters', 'txDateCairo', 'recipientName', 'recipientPhone', 'channel', 'walletId', 'walletName', 'referenceNumber', 'attachmentData', 'notes', 'status', 'walletBalanceBeforePiasters', 'walletBalanceAfterPiasters', 'totalBalanceBeforePiasters', 'totalBalanceAfterPiasters', 'cumulativeIncomingAtTxPiasters', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'txCode', 'entryKind', 'reversedTxId', 'reversalReason', 'hasReversal', 'amountPiasters', 'bankFeePiasters', 'bankFeeSource', 'txDateCairo', 'recipientName', 'recipientPhone', 'channel', 'walletId', 'walletName', 'referenceNumber', 'attachmentData', 'notes', 'status', 'walletBalanceBeforePiasters', 'walletBalanceAfterPiasters', 'totalBalanceBeforePiasters', 'totalBalanceAfterPiasters', 'cumulativeIncomingAtTxPiasters', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'approvedByUserId', 'approvedByUsername', 'approvedAtCairo'])
         && d.id is int && d.id >= 1
         && d.workspaceId is int && d.workspaceId >= 1
         && d.txCode is string && d.txCode.size() >= 1 && d.txCode.size() <= 40
@@ -214,6 +234,8 @@ service cloud.firestore {
         && validNullableString(d.reversalReason, 300)
         && d.hasReversal is bool
         && d.amountPiasters is int
+        && (!('bankFeePiasters' in d) || d.bankFeePiasters is int)
+        && (!('bankFeeSource' in d) || d.bankFeeSource in ['balance', 'profit'])
         && d.txDateCairo is string && d.txDateCairo.size() >= 1 && d.txDateCairo.size() <= 32
         && d.recipientName is string && d.recipientName.size() >= 1 && d.recipientName.size() <= 120
         && d.recipientPhone is string && d.recipientPhone.size() <= 64
@@ -410,8 +432,8 @@ service cloud.firestore {
         && wsDocId != 'ws_1';
 
       match /wallets/{walletDocId} {
-        allow get: if isValidId(walletDocId) && canAccessWorkspace(wsDocId);
-        allow list: if canAccessWorkspace(wsDocId);
+        allow get: if isValidId(walletDocId) && canAccessWorkspace(wsDocId) && canReadWorkspaceBalances();
+        allow list: if canAccessWorkspace(wsDocId) && canReadWorkspaceBalances();
         allow create: if isValidId(walletDocId)
           && isValidWallet(incoming())
           && ('ws_' + string(incoming().workspaceId)) == wsDocId
@@ -436,8 +458,11 @@ service cloud.firestore {
       }
 
       match /recipients/{recipientDocId} {
-        allow get: if isValidId(recipientDocId) && canAccessWorkspace(wsDocId);
-        allow list: if canAccessWorkspace(wsDocId);
+        allow get: if isValidId(recipientDocId)
+          && canAccessWorkspace(wsDocId)
+          && hasAnyPerm(['view.outgoing', 'view.reports', 'op.outgoing.create', 'op.recipient.manage', 'admin.backups']);
+        allow list: if canAccessWorkspace(wsDocId)
+          && hasAnyPerm(['view.outgoing', 'view.reports', 'op.outgoing.create', 'op.recipient.manage', 'admin.backups']);
         allow create: if isValidId(recipientDocId)
           && canAccessWorkspace(wsDocId)
           && hasAnyPerm(['op.recipient.manage', 'op.outgoing.create'])
@@ -455,9 +480,9 @@ service cloud.firestore {
       match /incomingTransactions/{txDocId} {
         allow get: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['view.incoming', 'view.dashboard', 'view.profits', 'view.wallets', 'view.reports']);
+          && (hasPerm('view.incoming') || canReadWorkspaceBalances());
         allow list: if canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['view.incoming', 'view.dashboard', 'view.profits', 'view.wallets', 'view.reports']);
+          && (hasPerm('view.incoming') || canReadWorkspaceBalances());
         allow create: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
           && hasAnyPerm(['op.incoming.create', 'fin.reversal.create'])
@@ -485,9 +510,9 @@ service cloud.firestore {
       match /outgoingTransactions/{txDocId} {
         allow get: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['view.outgoing', 'view.dashboard', 'view.wallets', 'view.reports']);
+          && (hasPerm('view.outgoing') || canReadWorkspaceBalances());
         allow list: if canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['view.outgoing', 'view.dashboard', 'view.wallets', 'view.reports']);
+          && (hasPerm('view.outgoing') || canReadWorkspaceBalances());
         allow create: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
           && hasAnyPerm(['op.outgoing.create', 'fin.reversal.create'])
@@ -505,6 +530,16 @@ service cloud.firestore {
           && (
             isSuperAdmin()
             || (existing().status == 'pending' && incoming().status == 'approved' && hasPerm('op.outgoing.approve'))
+            || (
+              existing().entryKind == 'normal'
+              && !existing().hasReversal
+              && (!('bankFeePiasters' in incoming()) || incoming().bankFeePiasters >= 0)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['bankFeePiasters', 'bankFeeSource', 'walletBalanceAfterPiasters', 'totalBalanceAfterPiasters'])
+              && (
+                hasAnyPerm(['op.outgoing.approve', 'fin.tx.correct'])
+                || (existing().status == 'pending' && hasPerm('op.outgoing.create'))
+              )
+            )
             || (existing().entryKind == 'normal' && !existing().hasReversal && hasPerm('fin.reversal.create') && incoming().diff(existing()).affectedKeys().hasOnly(['hasReversal']))
           );
         allow delete: if isValidId(txDocId) && isSuperAdmin();
@@ -513,9 +548,9 @@ service cloud.firestore {
       match /profitCollections/{colDocId} {
         allow get: if isValidId(colDocId)
           && canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['view.profits', 'view.dashboard', 'view.wallets', 'view.reports', 'fin.profits.view_totals']);
+          && canReadWorkspaceBalances();
         allow list: if canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['view.profits', 'view.dashboard', 'view.wallets', 'view.reports', 'fin.profits.view_totals']);
+          && canReadWorkspaceBalances();
         allow create: if isValidId(colDocId)
           && canAccessWorkspace(wsDocId)
           && hasPerm('op.profit.collect')
@@ -528,9 +563,9 @@ service cloud.firestore {
       match /reconciliationAdjustments/{adjDocId} {
         allow get: if isValidId(adjDocId)
           && canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['view.wallets', 'view.dashboard', 'view.reports', 'fin.reversal.create', 'fin.adjustment.approve']);
+          && canReadWorkspaceBalances();
         allow list: if canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['view.wallets', 'view.dashboard', 'view.reports', 'fin.reversal.create', 'fin.adjustment.approve']);
+          && canReadWorkspaceBalances();
         allow create: if isValidId(adjDocId)
           && canAccessWorkspace(wsDocId)
           && hasPerm('fin.reversal.create')
@@ -552,8 +587,8 @@ service cloud.firestore {
       }
 
       match /auditLogs/{logDocId} {
-        allow get: if isValidId(logDocId) && canAccessWorkspace(wsDocId) && hasPerm('view.audit');
-        allow list: if canAccessWorkspace(wsDocId) && hasPerm('view.audit');
+        allow get: if isValidId(logDocId) && canAccessWorkspace(wsDocId) && hasAnyPerm(['view.audit', 'admin.backups']);
+        allow list: if canAccessWorkspace(wsDocId) && hasAnyPerm(['view.audit', 'admin.backups']);
         allow create: if isValidId(logDocId)
           && canAccessWorkspace(wsDocId)
           && isValidAuditLog(incoming())

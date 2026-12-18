@@ -165,6 +165,8 @@
         "reversalReason": { "type": ["string", "null"], "maxLength": 300 },
         "hasReversal": { "type": "boolean" },
         "amountPiasters": { "type": "integer" },
+        "bankFeePiasters": { "type": "integer", "description": "Bank fee in piasters debited from the wallet and charged to either the main balance or profit." },
+        "bankFeeSource": { "type": "string", "enum": ["balance", "profit"], "description": "Whether the outgoing bank fee is deducted from the main balance (balance) or from earned profit (profit)." },
         "txDateCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
         "recipientName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "recipientPhone": { "type": "string", "maxLength": 64 },

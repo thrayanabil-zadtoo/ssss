@@ -362,7 +362,14 @@ async function fetchRawOutgoing(workspaceId: number): Promise<OutgoingTransactio
   try {
     const q = query(collection(db, path), orderBy('id', 'desc'), limit(500));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as OutgoingTransaction);
+    return snap.docs.map((d) => {
+      const data = d.data() as any;
+      return {
+        ...data,
+        bankFeePiasters: Number(data.bankFeePiasters || 0),
+        bankFeeSource: data.bankFeeSource === 'profit' ? 'profit' : 'balance',
+      } as OutgoingTransaction;
+    });
   } catch (err) {
     throwWrapped(err, OperationType.LIST, path);
   }
@@ -413,20 +420,29 @@ function computeWalletsWithStats(
     const totalIncomingPiasters = inc
       .filter((t) => t.walletId === wid && t.status === 'approved')
       .reduce((acc, t) => acc + t.amountPiasters, 0);
-    const totalOutgoingPiasters = out
-      .filter((t) => t.walletId === wid && t.status === 'approved')
-      .reduce((acc, t) => acc + t.amountPiasters, 0);
+    const walletApprovedOut = out.filter((t) => t.walletId === wid && t.status === 'approved');
+    const totalOutgoingPiasters = walletApprovedOut.reduce((acc, t) => acc + t.amountPiasters, 0);
+    const totalOutgoingBankFeesFromBalancePiasters = walletApprovedOut
+      .filter((t) => t.bankFeeSource !== 'profit')
+      .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
+    const totalOutgoingBankFeesFromProfitPiasters = walletApprovedOut
+      .filter((t) => t.bankFeeSource === 'profit')
+      .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
+    const totalOutgoingBankFeesPiasters =
+      totalOutgoingBankFeesFromBalancePiasters + totalOutgoingBankFeesFromProfitPiasters;
     const totalAdjustmentsPiasters = adj
       .filter((a) => a.walletId === wid && a.status === 'approved')
       .reduce((acc, a) => acc + a.adjustmentPiasters, 0);
-    const totalProfitDuePiasters = inc
+    const grossProfitDuePiasters = inc
       .filter((t) => t.walletId === wid && t.status === 'approved')
       .reduce((acc, t) => acc + t.profitPiasters, 0);
+    const totalProfitDuePiasters = grossProfitDuePiasters - totalOutgoingBankFeesFromProfitPiasters;
     const collectedProfitPiasters = cols
       .filter((c) => c.walletId === wid)
       .reduce((acc, c) => acc + c.amountPiasters, 0);
     const opening = Number(w.openingBalancePiasters || 0);
-    const bookBalancePiasters = opening + totalIncomingPiasters - totalOutgoingPiasters + totalAdjustmentsPiasters;
+    const bookBalancePiasters =
+      opening + totalIncomingPiasters - totalOutgoingPiasters - totalOutgoingBankFeesPiasters + totalAdjustmentsPiasters;
     return {
       id: wid,
       workspaceId: Number(w.workspaceId || 1),
@@ -438,8 +454,12 @@ function computeWalletsWithStats(
       openingBalancePiasters: opening,
       totalIncomingPiasters,
       totalOutgoingPiasters,
+      totalOutgoingBankFeesPiasters,
+      totalOutgoingBankFeesFromBalancePiasters,
+      totalOutgoingBankFeesFromProfitPiasters,
       totalAdjustmentsPiasters,
       bookBalancePiasters,
+      grossProfitDuePiasters,
       totalProfitDuePiasters,
       netBalanceAfterProfitPiasters: bookBalancePiasters - totalProfitDuePiasters,
       collectedProfitPiasters,
@@ -467,13 +487,30 @@ function computeSummaryFromData(
 
   const totalIncomingPiasters = approvedInc.reduce((a, t) => a + t.amountPiasters, 0);
   const totalOutgoingPiasters = approvedOut.reduce((a, t) => a + t.amountPiasters, 0);
+  const approvedOutProfitFees = approvedOut.filter((t) => t.bankFeeSource === 'profit');
+  const totalOutgoingBankFeesFromBalancePiasters = approvedOut
+    .filter((t) => t.bankFeeSource !== 'profit')
+    .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+  const totalOutgoingBankFeesFromProfitPiasters = approvedOutProfitFees.reduce(
+    (a, t) => a + Number(t.bankFeePiasters || 0),
+    0
+  );
+  const totalOutgoingBankFeesPiasters =
+    totalOutgoingBankFeesFromBalancePiasters + totalOutgoingBankFeesFromProfitPiasters;
   const totalAdjustmentsPiasters = approvedAdj.reduce((a, t) => a + t.adjustmentPiasters, 0);
   const availableBookBalancePiasters =
-    totalOpeningBalancePiasters + totalIncomingPiasters - totalOutgoingPiasters + totalAdjustmentsPiasters;
+    totalOpeningBalancePiasters +
+    totalIncomingPiasters -
+    totalOutgoingPiasters -
+    totalOutgoingBankFeesPiasters +
+    totalAdjustmentsPiasters;
 
-  const totalProfitDuePiasters = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
-  const totalBankFeesPiasters = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
-  const netProfitAfterBankFeesPiasters = totalProfitDuePiasters - totalBankFeesPiasters;
+  const grossProfitDuePiasters = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
+  const totalProfitDuePiasters = grossProfitDuePiasters - totalOutgoingBankFeesFromProfitPiasters;
+  const totalIncomingBankFeesPiasters = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+  const totalBankFeesPiasters = totalIncomingBankFeesPiasters + totalOutgoingBankFeesPiasters;
+  const netProfitAfterBankFeesPiasters =
+    grossProfitDuePiasters - totalIncomingBankFeesPiasters - totalOutgoingBankFeesFromProfitPiasters;
   const netAvailableAfterProfitPiasters = availableBookBalancePiasters - totalProfitDuePiasters;
   const totalProfitCollectedPiasters = cols.reduce((a, c) => a + c.amountPiasters, 0);
   const uncollectedProfitPiasters = totalProfitDuePiasters - totalProfitCollectedPiasters;
@@ -485,10 +522,15 @@ function computeSummaryFromData(
     totalOpeningBalancePiasters,
     totalIncomingPiasters,
     totalOutgoingPiasters,
+    totalOutgoingBankFeesPiasters,
+    totalOutgoingBankFeesFromBalancePiasters,
+    totalOutgoingBankFeesFromProfitPiasters,
     totalAdjustmentsPiasters,
     availableBookBalancePiasters,
     netAvailableAfterProfitPiasters,
+    grossProfitDuePiasters,
     totalProfitDuePiasters,
+    totalIncomingBankFeesPiasters,
     totalBankFeesPiasters,
     netProfitAfterBankFeesPiasters,
     totalProfitCollectedPiasters,
@@ -500,15 +542,27 @@ function computeSummaryFromData(
     pendingOutgoingCount: out.filter((t) => t.status === 'pending').length,
     pendingAdjustmentsCount: adj.filter((a) => a.status === 'pending').length,
     profitStats: {
-      todayProfitPiasters: approvedInc
-        .filter((t) => t.txDateCairo.slice(0, 10) === cairoDate)
-        .reduce((a, t) => a + t.profitPiasters, 0),
-      monthProfitPiasters: approvedInc
-        .filter((t) => t.txDateCairo.slice(0, 7) === monthPrefix)
-        .reduce((a, t) => a + t.profitPiasters, 0),
-      yearProfitPiasters: approvedInc
-        .filter((t) => t.txDateCairo.slice(0, 4) === yearPrefix)
-        .reduce((a, t) => a + t.profitPiasters, 0),
+      todayProfitPiasters:
+        approvedInc
+          .filter((t) => t.txDateCairo.slice(0, 10) === cairoDate)
+          .reduce((a, t) => a + t.profitPiasters, 0) -
+        approvedOutProfitFees
+          .filter((t) => t.txDateCairo.slice(0, 10) === cairoDate)
+          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0),
+      monthProfitPiasters:
+        approvedInc
+          .filter((t) => t.txDateCairo.slice(0, 7) === monthPrefix)
+          .reduce((a, t) => a + t.profitPiasters, 0) -
+        approvedOutProfitFees
+          .filter((t) => t.txDateCairo.slice(0, 7) === monthPrefix)
+          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0),
+      yearProfitPiasters:
+        approvedInc
+          .filter((t) => t.txDateCairo.slice(0, 4) === yearPrefix)
+          .reduce((a, t) => a + t.profitPiasters, 0) -
+        approvedOutProfitFees
+          .filter((t) => t.txDateCairo.slice(0, 4) === yearPrefix)
+          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0),
       percentageCount: normalApprovedInc.filter((t) => t.profitMethod === 'percentage').length,
       fixedCount: normalApprovedInc.filter((t) => t.profitMethod === 'fixed').length,
       noneCount: normalApprovedInc.filter((t) => t.profitMethod === 'none').length,
@@ -783,7 +837,9 @@ export const firestoreApi = {
       ? wallets
       : wallets.map((w) => ({
           ...w,
+          grossProfitDuePiasters: 0,
           totalProfitDuePiasters: 0,
+          totalOutgoingBankFeesFromProfitPiasters: 0,
           netBalanceAfterProfitPiasters: w.bookBalancePiasters,
         }));
 
@@ -793,7 +849,10 @@ export const firestoreApi = {
         : {
             ...summary,
             netAvailableAfterProfitPiasters: 0,
+            grossProfitDuePiasters: 0,
             totalProfitDuePiasters: 0,
+            totalOutgoingBankFeesFromProfitPiasters: 0,
+            totalIncomingBankFeesPiasters: 0,
             totalBankFeesPiasters: 0,
             netProfitAfterBankFeesPiasters: 0,
             totalProfitCollectedPiasters: 0,
@@ -1385,6 +1444,8 @@ export const firestoreApi = {
     body: {
       idempotencyKey?: string;
       amountPiasters: number;
+      bankFeePiasters?: number;
+      bankFeeSource?: 'balance' | 'profit';
       txDateCairo?: string;
       recipientName: string;
       recipientPhone?: string;
@@ -1404,6 +1465,11 @@ export const firestoreApi = {
     if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
       throw new BusinessError('مبلغ التحويل الصادر يجب أن يكون أكبر من صفر');
     }
+    const bankFeePiasters = body.bankFeePiasters === undefined ? 0 : Math.round(Number(body.bankFeePiasters));
+    if (!Number.isInteger(bankFeePiasters) || bankFeePiasters < 0) {
+      throw new BusinessError('عمولة البنك يجب أن تكون رقماً صحيحاً أكبر من أو يساوي صفر');
+    }
+    const bankFeeSource: 'balance' | 'profit' = body.bankFeeSource === 'profit' ? 'profit' : 'balance';
     const recipientName = (body.recipientName || '').trim().slice(0, 120);
     if (!recipientName) throw new BusinessError('اسم المستلم مطلوب');
     if (!VALID_CHANNELS.includes(body.channel)) throw new BusinessError('وسيلة التحويل غير صالحة');
@@ -1426,9 +1492,14 @@ export const firestoreApi = {
     if (!wallet || !wallet.isActive) {
       throw new BusinessError('المحفظة أو الحساب المصدر غير متاح');
     }
-    if (body.amountPiasters > wallet.bookBalancePiasters) {
+    const totalDeduction = body.amountPiasters + bankFeePiasters;
+    if (totalDeduction > wallet.bookBalancePiasters) {
+      const neededLabel =
+        bankFeePiasters > 0
+          ? `إجمالي المطلوب خصمه (${(body.amountPiasters / 100).toLocaleString('en-US')} + عمولة البنك ${(bankFeePiasters / 100).toLocaleString('en-US')} = ${(totalDeduction / 100).toLocaleString('en-US')} ج.م)`
+          : `المبلغ المطلوب (${(body.amountPiasters / 100).toLocaleString('en-US')} ج.م)`;
       throw new BusinessError(
-        `رصيد الحساب "${wallet.name}" غير كافٍ. الرصيد المتاح حالياً ${(wallet.bookBalancePiasters / 100).toLocaleString('en-US')} ج.م`
+        `رصيد الحساب "${wallet.name}" غير كافٍ. ${neededLabel} يتجاوز الرصيد المتاح حالياً (${(wallet.bookBalancePiasters / 100).toLocaleString('en-US')} ج.م)`
       );
     }
 
@@ -1439,9 +1510,9 @@ export const firestoreApi = {
     const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
 
     const walletBefore = status === 'approved' ? wallet.bookBalancePiasters : null;
-    const walletAfter = status === 'approved' && walletBefore !== null ? walletBefore - body.amountPiasters : null;
+    const walletAfter = status === 'approved' && walletBefore !== null ? walletBefore - totalDeduction : null;
     const totalBefore = status === 'approved' ? summaryBefore.availableBookBalancePiasters : null;
-    const totalAfter = status === 'approved' && totalBefore !== null ? totalBefore - body.amountPiasters : null;
+    const totalAfter = status === 'approved' && totalBefore !== null ? totalBefore - totalDeduction : null;
     const nowCairo = getCairoNow().cairoDisplay;
     const txDateCairo = (body.txDateCairo || nowCairo).slice(0, 32);
     const wsRef = doc(db, 'workspaces', wsKey);
@@ -1460,6 +1531,8 @@ export const firestoreApi = {
           reversalReason: null,
           hasReversal: false,
           amountPiasters: body.amountPiasters,
+          bankFeePiasters,
+          bankFeeSource,
           txDateCairo,
           recipientName,
           recipientPhone: (body.recipientPhone || '').trim().slice(0, 64),
@@ -1493,7 +1566,14 @@ export const firestoreApi = {
         actionType: status === 'approved' ? 'outgoing.create_approved' : 'outgoing.create_pending',
         targetType: 'outgoing_transaction',
         targetRef: created.txCode,
-        after: { amountPiasters: created.amountPiasters, recipientName, walletId: wallet.id, status },
+        after: {
+          amountPiasters: created.amountPiasters,
+          bankFeePiasters: created.bankFeePiasters,
+          bankFeeSource: created.bankFeeSource,
+          recipientName,
+          walletId: wallet.id,
+          status,
+        },
       });
       return { transaction: created };
     } catch (err) {
@@ -1520,20 +1600,28 @@ export const firestoreApi = {
     const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
     const wallet = wallets.find((w) => w.id === existing.walletId);
     const walletBefore = wallet ? wallet.bookBalancePiasters : 0;
-    if (existing.amountPiasters > walletBefore) {
+    const bankFee = Number(existing.bankFeePiasters || 0);
+    const totalDeduction = existing.amountPiasters + bankFee;
+    if (totalDeduction > walletBefore) {
+      const neededLabel =
+        bankFee > 0
+          ? `المبلغ + عمولة البنك (${(totalDeduction / 100).toLocaleString('en-US')} ج.م)`
+          : `المبلغ المطلوب (${(existing.amountPiasters / 100).toLocaleString('en-US')} ج.م)`;
       throw new BusinessError(
-        `لا يمكن اعتماد التحويل؛ الرصيد المتاح في المحفظة (${(walletBefore / 100).toLocaleString('en-US')} ج.م) أقل من المبلغ المطلوب`
+        `لا يمكن اعتماد التحويل؛ الرصيد المتاح في المحفظة (${(walletBefore / 100).toLocaleString('en-US')} ج.م) أقل من ${neededLabel}`
       );
     }
     const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
-    const walletAfter = walletBefore - existing.amountPiasters;
+    const walletAfter = walletBefore - totalDeduction;
     const totalBefore = summaryBefore.availableBookBalancePiasters;
-    const totalAfter = totalBefore - existing.amountPiasters;
+    const totalAfter = totalBefore - totalDeduction;
     const nowCairo = getCairoNow().cairoDisplay;
 
     const updated: OutgoingTransaction & { workspaceId: number } = {
       ...(existing as any),
       workspaceId: wsId,
+      bankFeePiasters: bankFee,
+      bankFeeSource: existing.bankFeeSource === 'profit' ? 'profit' : 'balance',
       status: 'approved',
       walletBalanceBeforePiasters: walletBefore,
       walletBalanceAfterPiasters: walletAfter,
@@ -1555,9 +1643,104 @@ export const firestoreApi = {
         targetType: 'outgoing_transaction',
         targetRef: existing.txCode,
         before: { status: 'pending' },
-        after: { status: 'approved', walletBalanceAfterPiasters: walletAfter },
+        after: { status: 'approved', bankFeePiasters: bankFee, walletBalanceAfterPiasters: walletAfter },
       });
       return { transaction: updated };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/outgoingTransactions/${id}`);
+    }
+  },
+
+  async editOutgoingBankFee(
+    requestedWsId: number | null,
+    id: number,
+    body: {
+      bankFeePiasters: number;
+      bankFeeSource: 'balance' | 'profit';
+      reason?: string;
+    }
+  ): Promise<{ transaction: OutgoingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.outgoing.create', 'op.outgoing.approve', 'fin.tx.correct']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    const newBankFee = Math.round(Number(body.bankFeePiasters));
+    if (!Number.isInteger(newBankFee) || newBankFee < 0) {
+      throw new BusinessError('عمولة البنك يجب أن تكون رقماً صحيحاً أكبر من أو يساوي صفر');
+    }
+    const newSource: 'balance' | 'profit' = body.bankFeeSource === 'profit' ? 'profit' : 'balance';
+    const cleanReason = (body.reason || '').trim().slice(0, 300) || 'تعديل عمولة البنك وجهة الخصم';
+
+    const [rawWallets, inc, out, adj, cols] = await Promise.all([
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+    ]);
+    const existing = out.find((t) => t.id === id);
+    if (!existing) throw new BusinessError('التحويل الصادر غير موجود', 404);
+    if (existing.entryKind !== 'normal' || existing.hasReversal) {
+      throw new BusinessError('لا يمكن تعديل عمولة البنك لتحويل معكوس أو قيد عكسي');
+    }
+    if (
+      existing.status === 'approved' &&
+      !userHasPermission(actor, 'op.outgoing.approve') &&
+      !userHasPermission(actor, 'fin.tx.correct')
+    ) {
+      throw new BusinessError('ليس لديك صلاحية تعديل عمولة البنك لتحويل معتمد', 403);
+    }
+
+    const oldBankFee = Number(existing.bankFeePiasters || 0);
+    const oldSource: 'balance' | 'profit' = existing.bankFeeSource === 'profit' ? 'profit' : 'balance';
+    const feeDelta = newBankFee - oldBankFee;
+
+    if (existing.status === 'approved' && feeDelta > 0) {
+      const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+      const wallet = wallets.find((w) => w.id === existing.walletId);
+      const currentBook = wallet ? wallet.bookBalancePiasters : 0;
+      if (feeDelta > currentBook) {
+        throw new BusinessError(
+          `رصيد الحساب "${existing.walletName}" (${(currentBook / 100).toLocaleString('en-US')} ج.م) لا يكفي لزيادة عمولة البنك بمقدار ${(feeDelta / 100).toLocaleString('en-US')} ج.م`
+        );
+      }
+    }
+
+    const patch: Record<string, any> = {
+      bankFeePiasters: newBankFee,
+      bankFeeSource: newSource,
+    };
+    if (existing.status === 'approved') {
+      if (existing.walletBalanceBeforePiasters !== null) {
+        patch.walletBalanceAfterPiasters = existing.walletBalanceBeforePiasters - (existing.amountPiasters + newBankFee);
+      }
+      if (existing.totalBalanceBeforePiasters !== null) {
+        patch.totalBalanceAfterPiasters = existing.totalBalanceBeforePiasters - (existing.amountPiasters + newBankFee);
+      }
+    }
+
+    try {
+      await updateDoc(doc(db, 'workspaces', wsKey, 'outgoingTransactions', String(id)), patch);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'outgoing.edit_bank_fee',
+        targetType: 'outgoing_transaction',
+        targetRef: existing.txCode,
+        before: { bankFeePiasters: oldBankFee, bankFeeSource: oldSource },
+        after: { bankFeePiasters: newBankFee, bankFeeSource: newSource },
+        reason: cleanReason,
+      });
+      return {
+        transaction: {
+          ...existing,
+          ...patch,
+          bankFeePiasters: newBankFee,
+          bankFeeSource: newSource,
+        },
+      };
     } catch (err) {
       throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/outgoingTransactions/${id}`);
     }
@@ -1592,10 +1775,12 @@ export const firestoreApi = {
     const wallet = wallets.find((w) => w.id === orig.walletId);
     const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
     const revAmount = -orig.amountPiasters;
+    const revBankFee = -Number(orig.bankFeePiasters || 0);
+    const revTotal = revAmount + revBankFee;
     const walletBefore = wallet ? wallet.bookBalancePiasters : 0;
-    const walletAfter = walletBefore - revAmount;
+    const walletAfter = walletBefore - revTotal;
     const totalBefore = summaryBefore.availableBookBalancePiasters;
-    const totalAfter = totalBefore - revAmount;
+    const totalAfter = totalBefore - revTotal;
     const nowCairo = getCairoNow().cairoDisplay;
     const wsRef = doc(db, 'workspaces', wsKey);
 
@@ -1613,6 +1798,8 @@ export const firestoreApi = {
           reversalReason: cleanReason,
           hasReversal: false,
           amountPiasters: revAmount,
+          bankFeePiasters: revBankFee,
+          bankFeeSource: orig.bankFeeSource === 'profit' ? 'profit' : 'balance',
           txDateCairo: nowCairo,
           recipientName: orig.recipientName,
           recipientPhone: orig.recipientPhone,
@@ -1647,7 +1834,12 @@ export const firestoreApi = {
         actionType: 'outgoing.reverse',
         targetType: 'outgoing_transaction',
         targetRef: orig.txCode,
-        after: { reversalCode: created.txCode, amountPiasters: revAmount },
+        after: {
+          reversalCode: created.txCode,
+          amountPiasters: revAmount,
+          bankFeePiasters: revBankFee,
+          bankFeeSource: created.bankFeeSource,
+        },
         reason: cleanReason,
       });
       return { transaction: created };
@@ -1659,6 +1851,7 @@ export const firestoreApi = {
   async listProfits(requestedWsId: number | null): Promise<{
     summary: DashboardSummary;
     incoming: IncomingTransaction[];
+    outgoing: OutgoingTransaction[];
     collections: ProfitCollection[];
     canViewTotals: boolean;
   }> {
@@ -1676,6 +1869,7 @@ export const firestoreApi = {
     const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
     const summary = computeSummaryFromData(wallets, inc, out, adj, cols);
     inc.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
+    out.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
     cols.sort((a, b) => (b.collectedAtCairo !== a.collectedAtCairo ? b.collectedAtCairo.localeCompare(a.collectedAtCairo) : b.id - a.id));
 
     return {
@@ -1684,7 +1878,10 @@ export const firestoreApi = {
         : {
             ...summary,
             netAvailableAfterProfitPiasters: 0,
+            grossProfitDuePiasters: 0,
             totalProfitDuePiasters: 0,
+            totalOutgoingBankFeesFromProfitPiasters: 0,
+            totalIncomingBankFeesPiasters: 0,
             totalBankFeesPiasters: 0,
             netProfitAfterBankFeesPiasters: 0,
             totalProfitCollectedPiasters: 0,
@@ -1692,6 +1889,7 @@ export const firestoreApi = {
             overCollectedWarning: false,
           },
       incoming: inc,
+      outgoing: out,
       collections: cols,
       canViewTotals,
     };
@@ -1768,6 +1966,9 @@ export const firestoreApi = {
     const actor = await getCurrentActorDoc();
     assertPerm(actor, [
       'view.wallets',
+      'view.reconciliation',
+      'fin.reversal.create',
+      'fin.adjustment.approve',
       'op.incoming.create',
       'op.outgoing.create',
       'op.profit.collect',
@@ -1788,7 +1989,9 @@ export const firestoreApi = {
         ? computed
         : computed.map((w) => ({
             ...w,
+            grossProfitDuePiasters: 0,
             totalProfitDuePiasters: 0,
+            totalOutgoingBankFeesFromProfitPiasters: 0,
             netBalanceAfterProfitPiasters: w.bookBalancePiasters,
           })),
     };
@@ -1855,8 +2058,12 @@ export const firestoreApi = {
           ...created,
           totalIncomingPiasters: 0,
           totalOutgoingPiasters: 0,
+          totalOutgoingBankFeesPiasters: 0,
+          totalOutgoingBankFeesFromBalancePiasters: 0,
+          totalOutgoingBankFeesFromProfitPiasters: 0,
           totalAdjustmentsPiasters: 0,
           bookBalancePiasters: created.openingBalancePiasters,
+          grossProfitDuePiasters: 0,
           totalProfitDuePiasters: 0,
           netBalanceAfterProfitPiasters: created.openingBalancePiasters,
           collectedProfitPiasters: 0,
@@ -2054,7 +2261,7 @@ export const firestoreApi = {
 
   async listAdjustments(requestedWsId: number | null): Promise<{ adjustments: ReconciliationAdjustment[] }> {
     const actor = await getCurrentActorDoc();
-    assertPerm(actor, ['view.wallets', 'view.reports', 'fin.reversal.create', 'fin.adjustment.approve']);
+    assertPerm(actor, ['view.wallets', 'view.reconciliation', 'view.reports', 'fin.reversal.create', 'fin.adjustment.approve']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const rows = await fetchRawAdjustments(wsId);
     rows.sort((a, b) => b.id - a.id);
@@ -2289,12 +2496,13 @@ export const firestoreApi = {
     }
 
     const validSet = new Set<string>(ALL_PERMISSION_KEYS);
-    let requestedPerms = Array.isArray(body.permissions)
-      ? body.permissions.filter((p) => validSet.has(p))
-      : [];
-    if (accountScope === 'isolated_branch') {
-      requestedPerms = requestedPerms.filter((p) => !p.startsWith('admin.'));
-    }
+    const requestedPerms = Array.from(
+      new Set(
+        (Array.isArray(body.permissions) ? body.permissions : []).filter(
+          (p): p is PermissionKey => validSet.has(p) && !p.startsWith('admin.')
+        )
+      )
+    );
 
     // Create Firebase Auth account on isolated secondary app so Super Admin session stays signed in
     const secAppName = `sup-creator-${Date.now()}`;
@@ -2407,10 +2615,13 @@ export const firestoreApi = {
       throw new BusinessError('صلاحيات المدير الرئيسي ثابتة ولا يمكن تقليصها');
     }
     const validSet = new Set<string>(ALL_PERMISSION_KEYS);
-    let cleanPerms = Array.isArray(permissions) ? permissions.filter((p) => validSet.has(p)) : [];
-    if (targetData.accountScope === 'isolated_branch') {
-      cleanPerms = cleanPerms.filter((p) => !p.startsWith('admin.'));
-    }
+    const cleanPerms = Array.from(
+      new Set(
+        (Array.isArray(permissions) ? permissions : []).filter(
+          (p): p is PermissionKey => validSet.has(p) && !p.startsWith('admin.')
+        )
+      )
+    );
 
     try {
       await updateDoc(doc(db, 'users', targetSnap.id), { permissions: cleanPerms });

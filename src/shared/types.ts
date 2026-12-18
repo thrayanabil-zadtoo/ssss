@@ -3,6 +3,7 @@ import type { PermissionKey } from './permissions.ts';
 export type WalletType = 'instapay' | 'vodafone_cash' | 'orange_cash' | 'etisalat_cash' | 'bank_account' | 'usdt' | 'other';
 export type TransferChannel = WalletType;
 export type ProfitMethod = 'percentage' | 'fixed' | 'none';
+export type BankFeeSource = 'balance' | 'profit';
 export type TxStatus = 'approved' | 'pending';
 export type AccountScope = 'shared_main' | 'isolated_branch';
 
@@ -20,6 +21,11 @@ export const PROFIT_METHOD_LABELS: Record<ProfitMethod, string> = {
   percentage: 'نسبة مئوية',
   fixed: 'مبلغ ربح ثابت',
   none: 'بدون ربح',
+};
+
+export const BANK_FEE_SOURCE_LABELS: Record<BankFeeSource, string> = {
+  balance: 'الرصيد الأساسي',
+  profit: 'الربح',
 };
 
 export interface AuthUser {
@@ -48,8 +54,12 @@ export interface WalletRecord {
   openingBalancePiasters: number;
   totalIncomingPiasters: number;
   totalOutgoingPiasters: number;
+  totalOutgoingBankFeesPiasters: number;
+  totalOutgoingBankFeesFromBalancePiasters: number;
+  totalOutgoingBankFeesFromProfitPiasters: number;
   totalAdjustmentsPiasters: number;
   bookBalancePiasters: number;
+  grossProfitDuePiasters: number;
   totalProfitDuePiasters: number;
   netBalanceAfterProfitPiasters: number;
   collectedProfitPiasters: number;
@@ -104,6 +114,8 @@ export interface OutgoingTransaction {
   reversedTxId: number | null;
   reversalReason: string | null;
   amountPiasters: number;
+  bankFeePiasters: number;
+  bankFeeSource: BankFeeSource;
   txDateCairo: string;
   recipientName: string;
   recipientPhone: string;
@@ -201,7 +213,12 @@ export interface DashboardSummary {
   totalAdjustmentsPiasters: number;
   availableBookBalancePiasters: number;
   netAvailableAfterProfitPiasters: number;
+  grossProfitDuePiasters: number;
   totalProfitDuePiasters: number;
+  totalIncomingBankFeesPiasters: number;
+  totalOutgoingBankFeesPiasters: number;
+  totalOutgoingBankFeesFromBalancePiasters: number;
+  totalOutgoingBankFeesFromProfitPiasters: number;
   totalBankFeesPiasters: number;
   netProfitAfterBankFeesPiasters: number;
   totalProfitCollectedPiasters: number;

@@ -83,7 +83,9 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
           <div>
             <h2 className="text-base font-bold text-slate-900">المطابقة المالية وتسوية الأرصدة</h2>
             <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-              أدخل الرصيد الفعلي الظاهر في كل محفظة أو حساب بنكي لمقارنته بالرصيد المسجل بالحساب (شامل العمولة لأغراض المطابقة الفعلية). لا يقوم البرنامج بتعديل الأرصدة تلقائياً؛ بل ينشئ قيد تسوية مستقل بعد مراجعتك واعتمادك.
+              {canCreateAdj
+                ? 'أدخل الرصيد الفعلي الظاهر في كل محفظة أو حساب بنكي لمقارنته بالرصيد المسجل بالحساب (شامل العمولة ومخصوماً منه عمولات البنك على الصادر لأغراض المطابقة الفعلية). لا يقوم البرنامج بتعديل الأرصدة تلقائياً؛ بل ينشئ قيد تسوية مستقل بعد مراجعتك واعتمادك.'
+                : 'وضع المشاهدة فقط — يمكنك الاطلاع على الأرصدة المسجلة وسجل قيود التسويات والمطابقات دون إنشاء تسويات جديدة.'}
             </p>
           </div>
         </div>
@@ -99,9 +101,9 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
               <tr>
                 <th className="text-right font-medium px-4 py-3">الحساب / المحفظة</th>
                 <th className="text-right font-medium px-4 py-3">المسجل بالحساب (شامل العمولة)</th>
-                <th className="text-right font-medium px-4 py-3">الرصيد الفعلي المدخل</th>
-                <th className="text-right font-medium px-4 py-3">الفرق (الفعلي - المسجل)</th>
-                <th className="text-right font-medium px-4 py-3">سبب التسوية (عند وجود فرق)</th>
+                {canCreateAdj && <th className="text-right font-medium px-4 py-3">الرصيد الفعلي المدخل</th>}
+                {canCreateAdj && <th className="text-right font-medium px-4 py-3">الفرق (الفعلي - المسجل)</th>}
+                {canCreateAdj && <th className="text-right font-medium px-4 py-3">سبب التسوية (عند وجود فرق)</th>}
                 {canCreateAdj && <th className="text-right font-medium px-4 py-3">تسجيل تسوية</th>}
               </tr>
             </thead>
@@ -115,36 +117,40 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                   <tr key={w.id}>
                     <td className="px-4 py-3 font-semibold text-slate-900">{w.name}</td>
                     <td className="px-4 py-3 font-mono-num font-bold text-slate-900">{formatPiasters(w.bookBalancePiasters)}</td>
-                    <td className="px-4 py-3">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={rawVal}
-                        onChange={(e) => setActualInputs((prev) => ({ ...prev, [w.id]: e.target.value }))}
-                        placeholder="أدخل الفعلي..."
-                        className="w-36 px-3 py-1.5 text-sm font-mono-num border border-slate-300 rounded-lg"
-                      />
-                    </td>
-                    <td className="px-4 py-3 font-mono-num font-bold">
-                      {diff === null ? (
-                        <span className="text-slate-400">—</span>
-                      ) : diff === 0 ? (
-                        <span className="text-emerald-700">متطابق (0 ج.م)</span>
-                      ) : (
-                        <span className={diff > 0 ? 'text-emerald-700' : 'text-rose-700'}>
-                          {diff > 0 ? `+${formatPiasters(diff)}` : formatPiasters(diff)}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <input
-                        type="text"
-                        value={reasons[w.id] ?? ''}
-                        onChange={(e) => setReasons((prev) => ({ ...prev, [w.id]: e.target.value }))}
-                        placeholder="سبب الفرق أو التسوية..."
-                        className="w-52 px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
-                      />
-                    </td>
+                    {canCreateAdj && (
+                      <>
+                        <td className="px-4 py-3">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={rawVal}
+                            onChange={(e) => setActualInputs((prev) => ({ ...prev, [w.id]: e.target.value }))}
+                            placeholder="أدخل الفعلي..."
+                            className="w-36 px-3 py-1.5 text-sm font-mono-num border border-slate-300 rounded-lg"
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-mono-num font-bold">
+                          {diff === null ? (
+                            <span className="text-slate-400">—</span>
+                          ) : diff === 0 ? (
+                            <span className="text-emerald-700">متطابق (0 ج.م)</span>
+                          ) : (
+                            <span className={diff > 0 ? 'text-emerald-700' : 'text-rose-700'}>
+                              {diff > 0 ? `+${formatPiasters(diff)}` : formatPiasters(diff)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <input
+                            type="text"
+                            value={reasons[w.id] ?? ''}
+                            onChange={(e) => setReasons((prev) => ({ ...prev, [w.id]: e.target.value }))}
+                            placeholder="سبب الفرق أو التسوية..."
+                            className="w-52 px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                          />
+                        </td>
+                      </>
+                    )}
                     {canCreateAdj && (
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2">

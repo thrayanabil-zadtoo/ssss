@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileText, Image as ImageIcon, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, FileText, Image as ImageIcon, Pencil, RotateCcw, X } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
   calculatePercentageProfit,
@@ -11,10 +11,12 @@ import {
 } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
+  BANK_FEE_SOURCE_LABELS,
   CHANNEL_LABELS,
   PROFIT_METHOD_LABELS,
   type AppSettings,
   type AuthUser,
+  type BankFeeSource,
   type IncomingTransaction,
   type OutgoingTransaction,
   type ProfitMethod,
@@ -546,6 +548,8 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
   const [idempotencyKey] = useState(() => crypto.randomUUID());
 
   const [amountStr, setAmountStr] = useState('');
+  const [bankFeeStr, setBankFeeStr] = useState('');
+  const [bankFeeSource, setBankFeeSource] = useState<BankFeeSource>('balance');
   const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
   const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
   const [channel, setChannel] = useState<TransferChannel>('instapay');
@@ -558,22 +562,45 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
   const [submitting, setSubmitting] = useState(false);
 
   const amountPiasters = parseEgpToPiasters(amountStr);
+  const bankFeePiasters = bankFeeStr.trim() ? parseEgpToPiasters(bankFeeStr) : 0;
+  const validAmount = Number.isInteger(amountPiasters) && amountPiasters > 0 ? amountPiasters : 0;
+  const validBankFee = Number.isInteger(bankFeePiasters) && bankFeePiasters >= 0 ? bankFeePiasters : 0;
+  const totalWalletDeduction = validAmount + validBankFee;
+  const mainBalanceDeduction = validAmount + (bankFeeSource === 'balance' ? validBankFee : 0);
+
   const selectedWallet = wallets.find((w) => w.id === walletId);
   const availablePiasters = selectedWallet?.bookBalancePiasters ?? 0;
+  const prevBankFees = selectedWallet?.totalOutgoingBankFeesPiasters ?? 0;
+  const prevBankFeesFromBalance = selectedWallet?.totalOutgoingBankFeesFromBalancePiasters ?? prevBankFees;
+  const prevBankFeesFromProfit = selectedWallet?.totalOutgoingBankFeesFromProfitPiasters ?? 0;
+  const grossBalanceBeforeDeductions = availablePiasters + prevBankFees;
+  const commissionPiasters = canViewProfitTotals ? selectedWallet?.totalProfitDuePiasters ?? 0 : 0;
+  const commissionAfterPiasters = commissionPiasters - (bankFeeSource === 'profit' ? validBankFee : 0);
   const netAfterProfitPiasters = selectedWallet?.netBalanceAfterProfitPiasters ?? availablePiasters;
-  const insufficient = Number.isInteger(amountPiasters) && amountPiasters > availablePiasters;
+  const afterMainBalancePiasters = canViewProfitTotals
+    ? netAfterProfitPiasters - mainBalanceDeduction
+    : availablePiasters - totalWalletDeduction;
+  const totalWorkspaceProfit = useMemo(
+    () => (canViewProfitTotals ? wallets.reduce((acc, w) => acc + w.totalProfitDuePiasters, 0) : 0),
+    [wallets, canViewProfitTotals]
+  );
+  const insufficient = totalWalletDeduction > 0 && totalWalletDeduction > availablePiasters;
   const exceedsNetAfterProfit =
     canViewProfitTotals &&
-    Number.isInteger(amountPiasters) &&
-    amountPiasters > 0 &&
+    mainBalanceDeduction > 0 &&
     !insufficient &&
-    amountPiasters > netAfterProfitPiasters;
+    mainBalanceDeduction > netAfterProfitPiasters;
+  const exceedsProfit = canViewProfitTotals && bankFeeSource === 'profit' && validBankFee > totalWorkspaceProfit;
 
   const goToReview = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!Number.isInteger(amountPiasters) || amountPiasters <= 0) {
       setError('يرجى إدخال مبلغ تحويل صحيح أكبر من صفر');
+      return;
+    }
+    if (!Number.isInteger(bankFeePiasters) || bankFeePiasters < 0) {
+      setError('يرجى إدخال عمولة بنك صحيحة (رقم أكبر من أو يساوي صفر)');
       return;
     }
     if (!recipientName.trim()) {
@@ -584,8 +611,12 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
       setError('يرجى اختيار الحساب المصدر للتحويل');
       return;
     }
-    if (amountPiasters > availablePiasters) {
-      setError(`الرصيد المتاح في "${selectedWallet?.name}" (${formatPiasters(availablePiasters)}) غير كافٍ لتنفيذ التحويل`);
+    if (totalWalletDeduction > availablePiasters) {
+      setError(
+        validBankFee > 0
+          ? `إجمالي المطلوب سحبه من المحفظة (${formatPiasters(validAmount)} + عمولة البنك ${formatPiasters(validBankFee)} = ${formatPiasters(totalWalletDeduction)}) يتجاوز رصيد "${selectedWallet?.name}" المتاح (${formatPiasters(availablePiasters)})`
+          : `الرصيد المتاح في "${selectedWallet?.name}" (${formatPiasters(availablePiasters)}) غير كافٍ لتنفيذ التحويل`
+      );
       return;
     }
     setStep('review');
@@ -598,6 +629,8 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
       await api.createOutgoing({
         idempotencyKey,
         amountPiasters,
+        bankFeePiasters: validBankFee,
+        bankFeeSource,
         txDateCairo: txDateCairo.trim() || undefined,
         recipientName: recipientName.trim(),
         recipientPhone: recipientPhone.trim(),
@@ -623,7 +656,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
           <div>
             <h2 className="text-lg font-bold text-slate-900">تسجيل تحويل صادر جديد</h2>
-            <p className="text-xs text-slate-500 mt-0.5">يُخصم من رصيد الحساب المحدد ولا يؤثر على إجمالي الوارد أو أرباحه</p>
+            <p className="text-xs text-slate-500 mt-0.5">يُخصم المبلغ من رصيد الحساب المحدد، ويمكنك اختيار خصم عمولة البنك من الرصيد الأساسي أو من الربح المستحق</p>
           </div>
           <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer" aria-label="إغلاق">
             <X className="w-5 h-5" />
@@ -677,14 +710,20 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                 />
                 {insufficient && (
                   <p className="text-xs text-rose-600 mt-1">
-                    يتجاوز رصيد الحساب المتاح ({formatPiasters(availablePiasters)})
+                    {validBankFee > 0
+                      ? `إجمالي السحب من المحفظة (${formatPiasters(totalWalletDeduction)}) يتجاوز رصيد الحساب المتاح (${formatPiasters(availablePiasters)})`
+                      : `يتجاوز رصيد الحساب المتاح (${formatPiasters(availablePiasters)})`}
                   </p>
                 )}
                 {exceedsNetAfterProfit && (
                   <p className="text-xs text-amber-700 mt-1.5 flex items-start gap-1">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                     <span>
-                      تنبيه: المبلغ يتجاوز الصافي بعد خصم العمولة ({formatPiasters(netAfterProfitPiasters)}) وسيتم السحب من رصيد العمولة المستحقة.
+                      تنبيه:{' '}
+                      {bankFeeSource === 'balance' && validBankFee > 0
+                        ? 'إجمالي المخصوم من الرصيد الأساسي (المبلغ + عمولة البنك)'
+                        : 'المبلغ المحول'}{' '}
+                      يتجاوز الرصيد المتاح بعد الخصومات ({formatPiasters(netAfterProfitPiasters)}) وسيتم السحب من رصيد العمولة المستحقة.
                     </span>
                   </p>
                 )}
@@ -701,17 +740,23 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                     <option key={w.id} value={w.id}>
                       {w.name}
                       {w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} —{' '}
-                      {canViewProfitTotals ? 'الرصيد المتاح بعد العمولة' : 'الرصيد المتاح'}: {formatPiasters(w.netBalanceAfterProfitPiasters)}
+                      {canViewProfitTotals ? 'الرصيد المتاح بعد الخصومات' : 'الرصيد المتاح'}: {formatPiasters(w.netBalanceAfterProfitPiasters)}
                     </option>
                   ))}
                 </select>
                 {canViewProfitTotals && selectedWallet && (
                   <p className="text-xs text-slate-500 mt-1">
-                    الرصيد المتاح بعد خصم العمولة:{' '}
+                    الرصيد المتاح بعد الخصومات:{' '}
                     <strong className={`font-mono-num ${netAfterProfitPiasters < 0 ? 'text-amber-700' : 'text-teal-700'}`}>
                       {formatPiasters(netAfterProfitPiasters)}
                     </strong>{' '}
-                    (العمولة المستحقة: <span className="font-mono-num">{formatPiasters(selectedWallet.totalProfitDuePiasters)}</span>)
+                    (العمولة: <span className="font-mono-num">{formatPiasters(selectedWallet.totalProfitDuePiasters)}</span>
+                    {prevBankFees !== 0 && (
+                      <>
+                        {' · '}خصم البنك: <span className="font-mono-num text-amber-700">{formatPiasters(prevBankFees)}</span>
+                      </>
+                    )}
+                    )
                   </p>
                 )}
               </div>
@@ -798,6 +843,182 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
               )}
             </div>
 
+            {/* Bank Fee Section & Live Balance Breakdown */}
+            <div className="border border-amber-200 bg-amber-50/40 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900">قسم البنك — عمولة البنك</h3>
+                <span className={`text-[11px] font-medium ${bankFeeSource === 'profit' ? 'text-indigo-800' : 'text-amber-800'}`}>
+                  {bankFeeSource === 'profit'
+                    ? 'تُخصم من الربح المستحق دون المساس بالرصيد الأساسي'
+                    : 'تُخصم من الرصيد الأساسي والرصيد الإجمالي'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    عمولة البنك (جنيه مصري — رقم فقط، اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={bankFeeStr}
+                    onChange={(e) => {
+                      const normalized = e.target.value
+                        .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+                        .replace(/[,٫]/g, '.')
+                        .replace(/[^0-9.]/g, '')
+                        .replace(/(\..*)\./g, '$1');
+                      setBankFeeStr(normalized);
+                    }}
+                    placeholder="0"
+                    dir="ltr"
+                    className="w-full px-3.5 py-2 text-sm font-mono-num text-right bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">خصم عمولة البنك من:</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBankFeeSource('balance')}
+                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        bankFeeSource === 'balance'
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {BANK_FEE_SOURCE_LABELS.balance}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBankFeeSource('profit')}
+                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        bankFeeSource === 'profit'
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {BANK_FEE_SOURCE_LABELS.profit}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className={`grid grid-cols-1 ${canViewProfitTotals ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-2.5 text-xs`}>
+                <div className="bg-white border border-slate-200 rounded-lg px-3 py-2">
+                  <div className="text-slate-500">قيمة الرصيد (قبل الخصومات)</div>
+                  <div className="text-sm font-bold font-mono-num text-slate-900 mt-0.5">
+                    {formatPiasters(grossBalanceBeforeDeductions)}
+                  </div>
+                </div>
+                <div className="bg-white border border-amber-200/80 rounded-lg px-3 py-2">
+                  <div className="text-slate-500">خصومات البنك</div>
+                  <div className="text-sm font-bold font-mono-num text-amber-700 mt-0.5">
+                    {formatPiasters(prevBankFees + validBankFee)}
+                  </div>
+                  {(prevBankFees !== 0 || validBankFee > 0) && (
+                    <div className="text-[11px] text-slate-500 font-mono-num mt-0.5">
+                      {canViewProfitTotals && (prevBankFeesFromProfit !== 0 || (bankFeeSource === 'profit' && validBankFee > 0))
+                        ? `من الرصيد: ${formatPiasters(prevBankFeesFromBalance + (bankFeeSource === 'balance' ? validBankFee : 0))} · من الربح: ${formatPiasters(prevBankFeesFromProfit + (bankFeeSource === 'profit' ? validBankFee : 0))}`
+                        : `سابقة: ${formatPiasters(prevBankFees)} + حالية: ${formatPiasters(validBankFee)}`}
+                    </div>
+                  )}
+                </div>
+                {canViewProfitTotals && (
+                  <div className="bg-white border border-indigo-200/80 rounded-lg px-3 py-2">
+                    <div className="text-slate-500">خصومات العمولة (الربح المتبقي)</div>
+                    <div className="text-sm font-bold font-mono-num text-indigo-700 mt-0.5">
+                      {formatPiasters(commissionAfterPiasters)}
+                    </div>
+                    {bankFeeSource === 'profit' && validBankFee > 0 && (
+                      <div className="text-[11px] text-slate-500 font-mono-num mt-0.5">
+                        قبل: {formatPiasters(commissionPiasters)} ({`-${formatPiasters(validBankFee)}`})
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <div className="bg-white border border-slate-200 rounded-lg px-3 py-2">
+                  <div className="text-slate-500">المبلغ المحول</div>
+                  <div className="text-sm font-bold font-mono-num text-rose-700 mt-0.5">
+                    {formatPiasters(validAmount)}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-lg px-3 py-2">
+                  <div className="text-slate-500">عمولة البنك (هذه العملية)</div>
+                  <div className="text-sm font-bold font-mono-num text-amber-700 mt-0.5">
+                    {formatPiasters(validBankFee)}
+                  </div>
+                  <div className={`text-[11px] mt-0.5 font-medium ${bankFeeSource === 'profit' ? 'text-indigo-700' : 'text-slate-500'}`}>
+                    من {BANK_FEE_SOURCE_LABELS[bankFeeSource]}
+                  </div>
+                </div>
+                <div className="bg-white border border-rose-200 rounded-lg px-3 py-2">
+                  <div className="text-slate-500">المخصوم من الرصيد الأساسي</div>
+                  <div className="text-sm font-bold font-mono-num text-slate-900 mt-0.5">
+                    {formatPiasters(mainBalanceDeduction)}
+                  </div>
+                  {bankFeeSource === 'profit' && validBankFee > 0 && (
+                    <div className="text-[11px] text-slate-500 font-mono-num mt-0.5">
+                      إجمالي السحب من المحفظة: {formatPiasters(totalWalletDeduction)}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-600">
+                  {canViewProfitTotals ? 'الرصيد المتاح بعد الخصومات قبل التحويل:' : 'الرصيد المتاح قبل التحويل:'}{' '}
+                  <strong className="font-mono-num text-slate-900">
+                    {formatPiasters(canViewProfitTotals ? netAfterProfitPiasters : availablePiasters)}
+                  </strong>
+                </span>
+                <span className="text-slate-600">
+                  ← {canViewProfitTotals ? 'بعد التحويل:' : 'الرصيد بعد التحويل:'}{' '}
+                  <strong
+                    className={`font-mono-num text-sm ${
+                      insufficient
+                        ? 'text-rose-700'
+                        : canViewProfitTotals && afterMainBalancePiasters < 0
+                        ? 'text-amber-700'
+                        : canViewProfitTotals
+                        ? 'text-teal-700'
+                        : 'text-slate-900'
+                    }`}
+                  >
+                    {formatPiasters(afterMainBalancePiasters)}
+                  </strong>
+                </span>
+              </div>
+
+              {canViewProfitTotals && bankFeeSource === 'profit' && (
+                <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-indigo-900">
+                    إجمالي الربح المستحق قبل/بعد:
+                  </span>
+                  <span className="font-mono-num text-indigo-950">
+                    {formatPiasters(totalWorkspaceProfit)} ←{' '}
+                    <strong className={totalWorkspaceProfit - validBankFee < 0 ? 'text-rose-700' : 'text-indigo-700'}>
+                      {formatPiasters(totalWorkspaceProfit - validBankFee)}
+                    </strong>
+                  </span>
+                </div>
+              )}
+
+              {exceedsProfit && (
+                <div className="p-2.5 rounded-lg bg-amber-100/70 border border-amber-300 text-amber-900 text-xs flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700" />
+                  <span>
+                    تنبيه: عمولة البنك ({formatPiasters(validBankFee)}) تتجاوز إجمالي الربح المستحق حالياً ({formatPiasters(totalWorkspaceProfit)})، وسيظهر صافي الربح بالسالب مؤقتاً (يمكنك المتابعة بحرية).
+                  </span>
+                </div>
+              )}
+            </div>
+
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1.5">ملاحظات</label>
               <textarea
@@ -827,10 +1048,25 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
 
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3 text-sm">
               <h3 className="font-bold text-slate-900">مراجعة التحويل الصادر</h3>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
                   <span className="text-slate-500 block text-xs">المبلغ المحول</span>
                   <span className="font-bold text-rose-700 font-mono-num text-base">{formatPiasters(amountPiasters)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">
+                    عمولة البنك (من {BANK_FEE_SOURCE_LABELS[bankFeeSource]})
+                  </span>
+                  <span className="font-bold text-amber-700 font-mono-num text-base">{formatPiasters(validBankFee)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-xs">المخصوم من الرصيد الأساسي</span>
+                  <span className="font-bold text-slate-900 font-mono-num text-base">{formatPiasters(mainBalanceDeduction)}</span>
+                  {bankFeeSource === 'profit' && validBankFee > 0 && (
+                    <span className="block text-[11px] text-slate-500 font-mono-num">
+                      سحب المحفظة: {formatPiasters(totalWalletDeduction)}
+                    </span>
+                  )}
                 </div>
                 <div>
                   <span className="text-slate-500 block text-xs">المستلم</span>
@@ -838,36 +1074,68 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({ user, wallet
                 </div>
                 <div>
                   <span className="text-slate-500 block text-xs">
-                    {canViewProfitTotals ? 'الرصيد المتاح بعد العمولة (قبل التحويل)' : 'الرصيد المتاح (قبل التحويل)'}
+                    {canViewProfitTotals ? 'الرصيد المتاح بعد الخصومات (قبل)' : 'الرصيد المتاح (قبل التحويل)'}
                   </span>
                   <span className={`font-mono-num ${canViewProfitTotals ? 'text-teal-700' : 'text-slate-700'}`}>
-                    {formatPiasters(netAfterProfitPiasters)}
+                    {formatPiasters(canViewProfitTotals ? netAfterProfitPiasters : availablePiasters)}
                   </span>
                 </div>
                 <div>
                   <span className="text-slate-500 block text-xs">
-                    {canViewProfitTotals ? 'الرصيد المتاح بعد العمولة (بعد التحويل)' : 'الرصيد المتاح (بعد التحويل)'}
+                    {canViewProfitTotals ? 'الرصيد المتاح بعد الخصومات (بعد)' : 'الرصيد المتاح (بعد التحويل)'}
                   </span>
                   <span
                     className={`font-mono-num font-bold ${
-                      canViewProfitTotals && netAfterProfitPiasters - amountPiasters < 0
+                      canViewProfitTotals && afterMainBalancePiasters < 0
                         ? 'text-amber-700'
                         : canViewProfitTotals
                         ? 'text-teal-700'
                         : 'text-slate-900'
                     }`}
                   >
-                    {formatPiasters(netAfterProfitPiasters - amountPiasters)}
+                    {formatPiasters(afterMainBalancePiasters)}
                   </span>
                 </div>
               </div>
+              <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                  قيمة الرصيد (قبل الخصومات): <strong className="font-mono-num text-slate-900">{formatPiasters(grossBalanceBeforeDeductions)}</strong>
+                </span>
+                <span>
+                  · إجمالي خصومات البنك: <strong className="font-mono-num text-amber-700">{formatPiasters(prevBankFees + validBankFee)}</strong>
+                </span>
+                {canViewProfitTotals && (
+                  <span>
+                    · خصومات العمولة: <strong className="font-mono-num text-indigo-700">{formatPiasters(commissionAfterPiasters)}</strong>
+                  </span>
+                )}
+              </div>
+              {canViewProfitTotals && bankFeeSource === 'profit' && validBankFee > 0 && (
+                <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg px-3 py-2 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-2">
+                  <span>إجمالي الربح المستحق (قبل ← بعد):</span>
+                  <strong className={`font-mono-num ${totalWorkspaceProfit - validBankFee < 0 ? 'text-rose-700' : 'text-indigo-700'}`}>
+                    {formatPiasters(totalWorkspaceProfit)} ← {formatPiasters(totalWorkspaceProfit - validBankFee)}
+                  </strong>
+                </div>
+              )}
               {exceedsNetAfterProfit && (
                 <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs">
-                  تنبيه: المبلغ يتجاوز الرصيد المتاح بعد خصم العمولة ({formatPiasters(netAfterProfitPiasters)}) وسيتم السحب من رصيد العمولة المستحقة.
+                  تنبيه:{' '}
+                  {bankFeeSource === 'balance' && validBankFee > 0
+                    ? 'إجمالي المخصوم من الرصيد الأساسي (المبلغ + عمولة البنك)'
+                    : 'المبلغ المحول'}{' '}
+                  يتجاوز الرصيد المتاح بعد الخصومات ({formatPiasters(netAfterProfitPiasters)}) وسيتم السحب من رصيد العمولة المستحقة.
+                </div>
+              )}
+              {exceedsProfit && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+                  تنبيه: عمولة البنك ({formatPiasters(validBankFee)}) تتجاوز إجمالي الربح المستحق حالياً ({formatPiasters(totalWorkspaceProfit)})، وسيظهر صافي الربح بالسالب مؤقتاً.
                 </div>
               )}
               <div className="text-xs text-slate-600 border-t border-slate-200 pt-2.5">
-                تنبيه محاسبي: يخفض هذا التحويل الرصيد المتاح فقط ولا يخفض إجمالي الوارد أو أرباح عمليات الوارد السابقة.
+                {validBankFee > 0 && bankFeeSource === 'profit'
+                  ? `تنبيه محاسبي: يُخصم المبلغ المحول (${formatPiasters(validAmount)}) من الرصيد الأساسي، بينما تُخصم عمولة البنك (${formatPiasters(validBankFee)}) من الربح المستحق (إجمالي السحب الفعلي من المحفظة ${formatPiasters(totalWalletDeduction)}) دون خفض إجمالي الوارد.`
+                  : `تنبيه محاسبي: يخفض هذا التحويل ${validBankFee > 0 ? 'مع عمولة البنك ' : ''}الرصيد الأساسي فقط ولا يخفض إجمالي الوارد أو أرباح عمليات الوارد السابقة.`}
               </div>
             </div>
 
@@ -1424,19 +1692,47 @@ interface OutgoingDetailModalProps {
   tx: OutgoingTransaction;
   allOutgoing: OutgoingTransaction[];
   user: AuthUser;
+  initialMode?: 'view' | 'editBankFee';
   onClose: () => void;
   onUpdated: () => void;
 }
 
-export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({ tx, allOutgoing, user, onClose, onUpdated }) => {
-  const [mode, setMode] = useState<'view' | 'reverse'>('view');
+export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({
+  tx,
+  allOutgoing,
+  user,
+  initialMode = 'view',
+  onClose,
+  onUpdated,
+}) => {
+  const fee = Number(tx.bankFeePiasters || 0);
+  const feeSource: BankFeeSource = tx.bankFeeSource === 'profit' ? 'profit' : 'balance';
+  const mainDeducted = tx.amountPiasters + (feeSource === 'balance' ? fee : 0);
+
+  const canApprove = tx.status === 'pending' && userHasPermission(user, 'op.outgoing.approve');
+  const canReverse = tx.status === 'approved' && tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.reversal.create');
+  const canEditBankFee =
+    tx.entryKind === 'normal' &&
+    !tx.hasReversal &&
+    (userHasPermission(user, 'op.outgoing.approve') ||
+      userHasPermission(user, 'fin.tx.correct') ||
+      (tx.status === 'pending' && userHasPermission(user, 'op.outgoing.create')));
+
+  const [mode, setMode] = useState<'view' | 'editBankFee' | 'reverse'>(
+    initialMode === 'editBankFee' && canEditBankFee ? 'editBankFee' : 'view'
+  );
   const [reason, setReason] = useState('');
+  const [editFeeStr, setEditFeeStr] = useState(() => (fee > 0 ? String(fee / 100) : '0'));
+  const [editFeeSource, setEditFeeSource] = useState<BankFeeSource>(feeSource);
+  const [editReason, setEditReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const linkedReversal = allOutgoing.find((item) => item.reversedTxId === tx.id);
-  const canApprove = tx.status === 'pending' && userHasPermission(user, 'op.outgoing.approve');
-  const canReverse = tx.status === 'approved' && tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.reversal.create');
+
+  const parsedEditFee = editFeeStr.trim() ? parseEgpToPiasters(editFeeStr) : 0;
+  const editFeeValid = Number.isInteger(parsedEditFee) && parsedEditFee >= 0;
+  const editChanged = editFeeValid && (parsedEditFee !== fee || editFeeSource !== feeSource);
 
   const handleApprove = async () => {
     setError(null);
@@ -1447,6 +1743,33 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({ tx, al
       onClose();
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveBankFee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!editFeeValid) {
+      setError('يرجى إدخال قيمة عمولة بنك صحيحة (رقم أكبر من أو يساوي صفر)');
+      return;
+    }
+    if (!editChanged) {
+      setMode('view');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.editOutgoingBankFee(tx.id, {
+        bankFeePiasters: parsedEditFee,
+        bankFeeSource: editFeeSource,
+        reason: editReason.trim() || undefined,
+      });
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'تعذر تعديل عمولة البنك');
     } finally {
       setBusy(false);
     }
@@ -1466,6 +1789,33 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({ tx, al
       setBusy(false);
     }
   };
+
+  const editPreviewText = (() => {
+    if (!editFeeValid) return 'أدخل رقماً صحيحاً لعمولة البنك لمعاينة الأثر.';
+    if (!editChanged) return 'لم يتم تغيير قيمة عمولة البنك أو جهة الخصم بعد.';
+    const parts: string[] = [];
+    if (parsedEditFee !== fee) {
+      parts.push(`تعديل العمولة من ${formatPiasters(fee)} إلى ${formatPiasters(parsedEditFee)}`);
+    }
+    if (editFeeSource !== feeSource) {
+      parts.push(`نقل جهة الخصم من «${BANK_FEE_SOURCE_LABELS[feeSource]}» إلى «${BANK_FEE_SOURCE_LABELS[editFeeSource]}»`);
+    }
+    const newMain = tx.amountPiasters + (editFeeSource === 'balance' ? parsedEditFee : 0);
+    const oldProfitCharge = feeSource === 'profit' ? fee : 0;
+    const newProfitCharge = editFeeSource === 'profit' ? parsedEditFee : 0;
+    const impact: string[] = [];
+    if (newMain !== mainDeducted) {
+      impact.push(`المخصوم من الرصيد الأساسي سيصبح ${formatPiasters(newMain)}`);
+    }
+    if (newProfitCharge !== oldProfitCharge) {
+      impact.push(
+        newProfitCharge === 0
+          ? 'سيتم إزالة الخصم من الربح المستحق'
+          : `المخصوم من الربح المستحق سيصبح ${formatPiasters(newProfitCharge)}`
+      );
+    }
+    return `${parts.join(' و')}.${impact.length ? ` (${impact.join(' · ')})` : ''}`;
+  })();
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
@@ -1488,10 +1838,25 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({ tx, al
         <div className="p-6 space-y-5 text-sm">
           {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700">{error}</div>}
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 border border-slate-200 rounded-xl p-4 bg-slate-50/70">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 border border-slate-200 rounded-xl p-4 bg-slate-50/70">
             <div>
               <span className="text-xs text-slate-500 block">المبلغ المحول</span>
               <span className="font-bold text-rose-700 font-mono-num text-base">{formatPiasters(tx.amountPiasters)}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">
+                عمولة البنك (من {BANK_FEE_SOURCE_LABELS[feeSource]})
+              </span>
+              <span className="font-bold text-amber-700 font-mono-num text-base">{formatPiasters(fee)}</span>
+            </div>
+            <div>
+              <span className="text-xs text-slate-500 block">المخصوم من الرصيد الأساسي</span>
+              <span className="font-bold text-slate-900 font-mono-num text-base">{formatPiasters(mainDeducted)}</span>
+              {feeSource === 'profit' && fee !== 0 && (
+                <span className="block text-[11px] text-slate-500 font-mono-num mt-0.5">
+                  إجمالي سحب المحفظة: {formatPiasters(tx.amountPiasters + fee)}
+                </span>
+              )}
             </div>
             <div>
               <span className="text-xs text-slate-500 block">المستلم</span>
@@ -1536,8 +1901,20 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({ tx, al
                   <div className="font-mono-num mt-1 font-bold">{formatPiasters(tx.cumulativeIncomingAtTxPiasters)}</div>
                 </div>
               </div>
-              <p className="text-xs text-slate-600 pt-1">
-                توضيح محاسبي: خفض هذا التحويل الرصيد المتاح فقط ولم يخفض إجمالي الوارد أو الربح المستحق.
+              <p className="text-xs text-slate-600 pt-1 leading-relaxed">
+                {tx.entryKind === 'reversal'
+                  ? fee !== 0 && feeSource === 'profit'
+                    ? `توضيح محاسبي: أعاد هذا القيد العكسي المبلغ المحول (${formatPiasters(Math.abs(tx.amountPiasters))}) إلى الرصيد الأساسي، وأعاد عمولة البنك (${formatPiasters(Math.abs(fee))}) إلى الربح المستحق (إجمالي المسترد للمحفظة: ${formatPiasters(Math.abs(tx.amountPiasters + fee))}).`
+                    : `توضيح محاسبي: أعاد هذا القيد العكسي المبلغ المحول (${formatPiasters(Math.abs(tx.amountPiasters))})${
+                        fee !== 0
+                          ? ` + عمولة البنك (${formatPiasters(Math.abs(fee))}) = ${formatPiasters(Math.abs(tx.amountPiasters + fee))}`
+                          : ''
+                      } إلى الرصيد الأساسي.`
+                  : fee !== 0 && feeSource === 'profit'
+                  ? `توضيح محاسبي: تم سحب ${formatPiasters(tx.amountPiasters + fee)} فعلياً من المحفظة؛ منها ${formatPiasters(tx.amountPiasters)} (المبلغ المحول) من الرصيد الأساسي، و${formatPiasters(fee)} (عمولة البنك) خُصمت من الربح المستحق دون المساس بالرصيد الأساسي.`
+                  : fee !== 0
+                  ? `توضيح محاسبي: تم خصم المبلغ المحول (${formatPiasters(tx.amountPiasters)}) + عمولة البنك (${formatPiasters(fee)}) = ${formatPiasters(tx.amountPiasters + fee)} من الرصيد الأساسي فقط ولم يُخفض إجمالي الوارد أو الربح المستحق.`
+                  : 'توضيح محاسبي: خفض هذا التحويل الرصيد الأساسي فقط ولم يخفض إجمالي الوارد أو الربح المستحق.'}
               </p>
             </div>
           )}
@@ -1559,6 +1936,99 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({ tx, al
               <div className="font-bold">تم عكس هذا التحويل بالقيد العكسي: {linkedReversal.txCode}</div>
               <div>السبب: {linkedReversal.reversalReason}</div>
             </div>
+          )}
+
+          {mode === 'editBankFee' && canEditBankFee && (
+            <form onSubmit={handleSaveBankFee} className="border border-amber-200 bg-amber-50/50 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-bold text-slate-900 text-sm">تعديل عمولة البنك وجهة الخصم</h4>
+                <span className="text-[11px] text-amber-800">تُحدَّث الأرصدة والأرباح فوراً ويُسجَّل التعديل في التدقيق</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">عمولة البنك (جنيه مصري)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={editFeeStr}
+                    onChange={(e) => {
+                      const normalized = e.target.value
+                        .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+                        .replace(/[,٫]/g, '.')
+                        .replace(/[^0-9.]/g, '')
+                        .replace(/(\..*)\./g, '$1');
+                      setEditFeeStr(normalized);
+                    }}
+                    placeholder="0"
+                    dir="ltr"
+                    className="w-full px-3.5 py-2 text-sm font-mono-num text-right bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">خصم عمولة البنك من:</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditFeeSource('balance')}
+                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        editFeeSource === 'balance'
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {BANK_FEE_SOURCE_LABELS.balance}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditFeeSource('profit')}
+                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        editFeeSource === 'profit'
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {BANK_FEE_SOURCE_LABELS.profit}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <input
+                type="text"
+                value={editReason}
+                onChange={(e) => setEditReason(e.target.value)}
+                placeholder="سبب التعديل (اختياري للتدقيق)..."
+                className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+              />
+
+              <div className="p-2.5 rounded-lg bg-white border border-amber-200/80 text-xs text-slate-700 leading-relaxed">
+                {editPreviewText}
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditFeeStr(fee > 0 ? String(fee / 100) : '0');
+                    setEditFeeSource(feeSource);
+                    setEditReason('');
+                    setError(null);
+                    setMode('view');
+                  }}
+                  className="px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || !editFeeValid || !editChanged}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-40 rounded-lg cursor-pointer"
+                >
+                  {busy ? 'جارٍ الحفظ...' : 'حفظ تعديل عمولة البنك'}
+                </button>
+              </div>
+            </form>
           )}
 
           {mode === 'reverse' && (
@@ -1583,9 +2053,9 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({ tx, al
             </form>
           )}
 
-          <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-200">
-            <div className="flex items-center gap-2">
-              {canApprove && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+            <div className="flex flex-wrap items-center gap-2">
+              {canApprove && mode === 'view' && (
                 <button
                   onClick={handleApprove}
                   disabled={busy}
@@ -1595,9 +2065,24 @@ export const OutgoingDetailModal: React.FC<OutgoingDetailModalProps> = ({ tx, al
                   <span>اعتماد التحويل</span>
                 </button>
               )}
+              {canEditBankFee && mode === 'view' && (
+                <button
+                  onClick={() => {
+                    setError(null);
+                    setMode('editBankFee');
+                  }}
+                  className="px-3.5 py-2 text-xs font-medium text-amber-800 border border-amber-300 hover:bg-amber-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>تعديل عمولة البنك</span>
+                </button>
+              )}
               {canReverse && mode === 'view' && (
                 <button
-                  onClick={() => setMode('reverse')}
+                  onClick={() => {
+                    setError(null);
+                    setMode('reverse');
+                  }}
                   className="px-3.5 py-2 text-xs font-medium text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />

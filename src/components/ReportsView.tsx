@@ -1,10 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Printer } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
 import { formatPercentFromThousandths, formatPiasters, getCairoNow } from '../shared/money.ts';
 import {
+  BANK_FEE_SOURCE_LABELS,
   CHANNEL_LABELS,
   PROFIT_METHOD_LABELS,
+  type BankFeeSource,
   type IncomingTransaction,
   type OutgoingTransaction,
   type ProfitCollection,
@@ -88,8 +90,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         summaryPairs: [
           { label: 'عدد العمليات', value: String(list.length) },
           { label: 'إجمالي الوارد', value: formatPiasters(sumAmt) },
-          { label: 'إجمالي أرباح الوارد', value: formatPiasters(sumProf) },
-          ...(canViewProfitTotals ? [{ label: 'إجمالي العمولات البنكية (للعرض)', value: formatPiasters(sumBankFees) }] : []),
+          ...(canViewProfitTotals
+            ? [
+                { label: 'إجمالي أرباح الوارد', value: formatPiasters(sumProf) },
+                { label: 'إجمالي العمولات البنكية (للعرض)', value: formatPiasters(sumBankFees) },
+              ]
+            : []),
         ],
         headers: ['رقم العملية', 'التاريخ', 'المرسل', 'الحساب', 'الوسيلة', 'المبلغ (ج.م)', 'طريقة الربح', 'النسبة / الثابت', 'الربح (ج.م)', 'عمولة البنك (ج.م)', 'المستخدم'],
         rows: list.map((t) => [
@@ -115,35 +121,79 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (reportType === 'outgoing') {
       const list = outgoing.filter((t) => t.status === 'approved' && inRange(t.txDateCairo));
       const sumAmt = list.reduce((a, b) => a + b.amountPiasters, 0);
+      const sumBankFees = list.reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
+      const sumBankFeesFromBalance = list
+        .filter((b) => b.bankFeeSource !== 'profit')
+        .reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
+      const sumBankFeesFromProfit = list
+        .filter((b) => b.bankFeeSource === 'profit')
+        .reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
       return {
         title: 'تقرير الصادر التفصيلي',
         summaryPairs: [
           { label: 'عدد التحويلات', value: String(list.length) },
           { label: 'إجمالي الصادر', value: formatPiasters(sumAmt) },
+          ...(sumBankFeesFromProfit !== 0
+            ? [
+                { label: 'خصومات البنك (من الرصيد)', value: formatPiasters(sumBankFeesFromBalance) },
+                { label: 'خصومات البنك (من الربح)', value: formatPiasters(sumBankFeesFromProfit) },
+              ]
+            : [{ label: 'إجمالي خصومات البنك', value: formatPiasters(sumBankFees) }]),
+          { label: 'إجمالي المخصوم من الرصيد الأساسي', value: formatPiasters(sumAmt + sumBankFeesFromBalance) },
         ],
-        headers: ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'الحساب المصدر', 'الوسيلة', 'المبلغ (ج.م)', 'المرجعي', 'المستخدم'],
-        rows: list.map((t) => [
-          t.txCode,
-          t.txDateCairo,
-          t.recipientName,
-          t.recipientPhone || '—',
-          t.walletName,
-          CHANNEL_LABELS[t.channel],
-          formatPiasters(t.amountPiasters, false),
-          t.referenceNumber || '—',
-          t.createdByUsername,
-        ]),
+        headers: [
+          'رقم العملية',
+          'التاريخ',
+          'المستلم',
+          'الهاتف',
+          'الحساب المصدر',
+          'الوسيلة',
+          'المبلغ (ج.م)',
+          'عمولة البنك (ج.م)',
+          'جهة خصم العمولة',
+          'المخصوم من الرصيد الأساسي (ج.م)',
+          'المرجعي',
+          'المستخدم',
+        ],
+        rows: list.map((t) => {
+          const fee = Number(t.bankFeePiasters || 0);
+          const feeSource: BankFeeSource = t.bankFeeSource === 'profit' ? 'profit' : 'balance';
+          const mainDeducted = t.amountPiasters + (feeSource === 'balance' ? fee : 0);
+          return [
+            t.txCode,
+            t.txDateCairo,
+            t.recipientName,
+            t.recipientPhone || '—',
+            t.walletName,
+            CHANNEL_LABELS[t.channel],
+            formatPiasters(t.amountPiasters, false),
+            formatPiasters(fee, false),
+            fee !== 0 ? BANK_FEE_SOURCE_LABELS[feeSource] : '—',
+            formatPiasters(mainDeducted, false),
+            t.referenceNumber || '—',
+            t.createdByUsername,
+          ];
+        }),
       };
     }
 
     if (reportType === 'profits_due') {
       const list = incoming.filter((t) => t.status === 'approved' && inRange(t.txDateCairo));
       const sumProf = list.reduce((a, b) => a + b.profitPiasters, 0);
+      const sumOutProfitFees = outgoing
+        .filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit' && inRange(t.txDateCairo))
+        .reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
       return {
         title: 'تقرير الأرباح المستحقة',
         summaryPairs: [
           { label: 'عدد العمليات', value: String(list.length) },
-          { label: 'إجمالي الأرباح المستحقة', value: formatPiasters(sumProf) },
+          ...(sumOutProfitFees !== 0
+            ? [
+                { label: 'أرباح الوارد (قبل خصم البنك)', value: formatPiasters(sumProf) },
+                { label: 'عمولات بنك مخصومة من الربح', value: formatPiasters(sumOutProfitFees) },
+                { label: 'صافي الربح المستحق', value: formatPiasters(sumProf - sumOutProfitFees) },
+              ]
+            : [{ label: 'إجمالي الأرباح المستحقة', value: formatPiasters(sumProf) }]),
         ],
         headers: ['رقم العملية', 'التاريخ', 'مبلغ الوارد', 'طريقة الاحتساب', 'المعادلة', 'الربح المستحق (ج.م)', 'المستخدم'],
         rows: list.map((t) => [
@@ -159,7 +209,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
 
     if (reportType === 'profits_collected') {
-      const totalDue = incoming.filter((t) => t.status === 'approved' && inRange(t.txDateCairo)).reduce((a, b) => a + b.profitPiasters, 0);
+      const grossDue = incoming.filter((t) => t.status === 'approved' && inRange(t.txDateCairo)).reduce((a, b) => a + b.profitPiasters, 0);
+      const sumOutProfitFees = outgoing
+        .filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit' && inRange(t.txDateCairo))
+        .reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
+      const totalDue = grossDue - sumOutProfitFees;
       const list = collections.filter((c) => inRange(c.collectedAtCairo));
       const totalCol = list.reduce((a, b) => a + b.amountPiasters, 0);
       return {
@@ -184,13 +238,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
 
     if (reportType === 'wallet_statements') {
+      const totalOutgoingBankFees = wallets.reduce((a, w) => a + w.totalOutgoingBankFeesPiasters, 0);
+      const totalProfitDue = wallets.reduce((a, w) => a + w.totalProfitDuePiasters, 0);
       const totalNetAfterProfit = wallets.reduce((a, w) => a + w.netBalanceAfterProfitPiasters, 0);
       return {
         title: 'كشف حساب المحافظ والحسابات',
         summaryPairs: [
           { label: 'عدد الحسابات', value: String(wallets.length) },
+          { label: 'إجمالي خصومات البنك', value: formatPiasters(totalOutgoingBankFees) },
+          ...(canViewProfitTotals ? [{ label: 'إجمالي خصومات العمولة', value: formatPiasters(totalProfitDue) }] : []),
           {
-            label: canViewProfitTotals ? 'إجمالي الرصيد المتاح بعد خصم العمولة' : 'إجمالي الرصيد المتاح',
+            label: canViewProfitTotals ? 'إجمالي الرصيد المتاح بعد الخصومات' : 'إجمالي الرصيد المتاح',
             value: formatPiasters(totalNetAfterProfit),
           },
         ],
@@ -200,9 +258,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           'الافتتاحي (ج.م)',
           'إجمالي الوارد (ج.م)',
           'إجمالي الصادر (ج.م)',
+          'خصومات البنك (ج.م)',
           'التسويات (ج.م)',
           ...(canViewProfitTotals ? ['العمولة (ج.م)'] : []),
-          canViewProfitTotals ? 'الرصيد المتاح بعد خصم العمولة (ج.م)' : 'الرصيد المتاح (ج.م)',
+          canViewProfitTotals ? 'الرصيد المتاح بعد الخصومات (ج.م)' : 'الرصيد المتاح (ج.م)',
         ],
         rows: wallets.map((w) => [
           w.name,
@@ -210,6 +269,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           formatPiasters(w.openingBalancePiasters, false),
           formatPiasters(w.totalIncomingPiasters, false),
           formatPiasters(w.totalOutgoingPiasters, false),
+          formatPiasters(w.totalOutgoingBankFeesPiasters, false),
           formatPiasters(w.totalAdjustmentsPiasters, false),
           ...(canViewProfitTotals ? [formatPiasters(w.totalProfitDuePiasters, false)] : []),
           formatPiasters(w.netBalanceAfterProfitPiasters, false),
@@ -257,7 +317,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const adjList = adjustments.filter((a) => inRange(a.createdAtCairo));
     const combinedRows: (string | number)[][] = [
       ...revIn.map((r) => [r.txCode, r.createdAtCairo, 'قيد عكسي وارد', r.walletName, formatPiasters(r.amountPiasters, false), r.reversalReason || '—', r.createdByUsername]),
-      ...revOut.map((r) => [r.txCode, r.createdAtCairo, 'قيد عكسي صادر', r.walletName, formatPiasters(r.amountPiasters, false), r.reversalReason || '—', r.createdByUsername]),
+      ...revOut.map((r) => [r.txCode, r.createdAtCairo, 'قيد عكسي صادر', r.walletName, formatPiasters(r.amountPiasters + Number(r.bankFeePiasters || 0), false), r.reversalReason || '—', r.createdByUsername]),
       ...adjList.map((a) => [a.adjustmentCode, a.createdAtCairo, 'تسوية مطابقة', a.walletName, formatPiasters(a.adjustmentPiasters, false), a.reason, a.createdByUsername]),
     ];
 
@@ -269,16 +329,29 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     };
   }, [reportType, incoming, outgoing, collections, wallets, recipients, adjustments, dateFrom, dateTo, canViewProfitTotals]);
 
-  const REPORT_OPTIONS: { id: ReportType; label: string }[] = [
-    { id: 'incoming', label: 'تقرير الوارد التفصيلي' },
-    { id: 'outgoing', label: 'تقرير الصادر التفصيلي' },
-    { id: 'profits_due', label: 'تقرير الأرباح المستحقة' },
-    { id: 'profits_collected', label: 'تقرير الأرباح المحصلة وغير المحصلة' },
-    { id: 'wallet_statements', label: 'كشف حساب كل محفظة' },
-    { id: 'recipient_statements', label: 'كشف حساب كل مستلم' },
-    { id: 'reconciliation', label: 'تقرير المطابقة المالية' },
-    { id: 'corrections', label: 'تقرير التسويات والتصحيحات' },
-  ];
+  const REPORT_OPTIONS: { id: ReportType; label: string }[] = useMemo(
+    () => [
+      { id: 'incoming', label: 'تقرير الوارد التفصيلي' },
+      { id: 'outgoing', label: 'تقرير الصادر التفصيلي' },
+      ...(canViewProfitTotals
+        ? ([
+            { id: 'profits_due', label: 'تقرير الأرباح المستحقة' },
+            { id: 'profits_collected', label: 'تقرير الأرباح المحصلة وغير المحصلة' },
+          ] as { id: ReportType; label: string }[])
+        : []),
+      { id: 'wallet_statements', label: 'كشف حساب كل محفظة' },
+      { id: 'recipient_statements', label: 'كشف حساب كل مستلم' },
+      { id: 'reconciliation', label: 'تقرير المطابقة المالية' },
+      { id: 'corrections', label: 'تقرير التسويات والتصحيحات' },
+    ],
+    [canViewProfitTotals]
+  );
+
+  useEffect(() => {
+    if (!REPORT_OPTIONS.some((opt) => opt.id === reportType) && REPORT_OPTIONS.length > 0) {
+      setReportType(REPORT_OPTIONS[0].id);
+    }
+  }, [REPORT_OPTIONS, reportType]);
 
   return (
     <div className="space-y-5">
@@ -368,7 +441,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       </div>
 
       {/* Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className={`grid grid-cols-1 ${reportData.summaryPairs.length >= 4 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'} gap-4`}>
         {reportData.summaryPairs.map((pair, idx) => (
           <div key={idx} className="bg-white border border-slate-200 rounded-xl p-4">
             <div className="text-xs text-slate-500">{pair.label}</div>
