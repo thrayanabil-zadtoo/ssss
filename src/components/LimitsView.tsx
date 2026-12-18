@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
-  Gauge,
   Printer,
   Search,
 } from 'lucide-react';
@@ -32,6 +31,7 @@ import {
   type OutgoingTransaction,
   type WalletRecord,
 } from '../shared/types.ts';
+import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
 import { IncomingDetailModal, OutgoingDetailModal } from './TransactionModals.tsx';
 
 interface LimitsViewProps {
@@ -435,9 +435,15 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
               </p>
             </div>
           </div>
-          <span className={`text-xs font-semibold shrink-0 pt-1 ${active ? activeTag : 'text-slate-400'}`}>
-            {active ? 'معروض الآن' : 'اضغط للعرض'}
-          </span>
+          <div className="flex flex-col items-end gap-2 shrink-0">
+            <span className={`text-xs font-semibold ${active ? activeTag : 'text-slate-400'}`}>
+              {active ? 'معروض الآن' : 'اضغط للعرض'}
+            </span>
+            <div className="flex items-center gap-1.5" aria-hidden="true">
+              <ChannelBrandIcon channel="vodafone_cash" size="sm" framed />
+              <ChannelBrandIcon channel="instapay" size="sm" framed />
+            </div>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-5 pt-4 border-t border-slate-100">
@@ -577,28 +583,33 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
             ? 'border-slate-900 ring-1 ring-slate-900/15'
             : w.status === 'exceeded'
             ? 'border-rose-200 hover:border-rose-300'
-            : 'border-slate-200 hover:border-slate-300'
+            : w.channel === 'vodafone_cash'
+            ? 'border-slate-200 hover:border-red-300/80'
+            : 'border-slate-200 hover:border-purple-300/80'
         }`}
       >
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div dir="ltr" className="font-mono-num text-base sm:text-lg font-bold text-slate-900 inline-block break-all">
-              {w.walletNumberDisplay}
-            </div>
-            <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              <span className="font-medium text-slate-700">{w.rule.shortLabel}</span>
-              {w.linkedWalletNames.length > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate max-w-[220px]">{w.linkedWalletNames.join('، ')}</span>
-                </>
-              )}
-              <span aria-hidden="true">·</span>
-              <span>
-                {w.todayCount} {isToday ? 'اليوم' : 'في التاريخ'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{w.monthCount} هذا الشهر</span>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <ChannelBrandIcon channel={w.channel} size="md" framed />
+            <div className="min-w-0">
+              <div dir="ltr" className="font-mono-num text-base sm:text-lg font-bold text-slate-900 inline-block break-all">
+                {w.walletNumberDisplay}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span className="font-medium text-slate-700">{w.rule.shortLabel}</span>
+                {w.linkedWalletNames.length > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate max-w-[220px]">{w.linkedWalletNames.join('، ')}</span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span>
+                  {w.todayCount} {isToday ? 'اليوم' : 'في التاريخ'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{w.monthCount} هذا الشهر</span>
+              </div>
             </div>
           </div>
           <div className="text-left shrink-0">
@@ -762,13 +773,14 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => setChannelFilter(opt.id)}
-                className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer min-h-[34px] ${
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer min-h-[34px] inline-flex items-center gap-1.5 ${
                   channelFilter === opt.id
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {opt.label}
+                {opt.id !== 'all' && <ChannelBrandIcon channel={opt.id} size="xs" />}
+                <span>{opt.label}</span>
               </button>
             ))}
           </div>
@@ -890,84 +902,90 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
       {/* Reference Channel Limits Strip */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x lg:divide-x-reverse divide-slate-200">
-          <div className="px-4 py-3 text-xs space-y-1">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-slate-900">حدود {vfRule.label} المعتمدة</span>
-              <span className="text-slate-500">إرسال واستقبال · لكل رقم محفظة</span>
-            </div>
-            <div className="text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5 leading-relaxed">
-              {vfRule.minPerTxPiasters !== null && (
-                <>
+          <div className="px-4 py-3.5 text-xs flex items-start gap-3">
+            <ChannelBrandIcon channel="vodafone_cash" variant="logo" size="md" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-900">حدود {vfRule.label} المعتمدة</span>
+                <span className="text-slate-500">إرسال واستقبال · لكل رقم محفظة</span>
+              </div>
+              <div className="text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5 leading-relaxed">
+                {vfRule.minPerTxPiasters !== null && (
+                  <>
+                    <span>
+                      أدنى مبلغ: <strong className="font-mono-num text-slate-900">{formatPiasters(vfRule.minPerTxPiasters)}</strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                {vfRule.maxSendPerTxPiasters !== null && (
+                  <>
+                    <span>
+                      للعملية: <strong className="font-mono-num text-slate-900">{formatPiasters(vfRule.maxSendPerTxPiasters)}</strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                {vfRule.dailySendPiasters !== null && (
+                  <>
+                    <span>
+                      يومي: <strong className="font-mono-num text-slate-900">{formatPiasters(vfRule.dailySendPiasters)}</strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                {vfRule.monthlySendPiasters !== null && (
                   <span>
-                    أدنى مبلغ: <strong className="font-mono-num text-slate-900">{formatPiasters(vfRule.minPerTxPiasters)}</strong>
+                    شهري: <strong className="font-mono-num text-slate-900">{formatPiasters(vfRule.monthlySendPiasters)}</strong>
                   </span>
-                  <span aria-hidden="true">·</span>
-                </>
-              )}
-              {vfRule.maxSendPerTxPiasters !== null && (
-                <>
-                  <span>
-                    للعملية: <strong className="font-mono-num text-slate-900">{formatPiasters(vfRule.maxSendPerTxPiasters)}</strong>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                </>
-              )}
-              {vfRule.dailySendPiasters !== null && (
-                <>
-                  <span>
-                    يومي: <strong className="font-mono-num text-slate-900">{formatPiasters(vfRule.dailySendPiasters)}</strong>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                </>
-              )}
-              {vfRule.monthlySendPiasters !== null && (
-                <span>
-                  شهري: <strong className="font-mono-num text-slate-900">{formatPiasters(vfRule.monthlySendPiasters)}</strong>
-                </span>
-              )}
-              {vfRule.maxWalletBalancePiasters !== null && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    أقصى رصيد: <strong className="font-mono-num text-slate-900">{formatPiasters(vfRule.maxWalletBalancePiasters)}</strong>
-                  </span>
-                </>
-              )}
+                )}
+                {vfRule.maxWalletBalancePiasters !== null && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      أقصى رصيد: <strong className="font-mono-num text-slate-900">{formatPiasters(vfRule.maxWalletBalancePiasters)}</strong>
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="px-4 py-3 text-xs space-y-1">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-slate-900">حدود {ipRule.label} المعتمدة</span>
-              <span className="text-teal-700 font-medium">{ipRule.note}</span>
-            </div>
-            <div className="text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5 leading-relaxed">
-              <span className="font-medium text-slate-700">الإرسال:</span>
-              {ipRule.maxSendPerTxPiasters !== null && (
-                <>
+          <div className="px-4 py-3.5 text-xs flex items-start gap-3">
+            <ChannelBrandIcon channel="instapay" variant="logo" size="md" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-900">حدود {ipRule.label} المعتمدة</span>
+                <span className="text-teal-700 font-medium">{ipRule.note}</span>
+              </div>
+              <div className="text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5 leading-relaxed">
+                <span className="font-medium text-slate-700">الإرسال:</span>
+                {ipRule.maxSendPerTxPiasters !== null && (
+                  <>
+                    <span>
+                      للعملية: <strong className="font-mono-num text-slate-900">{formatPiasters(ipRule.maxSendPerTxPiasters)}</strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                {ipRule.dailySendPiasters !== null && (
+                  <>
+                    <span>
+                      يومي: <strong className="font-mono-num text-slate-900">{formatPiasters(ipRule.dailySendPiasters)}</strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                {ipRule.monthlySendPiasters !== null && (
                   <span>
-                    للعملية: <strong className="font-mono-num text-slate-900">{formatPiasters(ipRule.maxSendPerTxPiasters)}</strong>
+                    شهري: <strong className="font-mono-num text-slate-900">{formatPiasters(ipRule.monthlySendPiasters)}</strong>
                   </span>
-                  <span aria-hidden="true">·</span>
-                </>
-              )}
-              {ipRule.dailySendPiasters !== null && (
-                <>
-                  <span>
-                    يومي: <strong className="font-mono-num text-slate-900">{formatPiasters(ipRule.dailySendPiasters)}</strong>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                </>
-              )}
-              {ipRule.monthlySendPiasters !== null && (
+                )}
+                <span aria-hidden="true">·</span>
                 <span>
-                  شهري: <strong className="font-mono-num text-slate-900">{formatPiasters(ipRule.monthlySendPiasters)}</strong>
+                  الاستقبال: <strong className="text-teal-700">مفتوح</strong>
                 </span>
-              )}
-              <span aria-hidden="true">·</span>
-              <span>
-                الاستقبال: <strong className="text-teal-700">مفتوح</strong>
-              </span>
+              </div>
             </div>
           </div>
         </div>
@@ -1000,7 +1018,10 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
 
         {filteredWallets.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
-            <Gauge className="w-7 h-7 text-slate-300 mx-auto" />
+            <div className="flex items-center justify-center gap-2.5 mb-1" aria-hidden="true">
+              {channelFilter !== 'instapay' && <ChannelBrandIcon channel="vodafone_cash" size="md" framed />}
+              {channelFilter !== 'vodafone_cash' && <ChannelBrandIcon channel="instapay" size="md" framed />}
+            </div>
             <div className="text-sm font-semibold text-slate-800">
               {normalizedQuery
                 ? 'لا توجد محافظ مطابقة لنتيجة البحث'
@@ -1026,13 +1047,14 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               {selectedWallet ? (
-                <>
-                  المحفظة المحددة:{' '}
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  <ChannelBrandIcon channel={selectedWallet.channel} size="xs" />
+                  <span>المحفظة المحددة:</span>
                   <span dir="ltr" className="font-mono-num font-semibold text-slate-700">
                     {selectedWallet.walletNumberDisplay}
-                  </span>{' '}
-                  · {selectedWallet.rule.shortLabel}
-                </>
+                  </span>
+                  <span>· {selectedWallet.rule.shortLabel}</span>
+                </span>
               ) : (
                 `جميع محافظ فودافون كاش وإنستاباي (${visibleEntries.length} عملية)`
               )}
@@ -1133,7 +1155,10 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
                           )}
                         </td>
                         <td className="px-3 py-3 text-xs text-slate-600 whitespace-nowrap">
-                          {CHANNEL_LIMIT_RULES[e.channel].shortLabel}
+                          <span className="inline-flex items-center gap-1.5">
+                            <ChannelBrandIcon channel={e.channel} size="xs" />
+                            <span>{CHANNEL_LIMIT_RULES[e.channel].shortLabel}</span>
+                          </span>
                         </td>
                         <td className="px-3 py-3 whitespace-nowrap">
                           <div className={`font-mono-num font-bold ${isSend ? 'text-rose-700' : 'text-emerald-700'}`}>
@@ -1199,7 +1224,10 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
                       </div>
                     </div>
                     <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span>{CHANNEL_LIMIT_RULES[e.channel].shortLabel}</span>
+                      <span className="inline-flex items-center gap-1">
+                        <ChannelBrandIcon channel={e.channel} size="xs" />
+                        <span>{CHANNEL_LIMIT_RULES[e.channel].shortLabel}</span>
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span dir="ltr" className="font-mono-num">
                         {e.walletNumberDisplay}
@@ -1403,9 +1431,12 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
                         )}
                       </div>
                       <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2">
-                        <span>
-                          {CHANNEL_LIMIT_RULES[item.channel].shortLabel}
-                          {item.channel === 'instapay' && item.direction === 'receive' ? ' · استقبال مفتوح' : ''}
+                        <span className="inline-flex items-center gap-1">
+                          <ChannelBrandIcon channel={item.channel} size="xs" />
+                          <span>
+                            {CHANNEL_LIMIT_RULES[item.channel].shortLabel}
+                            {item.channel === 'instapay' && item.direction === 'receive' ? ' · استقبال مفتوح' : ''}
+                          </span>
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>{item.walletName}</span>

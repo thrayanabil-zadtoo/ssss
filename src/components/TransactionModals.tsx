@@ -35,6 +35,7 @@ import {
   type TransferChannel,
   type WalletRecord,
 } from '../shared/types.ts';
+import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
 
 function readImageAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -72,27 +73,36 @@ const LimitImpactStrip: React.FC<LimitImpactStripProps> = ({
   if (dirLimits.isUnlimited) {
     if (!hasWalletNumber) {
       return (
-        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-          الاستقبال عبر {rule.shortLabel} <strong className="text-teal-700">مفتوح (بلا حد)</strong>. يمكنك إدخال رقم أو عنوان الحساب لتسجيل الإحصائيات في قسم الحدود.
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 flex items-center gap-2">
+          <ChannelBrandIcon channel={channel} size="xs" framed />
+          <span>
+            الاستقبال عبر {rule.shortLabel} <strong className="text-teal-700">مفتوح (بلا حد)</strong>. يمكنك إدخال رقم أو عنوان الحساب لتسجيل الإحصائيات في قسم الحدود.
+          </span>
         </div>
       );
     }
     if (!canViewHistory || !preview) {
       return (
-        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-          الاستقبال عبر {rule.shortLabel} <strong className="text-teal-700">مفتوح (بلا حد)</strong> — سيتم ربط العملية بالحساب للإحصاء في قسم الحدود.
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 flex items-center gap-2">
+          <ChannelBrandIcon channel={channel} size="xs" framed />
+          <span>
+            الاستقبال عبر {rule.shortLabel} <strong className="text-teal-700">مفتوح (بلا حد)</strong> — سيتم ربط العملية بالحساب للإحصاء في قسم الحدود.
+          </span>
         </div>
       );
     }
     return (
       <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2.5 text-xs space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700">
-          <span className="font-semibold text-slate-900">
-            إحصائيات {dirLabel} · {rule.shortLabel} (
-            <span dir="ltr" className="font-mono-num">
-              {preview.walletNumberDisplay}
+          <span className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+            <ChannelBrandIcon channel={channel} size="xs" framed />
+            <span>
+              إحصائيات {dirLabel} · {rule.shortLabel} (
+              <span dir="ltr" className="font-mono-num">
+                {preview.walletNumberDisplay}
+              </span>
+              )
             </span>
-            )
           </span>
           <span className="text-[11px] font-semibold text-teal-700">مفتوح (بلا حد)</span>
         </div>
@@ -128,16 +138,20 @@ const LimitImpactStrip: React.FC<LimitImpactStripProps> = ({
 
   if (!hasWalletNumber) {
     return (
-      <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-        أدخل رقم محفظة {rule.shortLabel} لتطبيق إحصائيات حد {dirLabel} اليومي والشهري تلقائياً في قسم الحدود.
+      <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 flex items-center gap-2">
+        <ChannelBrandIcon channel={channel} size="xs" framed />
+        <span>
+          أدخل رقم محفظة {rule.shortLabel} لتطبيق إحصائيات حد {dirLabel} اليومي والشهري تلقائياً في قسم الحدود.
+        </span>
       </div>
     );
   }
 
   if (!canViewHistory || !preview) {
     return (
-      <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-        سيتم ربط هذه العملية برقم المحفظة المدخل لاحتساب حدود {rule.shortLabel} في قسم الحدود.
+      <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 flex items-center gap-2">
+        <ChannelBrandIcon channel={channel} size="xs" framed />
+        <span>سيتم ربط هذه العملية برقم المحفظة المدخل لاحتساب حدود {rule.shortLabel} في قسم الحدود.</span>
       </div>
     );
   }
@@ -152,12 +166,15 @@ const LimitImpactStrip: React.FC<LimitImpactStripProps> = ({
   return (
     <div className={`rounded-lg border px-3 py-2.5 text-xs space-y-2 ${containerCls}`}>
       <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700">
-        <span className="font-semibold text-slate-900">
-          معاينة حد {dirLabel} · {rule.shortLabel} (
-          <span dir="ltr" className="font-mono-num">
-            {preview.walletNumberDisplay}
+        <span className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+          <ChannelBrandIcon channel={channel} size="xs" framed />
+          <span>
+            معاينة حد {dirLabel} · {rule.shortLabel} (
+            <span dir="ltr" className="font-mono-num">
+              {preview.walletNumberDisplay}
+            </span>
+            )
           </span>
-          )
         </span>
         {rule.isPreliminary && <span className="text-[11px] text-slate-500">حدود مبدئية لحين تحديثها</span>}
       </div>
