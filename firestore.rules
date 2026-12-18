@@ -61,6 +61,22 @@ service cloud.firestore {
       );
     }
 
+    function isWorkspaceOwner(wsDocId) {
+      return isActiveUser()
+        && isValidId(wsDocId)
+        && exists(/databases/$(database)/documents/workspaces/$(wsDocId))
+        && get(/databases/$(database)/documents/workspaces/$(wsDocId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isBranchOwner() {
+      return isActiveUser()
+        && currentUser().isSuperAdmin == false
+        && currentUser().accountScope == 'isolated_branch'
+        && currentUser().workspaceId is int
+        && currentUser().workspaceId > 1
+        && isWorkspaceOwner('ws_' + string(currentUser().workspaceId));
+    }
+
     function canReadWorkspaceBalances() {
       return hasAnyPerm([
         'view.dashboard',
@@ -139,7 +155,7 @@ service cloud.firestore {
 
     function isValidWorkspaceMeta(d) {
       return d.keys().hasAll(['workspaceId', 'name', 'ownerUid', 'nextWalletId', 'nextRecipientId', 'nextIncomingId', 'nextOutgoingId', 'nextCollectionId', 'nextAdjustmentId', 'nextAuditLogId', 'createdAtCairo'])
-        && d.keys().hasOnly(['workspaceId', 'name', 'ownerUid', 'nextWalletId', 'nextRecipientId', 'nextIncomingId', 'nextOutgoingId', 'nextCollectionId', 'nextAdjustmentId', 'nextAuditLogId', 'createdAtCairo'])
+        && d.keys().hasOnly(['workspaceId', 'name', 'ownerUid', 'nextWalletId', 'nextRecipientId', 'nextIncomingId', 'nextOutgoingId', 'nextCollectionId', 'nextAdjustmentId', 'nextAuditLogId', 'nextSubUserSeq', 'createdAtCairo'])
         && d.workspaceId is int && d.workspaceId >= 1
         && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
         && isValidId(d.ownerUid)
@@ -150,6 +166,7 @@ service cloud.firestore {
         && d.nextCollectionId is int && d.nextCollectionId >= 1
         && d.nextAdjustmentId is int && d.nextAdjustmentId >= 1
         && d.nextAuditLogId is int && d.nextAuditLogId >= 1
+        && (!('nextSubUserSeq' in d) || (d.nextSubUserSeq is int && d.nextSubUserSeq >= 1))
         && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
     }
 
@@ -317,6 +334,22 @@ service cloud.firestore {
         && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
     }
 
+    function isValidLoginLog(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'userId', 'userUid', 'username', 'fullName', 'actionType', 'clientInfo', 'outcome', 'createdAtCairo', 'createdAtMs'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'userId', 'userUid', 'username', 'fullName', 'actionType', 'clientInfo', 'outcome', 'createdAtCairo', 'createdAtMs'])
+        && isValidId(d.id)
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.userId is int && d.userId >= 1
+        && isValidId(d.userUid)
+        && d.username is string && d.username.size() >= 1 && d.username.size() <= 64
+        && d.fullName is string && d.fullName.size() <= 120
+        && d.actionType in ['auth.login', 'auth.logout']
+        && d.clientInfo is string && d.clientInfo.size() <= 200
+        && d.outcome in ['success', 'denied']
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && d.createdAtMs is int && d.createdAtMs >= 0;
+    }
+
     // ==================== COLLECTION RULES ====================
 
     // 1. One-time bootstrap sentinel (contains no PII; bound atomically to superAdmin user creation)
@@ -362,8 +395,23 @@ service cloud.firestore {
 
     // 4. User profiles (PII & RBAC strictly protected)
     match /users/{uid} {
-      allow get: if isValidId(uid) && isSignedIn() && (uid == request.auth.uid || isSuperAdmin());
-      allow list: if isSuperAdmin();
+      allow get: if isValidId(uid) && isSignedIn() && (
+        uid == request.auth.uid
+        || isSuperAdmin()
+        || (
+          isBranchOwner()
+          && existing().isSuperAdmin == false
+          && existing().accountScope == 'isolated_branch'
+          && existing().workspaceId == currentUser().workspaceId
+        )
+      );
+      allow list: if isSuperAdmin()
+        || (
+          isBranchOwner()
+          && existing().isSuperAdmin == false
+          && existing().accountScope == 'isolated_branch'
+          && existing().workspaceId == currentUser().workspaceId
+        );
       allow create: if isValidId(uid)
         && isSignedIn()
         && isValidUserProfile(incoming(), uid)
@@ -378,6 +426,17 @@ service cloud.firestore {
           ) || (
             isSuperAdmin()
             && incoming().isSuperAdmin == false
+          ) || (
+            isBranchOwner()
+            && uid != request.auth.uid
+            && incoming().isSuperAdmin == false
+            && incoming().isActive == true
+            && incoming().accountScope == 'isolated_branch'
+            && incoming().workspaceId == currentUser().workspaceId
+            && incoming().numericId >= currentUser().workspaceId * 1000000
+            && incoming().numericId < (currentUser().workspaceId + 1) * 1000000
+            && !incoming().permissions.hasAny(['admin.users.create', 'admin.users.permissions', 'admin.users.toggle', 'admin.settings', 'admin.backups'])
+            && incoming().permissions.hasOnly(currentUser().permissions)
           )
         );
       allow update: if isValidId(uid)
@@ -400,12 +459,39 @@ service cloud.firestore {
             && incoming().workspaceId == existing().workspaceId
             && incoming().accountScope == existing().accountScope
             && incoming().permissions == existing().permissions
+          ) || (
+            isBranchOwner()
+            && uid != request.auth.uid
+            && existing().isSuperAdmin == false
+            && existing().accountScope == 'isolated_branch'
+            && existing().workspaceId == currentUser().workspaceId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['permissions', 'isActive'])
+            && incoming().uid == existing().uid
+            && incoming().numericId == existing().numericId
+            && incoming().username == existing().username
+            && incoming().isSuperAdmin == false
+            && incoming().workspaceId == existing().workspaceId
+            && incoming().accountScope == 'isolated_branch'
+            && (
+              incoming().permissions == existing().permissions
+              || (
+                !incoming().permissions.hasAny(['admin.users.create', 'admin.users.permissions', 'admin.users.toggle', 'admin.settings', 'admin.backups'])
+                && incoming().permissions.hasOnly(currentUser().permissions)
+              )
+            )
           )
         );
       allow delete: if isValidId(uid)
-        && isSuperAdmin()
         && uid != request.auth.uid
-        && existing().isSuperAdmin == false;
+        && existing().isSuperAdmin == false
+        && (
+          isSuperAdmin()
+          || (
+            isBranchOwner()
+            && existing().accountScope == 'isolated_branch'
+            && existing().workspaceId == currentUser().workspaceId
+          )
+        );
     }
 
     // 5. Workspace roots & isolated accounting subcollections
@@ -429,7 +515,20 @@ service cloud.firestore {
         && incoming().workspaceId == existing().workspaceId
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAtCairo == existing().createdAtCairo
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nextWalletId', 'nextRecipientId', 'nextIncomingId', 'nextOutgoingId', 'nextCollectionId', 'nextAdjustmentId', 'nextAuditLogId']);
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['nextWalletId', 'nextRecipientId', 'nextIncomingId', 'nextOutgoingId', 'nextCollectionId', 'nextAdjustmentId', 'nextAuditLogId'])
+          || (
+            (isSuperAdmin() || isWorkspaceOwner(wsDocId))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nextSubUserSeq', 'nextWalletId', 'nextRecipientId', 'nextIncomingId', 'nextOutgoingId', 'nextCollectionId', 'nextAdjustmentId', 'nextAuditLogId'])
+            && (
+              !('nextSubUserSeq' in incoming().diff(existing()).affectedKeys())
+              || (
+                (!('nextSubUserSeq' in existing()) && incoming().nextSubUserSeq == 2)
+                || (('nextSubUserSeq' in existing()) && incoming().nextSubUserSeq == existing().nextSubUserSeq + 1)
+              )
+            )
+          )
+        );
       allow delete: if isValidId(wsDocId)
         && isSuperAdmin()
         && wsDocId != 'ws_1';
@@ -593,7 +692,11 @@ service cloud.firestore {
         allow get: if isValidId(logDocId)
           && canAccessWorkspace(wsDocId)
           && (
-            hasAnyPerm(['view.audit', 'admin.backups'])
+            isSuperAdmin()
+            || (
+              hasAnyPerm(['view.audit', 'admin.backups'])
+              && existing().targetType in ['incoming_transaction', 'outgoing_transaction', 'profit_collection', 'wallet', 'recipient', 'reconciliation_adjustment', 'user', 'settings', 'system']
+            )
             || (
               existing().userId == currentUser().numericId
               && (existing().actionType == 'auth.login' || existing().actionType == 'auth.logout')
@@ -601,7 +704,11 @@ service cloud.firestore {
           );
         allow list: if canAccessWorkspace(wsDocId)
           && (
-            hasAnyPerm(['view.audit', 'admin.backups'])
+            isSuperAdmin()
+            || (
+              hasAnyPerm(['view.audit', 'admin.backups'])
+              && existing().targetType in ['incoming_transaction', 'outgoing_transaction', 'profit_collection', 'wallet', 'recipient', 'reconciliation_adjustment', 'user', 'settings', 'system']
+            )
             || (
               existing().userId == currentUser().numericId
               && (existing().actionType == 'auth.login' || existing().actionType == 'auth.logout')
@@ -610,7 +717,47 @@ service cloud.firestore {
         allow create: if isValidId(logDocId)
           && canAccessWorkspace(wsDocId)
           && isValidAuditLog(incoming())
-          && ('ws_' + string(incoming().workspaceId)) == wsDocId;
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId
+          && (
+            isSuperAdmin()
+            || (
+              incoming().targetType != 'session'
+              && incoming().userId == currentUser().numericId
+              && incoming().username == currentUser().username
+            )
+          );
+        allow update: if false;
+        allow delete: if isValidId(logDocId) && isSuperAdmin();
+      }
+
+      match /loginLogs/{logDocId} {
+        allow get: if isValidId(logDocId)
+          && isActiveUser()
+          && (
+            isSuperAdmin()
+            || (
+              canAccessWorkspace(wsDocId)
+              && existing().userUid == request.auth.uid
+              && existing().userId == currentUser().numericId
+            )
+          );
+        allow list: if isActiveUser()
+          && (
+            isSuperAdmin()
+            || (
+              canAccessWorkspace(wsDocId)
+              && existing().userUid == request.auth.uid
+              && existing().userId == currentUser().numericId
+            )
+          );
+        allow create: if isValidId(logDocId)
+          && canAccessWorkspace(wsDocId)
+          && isValidLoginLog(incoming())
+          && incoming().id == logDocId
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId
+          && incoming().userUid == request.auth.uid
+          && incoming().userId == currentUser().numericId
+          && incoming().username == currentUser().username;
         allow update: if false;
         allow delete: if isValidId(logDocId) && isSuperAdmin();
       }

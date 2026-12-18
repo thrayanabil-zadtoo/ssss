@@ -6,6 +6,7 @@ import type {
   BankFeeSource,
   DashboardSummary,
   IncomingTransaction,
+  LoginLogEntry,
   OutgoingTransaction,
   ProfitCollection,
   ProfitMethod,
@@ -202,8 +203,11 @@ export const api = {
 
   listAuditLogs: (): Promise<{ logs: AuditLogEntry[] }> =>
     firestoreApi.listAuditLogs(activeWorkspaceId),
-  listLoginLogs: (): Promise<{ logs: AuditLogEntry[]; canViewAll: boolean }> =>
-    firestoreApi.listLoginLogs(activeWorkspaceId),
+  listLoginLogs: (): Promise<{
+    logs: LoginLogEntry[];
+    canViewAll: boolean;
+    workspaces: { id: number; label: string }[];
+  }> => firestoreApi.listLoginLogs(activeWorkspaceId),
 
   listUsers: (): Promise<{
     users: (AuthUser & {

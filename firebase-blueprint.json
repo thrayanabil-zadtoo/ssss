@@ -69,6 +69,7 @@
         "nextCollectionId": { "type": "integer" },
         "nextAdjustmentId": { "type": "integer" },
         "nextAuditLogId": { "type": "integer" },
+        "nextSubUserSeq": { "type": "integer", "description": "Optional per-workspace sequential counter for isolated branch sub-supervisor numeric IDs." },
         "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
       },
       "required": ["workspaceId", "name", "ownerUid", "nextWalletId", "nextRecipientId", "nextIncomingId", "nextOutgoingId", "nextCollectionId", "nextAdjustmentId", "nextAuditLogId", "createdAtCairo"]
@@ -257,6 +258,25 @@
         "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
       },
       "required": ["id", "workspaceId", "username", "actionType", "targetType", "targetRef", "clientInfo", "outcome", "createdAtCairo"]
+    },
+    "LoginLog": {
+      "title": "LoginLog",
+      "description": "Append-only per-workspace login and logout event strictly isolated to the owning user and the super admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "actionType": { "type": "string", "enum": ["auth.login", "auth.logout"] },
+        "clientInfo": { "type": "string", "maxLength": 200 },
+        "outcome": { "type": "string", "enum": ["success", "denied"] },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdAtMs": { "type": "integer" }
+      },
+      "required": ["id", "workspaceId", "userId", "userUid", "username", "fullName", "actionType", "clientInfo", "outcome", "createdAtCairo", "createdAtMs"]
     }
   },
   "firestore": {
@@ -307,6 +327,10 @@
     "/workspaces/{wsDocId}/auditLogs/{logDocId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Workspace append-only audit log."
+    },
+    "/workspaces/{wsDocId}/loginLogs/{logDocId}": {
+      "schema": { "$ref": "#/entities/LoginLog" },
+      "description": "Workspace append-only login and logout history readable only by the actor and the super admin."
     }
   }
 }

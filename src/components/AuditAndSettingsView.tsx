@@ -9,14 +9,28 @@ import type { AppSettings, AuditLogEntry, AuthUser } from '../shared/types.ts';
 export const AuditLogView: React.FC = () => {
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'success' | 'denied'>('all');
 
   useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
     api
       .listAuditLogs()
-      .then((res) => setLogs(res.logs))
-      .finally(() => setLoading(false));
+      .then((res) => {
+        if (active) setLogs(res.logs);
+      })
+      .catch((err) => {
+        if (active) setError(err?.message || 'تعذر تحميل سجل التدقيق.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const filtered = useMemo(() => {
@@ -36,7 +50,7 @@ export const AuditLogView: React.FC = () => {
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900">سجل التدقيق والرقابة</h2>
-          <p className="text-xs text-slate-500 mt-0.5">توثيق غير قابل للحذف لجميع الدخول والحركات المالية والتعديلات والمحاولات المرفوضة</p>
+          <p className="text-xs text-slate-500 mt-0.5">توثيق غير قابل للحذف للعمليات المالية والتعديلات الإدارية داخل الحساب</p>
         </div>
         <div className="flex items-center gap-2">
           <div className="relative">
@@ -76,6 +90,12 @@ export const AuditLogView: React.FC = () => {
                 <tr>
                   <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
                     جارٍ التحميل...
+                  </td>
+                </tr>
+              ) : error ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-rose-700">
+                    {error}
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (

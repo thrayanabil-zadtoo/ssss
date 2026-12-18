@@ -2,6 +2,7 @@ import { deleteApp, initializeApp } from 'firebase/app';
 import {
   EmailAuthProvider,
   createUserWithEmailAndPassword,
+  deleteUser as deleteAuthUser,
   getAuth,
   reauthenticateWithCredential,
   signInWithEmailAndPassword,
@@ -23,6 +24,9 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type DocumentReference,
+  type DocumentSnapshot,
 } from 'firebase/firestore';
 import { calculatePercentageProfit, getCairoNow } from '../shared/money.ts';
 import { ALL_PERMISSION_KEYS, type PermissionKey } from '../shared/permissions.ts';
@@ -34,6 +38,8 @@ import type {
   AuthUser,
   DashboardSummary,
   IncomingTransaction,
+  LoginLogEntry,
+  LoginLogRoleCategory,
   OutgoingTransaction,
   ProfitCollection,
   ProfitMethod,
@@ -70,10 +76,50 @@ function isFirestorePermissionError(err: unknown): boolean {
   return msg.includes('permission') || msg.includes('insufficient') || msg.includes('permission-denied');
 }
 
+function isFirestoreUnavailableError(err: unknown): boolean {
+  const code = typeof (err as any)?.code === 'string' ? String((err as any).code).toLowerCase() : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    msg.includes('client is offline') ||
+    msg.includes('could not reach cloud firestore') ||
+    msg.includes('code=unavailable')
+  );
+}
+
+async function readDocFromServerWithRetry<T = DocumentData>(
+  ref: DocumentReference<T>,
+  attempts = 2,
+  delayMs = 1000
+): Promise<DocumentSnapshot<T>> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await getDocFromServer(ref);
+    } catch (err) {
+      lastErr = err;
+      if (i + 1 < attempts && isFirestoreUnavailableError(err)) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 function throwWrapped(err: unknown, op: OperationType, path: string): never {
   if (err instanceof BusinessError) throw err;
   if (isFirestorePermissionError(err)) {
     handleFirestoreError(err, op, path);
+  }
+  if (isFirestoreUnavailableError(err)) {
+    throw new BusinessError(
+      'تعذر الاتصال بقاعدة البيانات السحابية حالياً. يرجى التحقق من اتصال الإنترنت ثم إعادة المحاولة.',
+      503,
+      { code: 'unavailable' }
+    );
   }
   throw err;
 }
@@ -96,13 +142,29 @@ function padCode(prefix: string, id: number): string {
   return `${prefix}-${String(id).padStart(4, '0')}`;
 }
 
+const NON_SESSION_AUDIT_TARGET_TYPES = [
+  'incoming_transaction',
+  'outgoing_transaction',
+  'profit_collection',
+  'wallet',
+  'recipient',
+  'reconciliation_adjustment',
+  'user',
+  'settings',
+  'system',
+] as const;
+
+const workspaceOwnerUidCache = new Map<number, string>();
+
 function mapUserDoc(d: any): AuthUser {
   return {
     id: Number(d.numericId || 1),
+    uid: d.uid ? String(d.uid) : undefined,
     username: String(d.username || ''),
     fullName: String(d.fullName || ''),
     contactInfo: String(d.contactInfo || ''),
     isSuperAdmin: Boolean(d.isSuperAdmin),
+    isBranchOwner: Boolean(d.isBranchOwner),
     isActive: Boolean(d.isActive),
     mustChangePassword: Boolean(d.mustChangePassword),
     accountScope: d.accountScope === 'isolated_branch' ? 'isolated_branch' : 'shared_main',
@@ -113,9 +175,29 @@ function mapUserDoc(d: any): AuthUser {
   };
 }
 
+async function resolveIsBranchOwner(user: AuthUser, uid: string): Promise<boolean> {
+  if (user.isSuperAdmin || user.accountScope !== 'isolated_branch' || user.workspaceId <= 1) {
+    return false;
+  }
+  const cached = workspaceOwnerUidCache.get(user.workspaceId);
+  if (cached !== undefined) {
+    return cached === uid;
+  }
+  try {
+    const wsSnap = await getDoc(doc(db, 'workspaces', wsDocId(user.workspaceId)));
+    if (!wsSnap.exists()) return false;
+    const ownerUid = String((wsSnap.data() as any)?.ownerUid || '');
+    if (ownerUid) workspaceOwnerUidCache.set(user.workspaceId, ownerUid);
+    return ownerUid === uid;
+  } catch {
+    return false;
+  }
+}
+
 interface RawUserDoc extends ReturnType<typeof mapUserDoc> {
   uid: string;
   numericId: number;
+  isBranchOwner: boolean;
 }
 
 async function getCurrentActorDoc(): Promise<RawUserDoc> {
@@ -125,7 +207,7 @@ async function getCurrentActorDoc(): Promise<RawUserDoc> {
   }
   const path = `users/${fbUser.uid}`;
   try {
-    const snap = await getDocFromServer(doc(db, 'users', fbUser.uid));
+    const snap = await readDocFromServerWithRetry(doc(db, 'users', fbUser.uid), 2, 1000);
     if (!snap.exists()) {
       throw new BusinessError('الحساب غير مسجل في قاعدة البيانات', 403);
     }
@@ -134,10 +216,62 @@ async function getCurrentActorDoc(): Promise<RawUserDoc> {
     if (!mapped.isActive) {
       throw new BusinessError('هذا الحساب موقوف حالياً، تواصل مع المدير الرئيسي', 403);
     }
-    return { ...mapped, uid: fbUser.uid, numericId: mapped.id };
+    const isBranchOwner = await resolveIsBranchOwner(mapped, fbUser.uid);
+    return { ...mapped, uid: fbUser.uid, numericId: mapped.id, isBranchOwner };
   } catch (err) {
     throwWrapped(err, OperationType.GET, path);
   }
+}
+
+function isMainSuperAdmin(actor: RawUserDoc): boolean {
+  return actor.isSuperAdmin && actor.accountScope === 'shared_main';
+}
+
+function isIsolatedBranchAdmin(actor: RawUserDoc): boolean {
+  return Boolean(
+    actor.isBranchOwner &&
+      !actor.isSuperAdmin &&
+      actor.accountScope === 'isolated_branch' &&
+      actor.workspaceId > 1
+  );
+}
+
+async function findManagedUserDoc(actor: RawUserDoc, id: number): Promise<any | null> {
+  if (isMainSuperAdmin(actor)) {
+    const snap = await getDocs(query(collection(db, 'users'), limit(250)));
+    return snap.docs.find((d) => Number(d.data()?.numericId) === id) ?? null;
+  }
+  if (isIsolatedBranchAdmin(actor)) {
+    const snap = await getDocs(
+      query(
+        collection(db, 'users'),
+        where('workspaceId', '==', actor.workspaceId),
+        where('accountScope', '==', 'isolated_branch'),
+        where('isSuperAdmin', '==', false),
+        limit(100)
+      )
+    );
+    const found = snap.docs.find((d) => Number(d.data()?.numericId) === id) ?? null;
+    if (!found || found.id === actor.uid) return null;
+    return found;
+  }
+  return null;
+}
+
+function parseCairoDisplayToMs(raw: string): number {
+  const s = (raw || '').trim();
+  if (!s) return 0;
+  let m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(s);
+  if (m) {
+    const [, y, mo, d, h, mi, se = '00'] = m;
+    return Date.parse(`${y}-${mo}-${d}T${h}:${mi}:${se}+02:00`) || 0;
+  }
+  m = /^(\d{2})\/(\d{2})\/(\d{4})[ ,T]+(\d{2}):(\d{2})(?::(\d{2}))?/.exec(s);
+  if (m) {
+    const [, d, mo, y, h, mi, se = '00'] = m;
+    return Date.parse(`${y}-${mo}-${d}T${h}:${mi}:${se}+02:00`) || 0;
+  }
+  return Date.parse(s) || 0;
 }
 
 function resolveWorkspaceId(actor: AuthUser, requestedWorkspaceId: number | null): number {
@@ -274,6 +408,40 @@ async function appendAuditLog(params: {
   }
 }
 
+async function appendLoginLog(params: {
+  workspaceId: number;
+  userId: number;
+  userUid: string;
+  username: string;
+  fullName: string;
+  actionType: 'auth.login' | 'auth.logout';
+  outcome?: 'success' | 'denied';
+}): Promise<void> {
+  const wsKey = wsDocId(params.workspaceId);
+  const nowMs = Date.now();
+  const safeUidPart = params.userUid.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 12) || 'u';
+  const randPart = Math.random().toString(36).slice(2, 8);
+  const logId = `${nowMs}_${safeUidPart}_${randPart}`;
+  const logDoc: LoginLogEntry = {
+    id: logId,
+    workspaceId: params.workspaceId,
+    userId: params.userId,
+    userUid: params.userUid,
+    username: (params.username || '').slice(0, 64),
+    fullName: (params.fullName || '').slice(0, 120),
+    actionType: params.actionType,
+    clientInfo: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 180) : 'web',
+    outcome: params.outcome || 'success',
+    createdAtCairo: getCairoNow().cairoDisplay,
+    createdAtMs: nowMs,
+  };
+  try {
+    await setDoc(doc(db, 'workspaces', wsKey, 'loginLogs', logId), logDoc);
+  } catch {
+    // Do not block login/logout UX if auxiliary login log fails
+  }
+}
+
 function mapFirebaseAuthError(err: any): never {
   const code = err?.code || '';
   if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
@@ -311,7 +479,13 @@ function mapFirebaseAuthError(err: any): never {
 async function fetchGlobalSettings(): Promise<AppSettings> {
   const path = 'settings/global';
   try {
-    const snap = await getDocFromServer(doc(db, 'settings', 'global'));
+    let snap: DocumentSnapshot;
+    try {
+      snap = await readDocFromServerWithRetry(doc(db, 'settings', 'global'), 2, 900);
+    } catch (err) {
+      if (!isFirestoreUnavailableError(err)) throw err;
+      snap = await getDoc(doc(db, 'settings', 'global'));
+    }
     if (!snap.exists()) {
       return {
         defaultProfitPercentThousandths: 2500,
@@ -579,7 +753,7 @@ export const firestoreApi = {
   async authStatus(): Promise<{ needsBootstrap: boolean; defaultUsername: string }> {
     const path = 'system/bootstrap';
     try {
-      const snap = await getDocFromServer(doc(db, 'system', 'bootstrap'));
+      const snap = await readDocFromServerWithRetry(doc(db, 'system', 'bootstrap'), 2, 1000);
       return {
         needsBootstrap: !snap.exists(),
         defaultUsername: snap.exists() ? String(snap.data()?.defaultUsername || 'zadtoo') : 'zadtoo',
@@ -727,7 +901,7 @@ export const firestoreApi = {
 
     const userPath = `users/${uid}`;
     try {
-      const snap = await getDocFromServer(doc(db, 'users', uid));
+      const snap = await readDocFromServerWithRetry(doc(db, 'users', uid), 2, 1000);
       if (!snap.exists()) {
         await signOut(auth);
         throw new BusinessError('بيانات الحساب غير موجودة في قاعدة البيانات', 403);
@@ -739,15 +913,16 @@ export const firestoreApi = {
       }
       const nowCairo = getCairoNow().cairoDisplay;
       await updateDoc(doc(db, 'users', uid), { lastLoginCairo: nowCairo });
-      await appendAuditLog({
+      const isBranchOwner = await resolveIsBranchOwner(user, uid);
+      await appendLoginLog({
         workspaceId: user.workspaceId,
         userId: user.id,
+        userUid: uid,
         username: user.username,
+        fullName: user.fullName,
         actionType: 'auth.login',
-        targetType: 'session',
-        targetRef: user.username,
       });
-      return { token: uid, user: { ...user, lastLoginCairo: nowCairo } };
+      return { token: uid, user: { ...user, uid, isBranchOwner, lastLoginCairo: nowCairo } };
     } catch (err) {
       throwWrapped(err, OperationType.GET, userPath);
     }
@@ -840,16 +1015,17 @@ export const firestoreApi = {
         const snap = await getDoc(doc(db, 'users', fbUser.uid)).catch(() => null);
         if (snap?.exists()) {
           const u = mapUserDoc(snap.data());
-          await appendAuditLog({
+          await appendLoginLog({
             workspaceId: u.workspaceId,
             userId: u.id,
+            userUid: fbUser.uid,
             username: u.username,
+            fullName: u.fullName,
             actionType: 'auth.logout',
-            targetType: 'session',
-            targetRef: u.username,
           });
         }
       }
+      workspaceOwnerUidCache.clear();
       await signOut(auth);
       return { ok: true };
     } catch {
@@ -2442,71 +2618,201 @@ export const firestoreApi = {
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const path = `workspaces/${wsDocId(wsId)}/auditLogs`;
     try {
-      const q = query(collection(db, path), orderBy('id', 'desc'), limit(300));
+      if (actor.isSuperAdmin) {
+        const q = query(collection(db, path), orderBy('id', 'desc'), limit(300));
+        const snap = await getDocs(q);
+        return { logs: snap.docs.map((d) => d.data() as AuditLogEntry) };
+      }
+      // Non-super-admins must never receive login/logout session entries of other users
+      const q = query(
+        collection(db, path),
+        where('targetType', 'in', [...NON_SESSION_AUDIT_TARGET_TYPES]),
+        limit(400)
+      );
       const snap = await getDocs(q);
-      return { logs: snap.docs.map((d) => d.data() as AuditLogEntry) };
+      const logs = snap.docs
+        .map((d) => d.data() as AuditLogEntry)
+        .filter((l) => l.targetType !== 'session' && l.actionType !== 'auth.login' && l.actionType !== 'auth.logout')
+        .sort((a, b) => b.id - a.id)
+        .slice(0, 300);
+      return { logs };
     } catch (err) {
       throwWrapped(err, OperationType.LIST, path);
     }
   },
 
-  async listLoginLogs(requestedWsId: number | null): Promise<{ logs: AuditLogEntry[]; canViewAll: boolean }> {
+  async listLoginLogs(requestedWsId: number | null): Promise<{
+    logs: LoginLogEntry[];
+    canViewAll: boolean;
+    workspaces: { id: number; label: string }[];
+  }> {
     const actor = await getCurrentActorDoc();
-    const canViewAll =
-      userHasPermission(actor, 'view.audit') || userHasPermission(actor, 'admin.backups');
-    const wsId = canViewAll ? resolveWorkspaceId(actor, requestedWsId) : actor.workspaceId;
-    const path = `workspaces/${wsDocId(wsId)}/auditLogs`;
-    const colRef = collection(db, path);
-    const isSessionAction = (actionType: string) =>
-      actionType === 'auth.login' || actionType === 'auth.logout';
-    try {
-      const byId = new Map<number, AuditLogEntry>();
-      if (canViewAll) {
-        const [recentSnap, loginSnap, logoutSnap] = await Promise.all([
-          getDocs(query(colRef, orderBy('id', 'desc'), limit(300))),
-          getDocs(query(colRef, where('actionType', '==', 'auth.login'), limit(200))),
-          getDocs(query(colRef, where('actionType', '==', 'auth.logout'), limit(100))),
+
+    const mapLegacyAuditToLogin = (d: any, wid: number, fallbackUid = ''): LoginLogEntry => {
+      const createdAtCairo = String(d.createdAtCairo || '');
+      return {
+        id: `legacy_${wid}_${String(d.id || '')}`,
+        workspaceId: wid,
+        userId: Number(d.userId || 0),
+        userUid: fallbackUid,
+        username: String(d.username || ''),
+        fullName: '',
+        actionType: d.actionType === 'auth.logout' ? 'auth.logout' : 'auth.login',
+        clientInfo: String(d.clientInfo || ''),
+        outcome: d.outcome === 'denied' ? 'denied' : 'success',
+        createdAtCairo,
+        createdAtMs: parseCairoDisplayToMs(createdAtCairo),
+      };
+    };
+
+    // Only the Super Admin can view login logs of other accounts (sub-supervisors & isolated branches)
+    if (isMainSuperAdmin(actor)) {
+      try {
+        const [usersSnap, wsSnap] = await Promise.all([
+          getDocs(query(collection(db, 'users'), limit(250))),
+          getDocs(query(collection(db, 'workspaces'), limit(150))),
         ]);
-        for (const snap of [recentSnap, loginSnap, logoutSnap]) {
-          for (const d of snap.docs) {
-            const entry = d.data() as AuditLogEntry;
-            if (isSessionAction(entry.actionType)) {
-              byId.set(entry.id, entry);
-            }
+        const userByUid = new Map<string, AuthUser & { uid: string }>();
+        const userById = new Map<number, AuthUser & { uid: string }>();
+        for (const uDoc of usersSnap.docs) {
+          const mapped = { ...mapUserDoc(uDoc.data()), uid: uDoc.id };
+          userByUid.set(uDoc.id, mapped);
+          userById.set(mapped.id, mapped);
+        }
+
+        const wsOwnerUidMap = new Map<number, string>();
+        const wsLabelMap = new Map<number, string>();
+        const allWsIds = new Set<number>([1]);
+        for (const wDoc of wsSnap.docs) {
+          const wd = wDoc.data() as any;
+          const wid = Number(wd.workspaceId || 0);
+          if (!wid) continue;
+          allWsIds.add(wid);
+          const ownerUid = String(wd.ownerUid || '');
+          wsOwnerUidMap.set(wid, ownerUid);
+          if (wid === 1) {
+            wsLabelMap.set(1, 'الحساب الرئيسي');
+          } else {
+            const owner = userByUid.get(ownerUid);
+            wsLabelMap.set(wid, owner?.fullName ? `فرع مستقل: ${owner.fullName}` : String(wd.name || `فرع #${wid}`));
           }
         }
-      } else {
-        const [loginSnap, logoutSnap] = await Promise.all([
-          getDocs(
-            query(
-              colRef,
-              where('userId', '==', actor.id),
-              where('actionType', '==', 'auth.login'),
-              limit(200)
-            )
-          ),
-          getDocs(
-            query(
-              colRef,
-              where('userId', '==', actor.id),
-              where('actionType', '==', 'auth.logout'),
-              limit(100)
-            )
-          ),
-        ]);
-        for (const snap of [loginSnap, logoutSnap]) {
-          for (const d of snap.docs) {
-            const entry = d.data() as AuditLogEntry;
-            byId.set(entry.id, entry);
-          }
+        if (!wsLabelMap.has(1)) wsLabelMap.set(1, 'الحساب الرئيسي');
+
+        const inspectedWs =
+          requestedWsId && Number.isInteger(requestedWsId) && requestedWsId > 1 ? requestedWsId : null;
+        const targetWsIds = inspectedWs ? [inspectedWs] : Array.from(allWsIds).sort((a, b) => a - b);
+
+        const byKey = new Map<string, LoginLogEntry>();
+        await Promise.all(
+          targetWsIds.map(async (wid) => {
+            const wsKey = wsDocId(wid);
+            const [newSnap, legLoginSnap, legLogoutSnap] = await Promise.all([
+              getDocs(query(collection(db, `workspaces/${wsKey}/loginLogs`), orderBy('createdAtMs', 'desc'), limit(80))).catch(
+                () => ({ docs: [] as any[] })
+              ),
+              getDocs(
+                query(collection(db, `workspaces/${wsKey}/auditLogs`), where('actionType', '==', 'auth.login'), limit(80))
+              ).catch(() => ({ docs: [] as any[] })),
+              getDocs(
+                query(collection(db, `workspaces/${wsKey}/auditLogs`), where('actionType', '==', 'auth.logout'), limit(40))
+              ).catch(() => ({ docs: [] as any[] })),
+            ]);
+
+            const rawEntries: LoginLogEntry[] = [
+              ...newSnap.docs.map((d) => d.data() as LoginLogEntry),
+              ...legLoginSnap.docs.map((d) => mapLegacyAuditToLogin(d.data(), wid)),
+              ...legLogoutSnap.docs.map((d) => mapLegacyAuditToLogin(d.data(), wid)),
+            ];
+
+            for (const entry of rawEntries) {
+              const matchedUser =
+                (entry.userUid ? userByUid.get(entry.userUid) : undefined) || userById.get(entry.userId);
+              const ownerUid = wsOwnerUidMap.get(wid) || '';
+              let roleCategory: LoginLogRoleCategory = 'main_sub';
+              if (matchedUser?.isSuperAdmin || (wid === 1 && entry.userId === 1)) {
+                roleCategory = 'super_admin';
+              } else if (wid === 1) {
+                roleCategory = 'main_sub';
+              } else if (
+                (matchedUser?.uid && matchedUser.uid === ownerUid) ||
+                (entry.userUid && entry.userUid === ownerUid)
+              ) {
+                roleCategory = 'branch_owner';
+              } else {
+                roleCategory = 'branch_sub';
+              }
+              byKey.set(`${wid}:${entry.id}`, {
+                ...entry,
+                fullName: matchedUser?.fullName || entry.fullName || entry.username,
+                accountLabel: wsLabelMap.get(wid) || (wid === 1 ? 'الحساب الرئيسي' : `فرع #${wid}`),
+                roleCategory,
+              });
+            }
+          })
+        );
+
+        const logs = Array.from(byKey.values())
+          .sort((a, b) => b.createdAtMs - a.createdAtMs || b.createdAtCairo.localeCompare(a.createdAtCairo))
+          .slice(0, 200);
+        const workspaces = Array.from(allWsIds)
+          .sort((a, b) => a - b)
+          .map((id) => ({ id, label: wsLabelMap.get(id) || `فرع #${id}` }));
+        return { logs, canViewAll: true, workspaces };
+      } catch (err) {
+        throwWrapped(err, OperationType.LIST, 'workspaces');
+      }
+    }
+
+    // Sub-supervisors & isolated branch accounts: strictly own login/logout logs only
+    const wsKey = wsDocId(actor.workspaceId);
+    const loginPath = `workspaces/${wsKey}/loginLogs`;
+    const auditPath = `workspaces/${wsKey}/auditLogs`;
+    try {
+      const [newSnap, legLoginSnap, legLogoutSnap] = await Promise.all([
+        getDocs(
+          query(
+            collection(db, loginPath),
+            where('userUid', '==', actor.uid),
+            where('userId', '==', actor.id),
+            limit(150)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, auditPath),
+            where('userId', '==', actor.id),
+            where('actionType', '==', 'auth.login'),
+            limit(100)
+          )
+        ).catch(() => ({ docs: [] as any[] })),
+        getDocs(
+          query(
+            collection(db, auditPath),
+            where('userId', '==', actor.id),
+            where('actionType', '==', 'auth.logout'),
+            limit(100)
+          )
+        ).catch(() => ({ docs: [] as any[] })),
+      ]);
+
+      const byId = new Map<string, LoginLogEntry>();
+      for (const d of newSnap.docs) {
+        const entry = d.data() as LoginLogEntry;
+        byId.set(entry.id, { ...entry, fullName: actor.fullName || entry.fullName || actor.username });
+      }
+      for (const snap of [legLoginSnap, legLogoutSnap]) {
+        for (const d of snap.docs) {
+          const entry = mapLegacyAuditToLogin(d.data(), actor.workspaceId, actor.uid);
+          byId.set(entry.id, { ...entry, fullName: actor.fullName || actor.username });
         }
       }
       const logs = Array.from(byId.values())
-        .sort((a, b) => b.id - a.id)
+        .sort((a, b) => b.createdAtMs - a.createdAtMs || b.createdAtCairo.localeCompare(a.createdAtCairo))
         .slice(0, 150);
-      return { logs, canViewAll };
+      return { logs, canViewAll: false, workspaces: [] };
     } catch (err) {
-      throwWrapped(err, OperationType.LIST, path);
+      throwWrapped(err, OperationType.LIST, loginPath);
     }
   },
 
@@ -2522,56 +2828,108 @@ export const firestoreApi = {
     })[];
   }> {
     const actor = await getCurrentActorDoc();
-    if (actor.accountScope !== 'shared_main') {
-      throw new BusinessError('إدارة المشرفين متاحة للمدير العام ضمن الحساب الرئيسي فقط', 403);
-    }
-    assertPerm(actor, ['admin.users.create', 'admin.users.permissions', 'admin.users.toggle']);
-    try {
-      const snap = await getDocs(query(collection(db, 'users'), limit(150)));
-      const rawUsers = snap.docs.map((d) => mapUserDoc(d.data()));
-      rawUsers.sort((a, b) => a.id - b.id);
 
-      const isolatedIds = [...new Set(rawUsers.filter((u) => u.accountScope === 'isolated_branch').map((u) => u.workspaceId))];
-      const statsMap = new Map<
-        number,
-        {
-          walletCount: number;
-          bookBalancePiasters: number;
-          netBalanceAfterProfitPiasters: number;
-          incomingPiasters: number;
-          outgoingPiasters: number;
+    if (isMainSuperAdmin(actor)) {
+      try {
+        const [snap, wsSnap] = await Promise.all([
+          getDocs(query(collection(db, 'users'), limit(250))),
+          getDocs(query(collection(db, 'workspaces'), limit(150))),
+        ]);
+        const wsOwnerUidMap = new Map<number, string>();
+        for (const wDoc of wsSnap.docs) {
+          const wd = wDoc.data() as any;
+          if (wd.workspaceId) wsOwnerUidMap.set(Number(wd.workspaceId), String(wd.ownerUid || ''));
         }
-      >();
 
-      await Promise.all(
-        isolatedIds.map(async (wid) => {
-          const [rawWallets, inc, out, adj, cols] = await Promise.all([
-            fetchRawWallets(wid),
-            fetchRawIncoming(wid),
-            fetchRawOutgoing(wid),
-            fetchRawAdjustments(wid),
-            fetchRawCollections(wid),
-          ]);
-          const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
-          const summary = computeSummaryFromData(wallets, inc, out, adj, cols);
-          statsMap.set(wid, {
-            walletCount: wallets.length,
-            bookBalancePiasters: summary.availableBookBalancePiasters,
-            netBalanceAfterProfitPiasters: summary.netAvailableAfterProfitPiasters,
-            incomingPiasters: summary.totalIncomingPiasters,
-            outgoingPiasters: summary.totalOutgoingPiasters,
-          });
-        })
-      );
+        const rawUsers = snap.docs.map((d) => {
+          const mapped = mapUserDoc(d.data());
+          const ownerUid = wsOwnerUidMap.get(mapped.workspaceId) || '';
+          const isBranchOwner =
+            !mapped.isSuperAdmin && mapped.accountScope === 'isolated_branch' && mapped.workspaceId > 1 && ownerUid === d.id;
+          return { ...mapped, uid: d.id, isBranchOwner };
+        });
 
-      return {
-        users: rawUsers.map((u) =>
-          u.accountScope === 'isolated_branch' ? { ...u, branchStats: statsMap.get(u.workspaceId) } : u
-        ),
-      };
-    } catch (err) {
-      throwWrapped(err, OperationType.LIST, 'users');
+        const ownerNameByWs = new Map<number, string>();
+        for (const u of rawUsers) {
+          if (u.isBranchOwner) ownerNameByWs.set(u.workspaceId, u.fullName || u.username);
+        }
+
+        rawUsers.sort((a, b) => a.workspaceId - b.workspaceId || a.id - b.id);
+
+        const isolatedIds = [...new Set(rawUsers.filter((u) => u.isBranchOwner).map((u) => u.workspaceId))];
+        const statsMap = new Map<
+          number,
+          {
+            walletCount: number;
+            bookBalancePiasters: number;
+            netBalanceAfterProfitPiasters: number;
+            incomingPiasters: number;
+            outgoingPiasters: number;
+          }
+        >();
+
+        await Promise.all(
+          isolatedIds.map(async (wid) => {
+            const [rawWallets, inc, out, adj, cols] = await Promise.all([
+              fetchRawWallets(wid),
+              fetchRawIncoming(wid),
+              fetchRawOutgoing(wid),
+              fetchRawAdjustments(wid),
+              fetchRawCollections(wid),
+            ]);
+            const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+            const summary = computeSummaryFromData(wallets, inc, out, adj, cols);
+            statsMap.set(wid, {
+              walletCount: wallets.length,
+              bookBalancePiasters: summary.availableBookBalancePiasters,
+              netBalanceAfterProfitPiasters: summary.netAvailableAfterProfitPiasters,
+              incomingPiasters: summary.totalIncomingPiasters,
+              outgoingPiasters: summary.totalOutgoingPiasters,
+            });
+          })
+        );
+
+        return {
+          users: rawUsers.map((u) =>
+            u.isBranchOwner
+              ? { ...u, branchStats: statsMap.get(u.workspaceId) }
+              : u.accountScope === 'isolated_branch' && u.workspaceId > 1
+              ? { ...u, branchOwnerName: ownerNameByWs.get(u.workspaceId) || `فرع #${u.workspaceId}` }
+              : u
+          ),
+        };
+      } catch (err) {
+        throwWrapped(err, OperationType.LIST, 'users');
+      }
     }
+
+    if (isIsolatedBranchAdmin(actor)) {
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'users'),
+            where('workspaceId', '==', actor.workspaceId),
+            where('accountScope', '==', 'isolated_branch'),
+            where('isSuperAdmin', '==', false),
+            limit(100)
+          )
+        );
+        const subUsers = snap.docs
+          .filter((d) => d.id !== actor.uid)
+          .map((d) => ({
+            ...mapUserDoc(d.data()),
+            uid: d.id,
+            isBranchOwner: false,
+            branchOwnerName: actor.fullName || actor.username,
+          }))
+          .sort((a, b) => a.id - b.id);
+        return { users: subUsers };
+      } catch (err) {
+        throwWrapped(err, OperationType.LIST, 'users');
+      }
+    }
+
+    throw new BusinessError('إدارة المشرفين متاحة للمدير العام أو صاحب الحساب المستقل فقط', 403);
   },
 
   async createUser(body: {
@@ -2584,16 +2942,21 @@ export const firestoreApi = {
     permissions: PermissionKey[];
   }): Promise<{ user: AuthUser }> {
     const actor = await getCurrentActorDoc();
-    if (actor.accountScope !== 'shared_main' || !actor.isSuperAdmin) {
-      throw new BusinessError('إضافة المشرفين متاحة للمدير العام فقط', 403);
+    const isMainAdmin = isMainSuperAdmin(actor);
+    const isBranchAdmin = isIsolatedBranchAdmin(actor);
+    if (!isMainAdmin && !isBranchAdmin) {
+      throw new BusinessError('إضافة المشرفين متاحة للمدير العام أو صاحب الحساب المستقل فقط', 403);
     }
-    assertPerm(actor, ['admin.users.create']);
 
     const username = (body.username || '').trim();
     const fullName = (body.fullName || '').trim().slice(0, 120);
     const contactInfo = (body.contactInfo || '').trim().slice(0, 200);
     const password = body.password || '';
-    const accountScope: AccountScope = body.accountScope === 'isolated_branch' ? 'isolated_branch' : 'shared_main';
+    const accountScope: AccountScope = isBranchAdmin
+      ? 'isolated_branch'
+      : body.accountScope === 'isolated_branch'
+      ? 'isolated_branch'
+      : 'shared_main';
 
     if (!/^[a-zA-Z0-9_.\-]{3,50}$/.test(username)) {
       throw new BusinessError('اسم المستخدم يجب أن يكون 3 أحرف على الأقل (أحرف إنجليزية وأرقام فقط)');
@@ -2601,104 +2964,158 @@ export const firestoreApi = {
     if (!fullName) throw new BusinessError('الاسم الكامل مطلوب');
     if (password.length < 6) throw new BusinessError('كلمة المرور يجب أن تكون 6 أحرف على الأقل');
 
-    const existingSnap = await getDocs(query(collection(db, 'users'), limit(150)));
-    if (existingSnap.docs.some((d) => String(d.data()?.username || '').toLowerCase() === username.toLowerCase())) {
-      throw new BusinessError('اسم المستخدم مستخدم بالفعل', 409);
+    // Check local duplicates before invoking Firebase Auth (Firebase Auth guarantees global uniqueness)
+    if (isMainAdmin) {
+      const existingSnap = await getDocs(query(collection(db, 'users'), limit(250)));
+      if (existingSnap.docs.some((d) => String(d.data()?.username || '').toLowerCase() === username.toLowerCase())) {
+        throw new BusinessError('اسم المستخدم مستخدم بالفعل', 409);
+      }
+    } else {
+      const branchSnap = await getDocs(
+        query(
+          collection(db, 'users'),
+          where('workspaceId', '==', actor.workspaceId),
+          where('accountScope', '==', 'isolated_branch'),
+          where('isSuperAdmin', '==', false),
+          limit(100)
+        )
+      );
+      if (branchSnap.docs.some((d) => String(d.data()?.username || '').toLowerCase() === username.toLowerCase())) {
+        throw new BusinessError('اسم المستخدم مستخدم بالفعل', 409);
+      }
     }
 
     const validSet = new Set<string>(ALL_PERMISSION_KEYS);
+    const actorPermSet = new Set<string>(actor.permissions);
     const requestedPerms = Array.from(
       new Set(
         (Array.isArray(body.permissions) ? body.permissions : []).filter(
-          (p): p is PermissionKey => validSet.has(p) && !p.startsWith('admin.')
+          (p): p is PermissionKey =>
+            validSet.has(p) && !p.startsWith('admin.') && (isMainAdmin || actorPermSet.has(p))
         )
       )
     );
 
-    // Create Firebase Auth account on isolated secondary app so Super Admin session stays signed in
-    const secAppName = `sup-creator-${Date.now()}`;
+    // Create Firebase Auth account on isolated secondary app so the creator's session stays signed in
+    const secAppName = `sup-creator-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const secApp = initializeApp(firebaseConfig, secAppName);
     const secAuth = getAuth(secApp);
+    let createdAuthUser: any = null;
     let newUid: string;
     try {
       const cred = await createUserWithEmailAndPassword(secAuth, usernameToAuthEmail(username), password);
+      createdAuthUser = cred.user;
       newUid = cred.user.uid;
-      await signOut(secAuth).catch(() => {});
     } catch (err) {
-      mapFirebaseAuthError(err);
-    } finally {
       await deleteApp(secApp).catch(() => {});
+      mapFirebaseAuthError(err);
     }
 
     const nowCairo = getCairoNow().cairoDisplay;
-    const metaRef = doc(db, 'system', 'meta');
 
     try {
-      const createdUser = await runTransaction(db, async (tx) => {
-        const metaSnap = await tx.get(metaRef);
-        const metaData = metaSnap.exists()
-          ? (metaSnap.data() as any)
-          : { nextUserNumericId: 2, nextWorkspaceId: 2 };
-        const numericId = Number(metaData.nextUserNumericId || 2);
-        const nextWsId = Number(metaData.nextWorkspaceId || 2);
-        const targetWorkspaceId = accountScope === 'isolated_branch' ? nextWsId : 1;
-
-        const userDoc = {
-          uid: newUid,
-          numericId,
-          username,
-          fullName,
-          contactInfo,
-          isSuperAdmin: false,
-          isActive: true,
-          mustChangePassword: Boolean(body.mustChangePassword),
-          accountScope,
-          workspaceId: targetWorkspaceId,
-          permissions: requestedPerms,
-          lastLoginCairo: '',
-          createdAtCairo: nowCairo,
-        };
-
-        tx.set(doc(db, 'users', newUid), userDoc);
-        tx.set(metaRef, {
-          nextUserNumericId: numericId + 1,
-          nextWorkspaceId: accountScope === 'isolated_branch' ? nextWsId + 1 : nextWsId,
-        });
-
-        if (accountScope === 'isolated_branch') {
-          const branchWsKey = wsDocId(targetWorkspaceId);
-          tx.set(doc(db, 'workspaces', branchWsKey), {
-            workspaceId: targetWorkspaceId,
-            name: `فرع ${fullName}`.slice(0, 120),
-            ownerUid: newUid,
-            nextWalletId: 2,
-            nextRecipientId: 1,
-            nextIncomingId: 1,
-            nextOutgoingId: 1,
-            nextCollectionId: 1,
-            nextAdjustmentId: 1,
-            nextAuditLogId: 1,
-            createdAtCairo: nowCairo,
-          });
-          tx.set(doc(db, 'workspaces', branchWsKey, 'wallets', '1'), {
-            id: 1,
-            workspaceId: targetWorkspaceId,
-            name: `خزنة الفرع - ${fullName}`.slice(0, 120),
-            walletType: 'other',
-            bankOrNetwork: '',
-            ownerName: fullName,
-            accountIdentifier: '',
-            openingBalancePiasters: 0,
+      let createdUser: AuthUser;
+      if (isBranchAdmin) {
+        const wsRef = doc(db, 'workspaces', wsDocId(actor.workspaceId));
+        createdUser = await runTransaction(db, async (tx) => {
+          const wsSnap = await tx.get(wsRef);
+          if (!wsSnap.exists()) {
+            throw new BusinessError('مساحة عمل الحساب المستقل غير موجودة', 404);
+          }
+          const wsData = wsSnap.data() as any;
+          if (String(wsData.ownerUid || '') !== actor.uid) {
+            throw new BusinessError('فقط صاحب الحساب المستقل يمكنه إضافة مشرفين فرعيين له', 403);
+          }
+          const seq = Number(wsData.nextSubUserSeq || 1);
+          const numericId = actor.workspaceId * 1_000_000 + seq;
+          const userDoc = {
+            uid: newUid,
+            numericId,
+            username,
+            fullName,
+            contactInfo,
+            isSuperAdmin: false,
             isActive: true,
+            mustChangePassword: Boolean(body.mustChangePassword),
+            accountScope: 'isolated_branch' as const,
+            workspaceId: actor.workspaceId,
+            permissions: requestedPerms,
+            lastLoginCairo: '',
             createdAtCairo: nowCairo,
-          });
-        }
+          };
+          tx.set(doc(db, 'users', newUid), userDoc);
+          tx.update(wsRef, { nextSubUserSeq: seq + 1 });
+          return { ...mapUserDoc(userDoc), uid: newUid, isBranchOwner: false, branchOwnerName: actor.fullName };
+        });
+      } else {
+        const metaRef = doc(db, 'system', 'meta');
+        createdUser = await runTransaction(db, async (tx) => {
+          const metaSnap = await tx.get(metaRef);
+          const metaData = metaSnap.exists()
+            ? (metaSnap.data() as any)
+            : { nextUserNumericId: 2, nextWorkspaceId: 2 };
+          const numericId = Number(metaData.nextUserNumericId || 2);
+          const nextWsId = Number(metaData.nextWorkspaceId || 2);
+          const targetWorkspaceId = accountScope === 'isolated_branch' ? nextWsId : 1;
 
-        return mapUserDoc(userDoc);
-      });
+          const userDoc = {
+            uid: newUid,
+            numericId,
+            username,
+            fullName,
+            contactInfo,
+            isSuperAdmin: false,
+            isActive: true,
+            mustChangePassword: Boolean(body.mustChangePassword),
+            accountScope,
+            workspaceId: targetWorkspaceId,
+            permissions: requestedPerms,
+            lastLoginCairo: '',
+            createdAtCairo: nowCairo,
+          };
+
+          tx.set(doc(db, 'users', newUid), userDoc);
+          tx.set(metaRef, {
+            nextUserNumericId: numericId + 1,
+            nextWorkspaceId: accountScope === 'isolated_branch' ? nextWsId + 1 : nextWsId,
+          });
+
+          if (accountScope === 'isolated_branch') {
+            const branchWsKey = wsDocId(targetWorkspaceId);
+            tx.set(doc(db, 'workspaces', branchWsKey), {
+              workspaceId: targetWorkspaceId,
+              name: `فرع ${fullName}`.slice(0, 120),
+              ownerUid: newUid,
+              nextWalletId: 2,
+              nextRecipientId: 1,
+              nextIncomingId: 1,
+              nextOutgoingId: 1,
+              nextCollectionId: 1,
+              nextAdjustmentId: 1,
+              nextAuditLogId: 1,
+              nextSubUserSeq: 1,
+              createdAtCairo: nowCairo,
+            });
+            tx.set(doc(db, 'workspaces', branchWsKey, 'wallets', '1'), {
+              id: 1,
+              workspaceId: targetWorkspaceId,
+              name: `خزنة الفرع - ${fullName}`.slice(0, 120),
+              walletType: 'other',
+              bankOrNetwork: '',
+              ownerName: fullName,
+              accountIdentifier: '',
+              openingBalancePiasters: 0,
+              isActive: true,
+              createdAtCairo: nowCairo,
+            });
+          }
+
+          return { ...mapUserDoc(userDoc), uid: newUid, isBranchOwner: accountScope === 'isolated_branch' };
+        });
+      }
 
       await appendAuditLog({
-        workspaceId: 1,
+        workspaceId: isBranchAdmin ? actor.workspaceId : 1,
         userId: actor.id,
         username: actor.username,
         actionType: 'user.create',
@@ -2708,28 +3125,39 @@ export const firestoreApi = {
       });
       return { user: createdUser };
     } catch (err) {
+      if (createdAuthUser) {
+        await deleteAuthUser(createdAuthUser).catch(() => {});
+      }
       throwWrapped(err, OperationType.CREATE, `users/${newUid}`);
+    } finally {
+      await signOut(secAuth).catch(() => {});
+      await deleteApp(secApp).catch(() => {});
     }
   },
 
   async updateUserPermissions(id: number, permissions: PermissionKey[]): Promise<{ user: AuthUser }> {
     const actor = await getCurrentActorDoc();
-    if (actor.accountScope !== 'shared_main') {
-      throw new BusinessError('إدارة صلاحيات المشرفين متاحة في الحساب الرئيسي فقط', 403);
+    const isMainAdmin = isMainSuperAdmin(actor);
+    const isBranchAdmin = isIsolatedBranchAdmin(actor);
+    if (!isMainAdmin && !isBranchAdmin) {
+      throw new BusinessError('إدارة صلاحيات المشرفين متاحة للمدير العام أو صاحب الحساب المستقل فقط', 403);
     }
-    assertPerm(actor, ['admin.users.permissions']);
-    const snap = await getDocs(query(collection(db, 'users'), limit(150)));
-    const targetSnap = snap.docs.find((d) => Number(d.data()?.numericId) === id);
+    const targetSnap = await findManagedUserDoc(actor, id);
     if (!targetSnap) throw new BusinessError('المستخدم غير موجود', 404);
     const targetData = targetSnap.data() as any;
     if (targetData.isSuperAdmin) {
       throw new BusinessError('صلاحيات المدير الرئيسي ثابتة ولا يمكن تقليصها');
     }
+    if (targetSnap.id === actor.uid) {
+      throw new BusinessError('لا يمكنك تعديل صلاحيات حسابك الحالي');
+    }
     const validSet = new Set<string>(ALL_PERMISSION_KEYS);
+    const actorPermSet = new Set<string>(actor.permissions);
     const cleanPerms = Array.from(
       new Set(
         (Array.isArray(permissions) ? permissions : []).filter(
-          (p): p is PermissionKey => validSet.has(p) && !p.startsWith('admin.')
+          (p): p is PermissionKey =>
+            validSet.has(p) && !p.startsWith('admin.') && (isMainAdmin || actorPermSet.has(p))
         )
       )
     );
@@ -2737,7 +3165,7 @@ export const firestoreApi = {
     try {
       await updateDoc(doc(db, 'users', targetSnap.id), { permissions: cleanPerms });
       await appendAuditLog({
-        workspaceId: 1,
+        workspaceId: isBranchAdmin ? actor.workspaceId : 1,
         userId: actor.id,
         username: actor.username,
         actionType: 'user.update_permissions',
@@ -2754,20 +3182,21 @@ export const firestoreApi = {
 
   async updateUserStatus(id: number, isActive: boolean): Promise<{ user: AuthUser }> {
     const actor = await getCurrentActorDoc();
-    if (actor.accountScope !== 'shared_main') {
-      throw new BusinessError('تفعيل أو إيقاف الحسابات متاح في الحساب الرئيسي فقط', 403);
+    const isMainAdmin = isMainSuperAdmin(actor);
+    const isBranchAdmin = isIsolatedBranchAdmin(actor);
+    if (!isMainAdmin && !isBranchAdmin) {
+      throw new BusinessError('تفعيل أو إيقاف الحسابات متاحة للمدير العام أو صاحب الحساب المستقل فقط', 403);
     }
-    assertPerm(actor, ['admin.users.toggle']);
-    const snap = await getDocs(query(collection(db, 'users'), limit(150)));
-    const targetSnap = snap.docs.find((d) => Number(d.data()?.numericId) === id);
+    const targetSnap = await findManagedUserDoc(actor, id);
     if (!targetSnap) throw new BusinessError('المستخدم غير موجود', 404);
     const targetData = targetSnap.data() as any;
     if (targetData.isSuperAdmin) throw new BusinessError('لا يمكن إيقاف حساب المدير الرئيسي');
+    if (targetSnap.id === actor.uid) throw new BusinessError('لا يمكنك إيقاف حسابك الحالي');
 
     try {
       await updateDoc(doc(db, 'users', targetSnap.id), { isActive: Boolean(isActive) });
       await appendAuditLog({
-        workspaceId: 1,
+        workspaceId: isBranchAdmin ? actor.workspaceId : 1,
         userId: actor.id,
         username: actor.username,
         actionType: isActive ? 'user.enable' : 'user.disable',
@@ -2782,54 +3211,81 @@ export const firestoreApi = {
 
   async deleteUser(id: number, deleteBranchData = false): Promise<{ ok: boolean }> {
     const actor = await getCurrentActorDoc();
-    if (actor.accountScope !== 'shared_main' || !actor.isSuperAdmin) {
-      throw new BusinessError('حذف المشرفين متاح للمدير العام فقط', 403);
+    const isMainAdmin = isMainSuperAdmin(actor);
+    const isBranchAdmin = isIsolatedBranchAdmin(actor);
+    if (!isMainAdmin && !isBranchAdmin) {
+      throw new BusinessError('حذف المشرفين متاح للمدير العام أو صاحب الحساب المستقل فقط', 403);
     }
-    assertPerm(actor, ['admin.users.toggle']);
     if (id === actor.id) {
       throw new BusinessError('لا يمكنك حذف حسابك الحالي');
     }
 
-    const snap = await getDocs(query(collection(db, 'users'), limit(150)));
-    const targetSnap = snap.docs.find((d) => Number(d.data()?.numericId) === id);
+    const targetSnap = await findManagedUserDoc(actor, id);
     if (!targetSnap) throw new BusinessError('المشرف غير موجود', 404);
     const targetData = targetSnap.data() as any;
     if (targetData.isSuperAdmin) {
       throw new BusinessError('لا يمكن حذف حساب المدير الرئيسي');
     }
+    if (targetSnap.id === actor.uid) {
+      throw new BusinessError('لا يمكنك حذف حسابك الحالي');
+    }
 
     const targetWsId = Number(targetData.workspaceId || 1);
     const targetScope = targetData.accountScope === 'isolated_branch' ? 'isolated_branch' : 'shared_main';
+    let shouldDeleteBranch = false;
 
     try {
-      if (targetScope === 'isolated_branch' && deleteBranchData && targetWsId > 1) {
+      if (isMainAdmin && targetScope === 'isolated_branch' && deleteBranchData && targetWsId > 1) {
         const wsKey = wsDocId(targetWsId);
-        const subCols = [
-          'wallets',
-          'recipients',
-          'incomingTransactions',
-          'outgoingTransactions',
-          'profitCollections',
-          'reconciliationAdjustments',
-          'auditLogs',
-        ] as const;
+        const wsSnap = await getDoc(doc(db, 'workspaces', wsKey));
+        const isTargetBranchOwner = wsSnap.exists() && String((wsSnap.data() as any)?.ownerUid || '') === targetSnap.id;
+        if (isTargetBranchOwner) {
+          shouldDeleteBranch = true;
+          const subCols = [
+            'wallets',
+            'recipients',
+            'incomingTransactions',
+            'outgoingTransactions',
+            'profitCollections',
+            'reconciliationAdjustments',
+            'auditLogs',
+            'loginLogs',
+          ] as const;
 
-        for (const sub of subCols) {
-          const subSnap = await getDocs(collection(db, 'workspaces', wsKey, sub));
-          if (!subSnap.empty) {
-            for (let i = 0; i < subSnap.docs.length; i += 400) {
-              const batch = writeBatch(db);
-              subSnap.docs.slice(i, i + 400).forEach((docSnap) => batch.delete(docSnap.ref));
-              await batch.commit();
+          for (const sub of subCols) {
+            const subSnap = await getDocs(collection(db, 'workspaces', wsKey, sub));
+            if (!subSnap.empty) {
+              for (let i = 0; i < subSnap.docs.length; i += 400) {
+                const batch = writeBatch(db);
+                subSnap.docs.slice(i, i + 400).forEach((docSnap) => batch.delete(docSnap.ref));
+                await batch.commit();
+              }
             }
           }
+
+          // Remove any sub-supervisors belonging strictly to this deleted branch
+          const branchUsersSnap = await getDocs(
+            query(
+              collection(db, 'users'),
+              where('workspaceId', '==', targetWsId),
+              where('accountScope', '==', 'isolated_branch'),
+              where('isSuperAdmin', '==', false),
+              limit(150)
+            )
+          );
+          for (const buDoc of branchUsersSnap.docs) {
+            if (buDoc.id !== targetSnap.id) {
+              await deleteDoc(doc(db, 'users', buDoc.id));
+            }
+          }
+
+          await deleteDoc(doc(db, 'workspaces', wsKey));
         }
-        await deleteDoc(doc(db, 'workspaces', wsKey));
       }
 
       await deleteDoc(doc(db, 'users', targetSnap.id));
       await appendAuditLog({
-        workspaceId: 1,
+        workspaceId: isBranchAdmin ? actor.workspaceId : 1,
         userId: actor.id,
         username: actor.username,
         actionType: 'user.delete',
@@ -2840,7 +3296,7 @@ export const firestoreApi = {
           workspaceId: targetWsId,
           fullName: targetData.fullName,
         },
-        after: { deleted: true, deleteBranchData: Boolean(deleteBranchData && targetScope === 'isolated_branch') },
+        after: { deleted: true, deleteBranchData: shouldDeleteBranch },
       });
       return { ok: true };
     } catch (err) {

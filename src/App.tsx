@@ -120,7 +120,7 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
     case 'reports':
       return userHasPermission(u, 'view.reports');
     case 'supervisors':
-      return u.isSuperAdmin && u.accountScope === 'shared_main';
+      return (u.isSuperAdmin && u.accountScope === 'shared_main') || Boolean(u.isBranchOwner);
     case 'audit':
       return userHasPermission(u, 'view.audit');
     case 'settings':
@@ -137,6 +137,8 @@ function getDefaultNavForUser(u: AuthUser): NavTarget {
 
 export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
+  const [authConnectionError, setAuthConnectionError] = useState<string | null>(null);
+  const [authRetryTick, setAuthRetryTick] = useState(0);
   const [fbUid, setFbUid] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [nav, setNav] = useState<NavTarget>({ page: 'dashboard' });
@@ -171,6 +173,9 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (!active) return;
       if (!fbUser) {
+        setAuthConnectionError(null);
+        setActiveWorkspaceId(null);
+        setInspectedBranch(null);
         setAuthToken(null);
         setFbUid(null);
         setUser(null);
@@ -178,17 +183,31 @@ export default function App() {
         return;
       }
       try {
+        setAuthConnectionError(null);
+        setActiveWorkspaceId(null);
+        setInspectedBranch(null);
         setAuthToken(fbUser.uid);
         const res = await api.me();
         if (!active) return;
         setFbUid(fbUser.uid);
         setUser(res.user);
         setNav(getDefaultNavForUser(res.user));
-      } catch {
+      } catch (err: any) {
         if (!active) return;
-        setAuthToken(null);
-        setFbUid(null);
-        setUser(null);
+        const isOffline =
+          err?.code === 'unavailable' ||
+          err?.status === 503 ||
+          String(err?.message || '').toLowerCase().includes('offline') ||
+          String(err?.message || '').toLowerCase().includes('unavailable');
+        if (isOffline) {
+          setAuthConnectionError(
+            err?.message || 'تعذر الاتصال بقاعدة البيانات السحابية حالياً. يرجى التحقق من اتصال الإنترنت ثم إعادة المحاولة.'
+          );
+        } else {
+          setAuthToken(null);
+          setFbUid(null);
+          setUser(null);
+        }
       } finally {
         if (active) setAuthChecking(false);
       }
@@ -197,7 +216,7 @@ export default function App() {
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [authRetryTick]);
 
   // Live-sync current user's permissions and active status when updated by the Super Admin
   useEffect(() => {
@@ -208,6 +227,8 @@ export default function App() {
       (snap) => {
         if (!snap.exists()) {
           void signOut(auth).catch(() => {});
+          setActiveWorkspaceId(null);
+          setInspectedBranch(null);
           setAuthToken(null);
           setFbUid(null);
           setUser(null);
@@ -217,6 +238,8 @@ export default function App() {
         const isActive = Boolean(d.isActive);
         if (!isActive) {
           void signOut(auth).catch(() => {});
+          setActiveWorkspaceId(null);
+          setInspectedBranch(null);
           setAuthToken(null);
           setFbUid(null);
           setUser(null);
@@ -438,6 +461,45 @@ export default function App() {
     );
   }
 
+  if (authConnectionError && !user) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-4 shadow-sm">
+          <div className="w-11 h-11 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-base font-bold text-slate-900">تعذر الاتصال بقاعدة البيانات</h1>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{authConnectionError}</p>
+          </div>
+          <div className="flex items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthConnectionError(null);
+                setAuthChecking(true);
+                setAuthRetryTick((n) => n + 1);
+              }}
+              className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl cursor-pointer"
+            >
+              إعادة المحاولة
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthConnectionError(null);
+                void handleLogout();
+              }}
+              className="px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-xl cursor-pointer"
+            >
+              صفحة الدخول
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!user || user.mustChangePassword) {
     return <LoginScreen onAuthenticated={handleAuthenticated} mustChangeUser={user?.mustChangePassword ? user : null} />;
   }
@@ -472,9 +534,9 @@ export default function App() {
   const monogram = Array.from(displayName)[0]?.toUpperCase() || 'م';
   const roleLabel = user.isSuperAdmin
     ? 'مرحباً بك · المدير العام'
-    : user.accountScope === 'isolated_branch'
+    : user.isBranchOwner
     ? 'مرحباً بك · حساب فرعي مستقل'
-    : 'مرحباً بك · مشرف لوحة التحكم';
+    : 'مرحباً بك · مشرف فرعي';
 
   const navigateTo = (target: NavTarget) => {
     if (!isPageVisibleForUser(user, target.page)) return;
@@ -532,7 +594,7 @@ export default function App() {
                 <span className="font-mono-num">{user.username}</span> ·{' '}
                 {user.isSuperAdmin
                   ? 'المدير العام'
-                  : user.accountScope === 'isolated_branch'
+                  : user.isBranchOwner
                   ? 'حساب فرعي مستقل'
                   : visibleNavItems.length === 0
                   ? 'لا توجد أقسام متاحة'
@@ -735,7 +797,9 @@ export default function App() {
                 </div>
                 <h2 className="text-base font-bold text-slate-900">لا توجد أقسام متاحة لحسابك حالياً</h2>
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                  جميع الأقسام محجوبة عن هذا الحساب في الوقت الحالي. يرجى التواصل مع المدير العام لتفعيل صلاحيات المشاهدة أو التعديل المطلوبة.
+                  {user.accountScope === 'isolated_branch' && !user.isBranchOwner
+                    ? 'جميع الأقسام محجوبة عن هذا الحساب في الوقت الحالي. يرجى التواصل مع مدير الحساب لتفعيل صلاحيات المشاهدة أو التعديل المطلوبة.'
+                    : 'جميع الأقسام محجوبة عن هذا الحساب في الوقت الحالي. يرجى التواصل مع المدير العام لتفعيل صلاحيات المشاهدة أو التعديل المطلوبة.'}
                 </p>
               </div>
             ) : !currentPageAllowed ? (
@@ -831,7 +895,7 @@ export default function App() {
                   <SupervisorsView currentUser={user} onInspectBranch={handleInspectBranch} />
                 )}
 
-                {nav.page === 'audit' && <AuditLogView />}
+                {nav.page === 'audit' && <AuditLogView key={inspectedBranch?.workspaceId ?? user.workspaceId} />}
 
                 {nav.page === 'settings' && (
                   <SettingsAndBackupView

@@ -30,10 +30,13 @@ export const BANK_FEE_SOURCE_LABELS: Record<BankFeeSource, string> = {
 
 export interface AuthUser {
   id: number;
+  uid?: string;
   username: string;
   fullName: string;
   contactInfo: string;
   isSuperAdmin: boolean;
+  isBranchOwner?: boolean;
+  branchOwnerName?: string | null;
   isActive: boolean;
   mustChangePassword: boolean;
   accountScope: AccountScope;
@@ -198,6 +201,24 @@ export interface AuditLogEntry {
   clientInfo: string;
   outcome: 'success' | 'denied';
   createdAtCairo: string;
+}
+
+export type LoginLogRoleCategory = 'super_admin' | 'main_sub' | 'branch_owner' | 'branch_sub';
+
+export interface LoginLogEntry {
+  id: string;
+  workspaceId: number;
+  userId: number;
+  userUid: string;
+  username: string;
+  fullName: string;
+  actionType: 'auth.login' | 'auth.logout';
+  clientInfo: string;
+  outcome: 'success' | 'denied';
+  createdAtCairo: string;
+  createdAtMs: number;
+  accountLabel?: string;
+  roleCategory?: LoginLogRoleCategory;
 }
 
 export interface AppSettings {

@@ -30,7 +30,6 @@ import {
   type PermissionKey,
   type SectionAccessLevel,
 } from '../shared/permissions.ts';
-import { userHasPermission } from '../shared/permissions_client.ts';
 import type { AccountScope, AuthUser } from '../shared/types.ts';
 
 type UserWithStats = AuthUser & {
@@ -60,21 +59,46 @@ interface SectionAccessMatrixProps {
   perms: PermissionKey[];
   onChange: (next: PermissionKey[]) => void;
   accountScope: AccountScope;
+  allowedPermissions?: PermissionKey[];
 }
 
-const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChange, accountScope }) => {
+const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({
+  perms,
+  onChange,
+  accountScope,
+  allowedPermissions,
+}) => {
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const allowedSet = allowedPermissions
+    ? new Set<PermissionKey>(allowedPermissions.filter((p) => !p.startsWith('admin.')))
+    : null;
+  const clampPerms = (list: PermissionKey[]): PermissionKey[] =>
+    allowedSet
+      ? list.filter((p) => allowedSet.has(p))
+      : list.filter((p) => !p.startsWith('admin.'));
+
   const summary = summarizeSectionAccess(perms);
   const selectedNonAdminCount = perms.filter((p) => !p.startsWith('admin.')).length;
+  const totalAvailableCount = allowedSet
+    ? SUB_SUPERVISOR_PERMS.filter((p) => allowedSet.has(p.key)).length
+    : SUB_SUPERVISOR_PERMS.length;
+
+  const visibleTemplates = ROLE_TEMPLATES.filter((t) => {
+    if (allowedSet) {
+      return t.id !== 'branch_full' && t.permissions.some((p) => allowedSet.has(p));
+    }
+    return accountScope === 'isolated_branch' || t.id !== 'branch_full';
+  });
 
   const handleSetLevel = (sectionId: (typeof SECTION_ACCESS_CONFIG)[number]['id'], level: SectionAccessLevel) => {
-    onChange(setSectionAccessLevel(perms, sectionId, level));
+    onChange(clampPerms(setSectionAccessLevel(perms, sectionId, level)));
   };
 
   const handleTogglePerm = (perm: PermissionKey) => {
     if (perms.includes(perm)) {
       onChange(perms.filter((p) => p !== perm));
     } else {
+      if (allowedSet && !allowedSet.has(perm)) return;
       onChange([...perms, perm]);
     }
   };
@@ -82,22 +106,24 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChan
   return (
     <div className="space-y-4">
       {/* Quick Role Templates */}
-      <div className="space-y-2">
-        <div className="text-xs font-semibold text-slate-700">قوالب صلاحيات سريعة (اختياري — قابلة للتعديل لكل قسم)</div>
-        <div className="flex flex-wrap gap-1.5">
-          {ROLE_TEMPLATES.filter((t) => accountScope === 'isolated_branch' || t.id !== 'branch_full').map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              onClick={() => onChange([...tpl.permissions])}
-              className="px-3 py-1.5 text-xs text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-              title={tpl.description}
-            >
-              {tpl.label}
-            </button>
-          ))}
+      {visibleTemplates.length > 0 && (
+        <div className="space-y-2">
+          <div className="text-xs font-semibold text-slate-700">قوالب صلاحيات سريعة (اختياري — قابلة للتعديل لكل قسم)</div>
+          <div className="flex flex-wrap gap-1.5">
+            {visibleTemplates.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => onChange(clampPerms([...tpl.permissions]))}
+                className="px-3 py-1.5 text-xs text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                title={tpl.description}
+              >
+                {tpl.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Bulk Controls & Live Summary */}
       <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
@@ -129,14 +155,14 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChan
             </button>
             <button
               type="button"
-              onClick={() => onChange(applyAllSectionsLevel('view'))}
+              onClick={() => onChange(clampPerms(applyAllSectionsLevel('view')))}
               className="px-2.5 py-1 text-[11px] font-medium text-sky-700 bg-white border border-sky-200 hover:bg-sky-50 rounded-md cursor-pointer"
             >
               مشاهدة الكل
             </button>
             <button
               type="button"
-              onClick={() => onChange(applyAllSectionsLevel('edit'))}
+              onClick={() => onChange(clampPerms(applyAllSectionsLevel('edit')))}
               className="px-2.5 py-1 text-[11px] font-medium text-emerald-700 bg-white border border-emerald-200 hover:bg-emerald-50 rounded-md cursor-pointer"
             >
               تعديل الكل
@@ -148,6 +174,8 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChan
           {SECTION_ACCESS_CONFIG.map((section) => {
             const level = getSectionAccessLevel(perms, section.id);
             const custom = isSectionCustom(perms, section.id);
+            const canGrantView = !allowedSet || section.viewPerms.some((p) => allowedSet.has(p));
+            const canGrantEdit = section.supportsEdit && (!allowedSet || section.editPerms.some((p) => allowedSet.has(p)));
             return (
               <div
                 key={section.id}
@@ -190,12 +218,16 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChan
                   </button>
                   <button
                     type="button"
+                    disabled={!canGrantView}
                     aria-pressed={level === 'view'}
+                    title={canGrantView ? 'السماح بمشاهدة هذا القسم فقط' : 'لا يملك حسابك المستقل صلاحية مشاهدة هذا القسم'}
                     onClick={() => handleSetLevel(section.id, 'view')}
-                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                      level === 'view'
-                        ? 'bg-sky-600 text-white shadow-xs'
-                        : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                      !canGrantView
+                        ? 'text-slate-300 cursor-not-allowed'
+                        : level === 'view'
+                        ? 'bg-sky-600 text-white shadow-xs cursor-pointer'
+                        : 'text-slate-600 hover:bg-white hover:text-slate-900 cursor-pointer'
                     }`}
                   >
                     <Eye className="w-3.5 h-3.5" />
@@ -203,12 +235,18 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChan
                   </button>
                   <button
                     type="button"
-                    disabled={!section.supportsEdit}
+                    disabled={!canGrantEdit}
                     aria-pressed={level === 'edit'}
-                    title={section.supportsEdit ? 'السماح بالعرض والإضافة والتعديل والاعتماد في هذا القسم' : 'هذا القسم للعرض فقط ولا يحتوي على عمليات تعديل'}
+                    title={
+                      !section.supportsEdit
+                        ? 'هذا القسم للعرض فقط ولا يحتوي على عمليات تعديل'
+                        : !canGrantEdit
+                        ? 'لا يملك حسابك المستقل صلاحية تعديل هذا القسم'
+                        : 'السماح بالعرض والإضافة والتعديل والاعتماد في هذا القسم'
+                    }
                     onClick={() => handleSetLevel(section.id, 'edit')}
                     className={`px-2.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
-                      !section.supportsEdit
+                      !canGrantEdit
                         ? 'text-slate-300 cursor-not-allowed'
                         : level === 'edit'
                         ? 'bg-emerald-600 text-white shadow-xs cursor-pointer'
@@ -226,7 +264,11 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChan
 
         <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center gap-2 text-[11px] text-slate-600">
           <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-          <span>قسما «إدارة المشرفين» و«الإعدادات والنسخ» محجوبان تلقائياً عن المشرفين الفرعيين ومقصوران على المدير العام فقط.</span>
+          <span>
+            {allowedSet
+              ? 'يمكنك منح المشرف الفرعي صلاحيات من ضمن صلاحيات حسابك المستقل فقط؛ ولا يمكنه إضافة مشرفين أو الوصول لأي حسابات أخرى.'
+              : 'قسما «إدارة المشرفين» و«الإعدادات والنسخ» محجوبان تلقائياً عن المشرفين الفرعيين، بينما يمكن لصاحب الحساب المستقل إضافة مشرفين فرعيين داخل حسابه فقط.'}
+          </span>
         </div>
       </div>
 
@@ -240,7 +282,7 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChan
           <span className="inline-flex items-center gap-2">
             <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
             <span>
-              صلاحيات تفصيلية متقدمة ({selectedNonAdminCount} من {SUB_SUPERVISOR_PERMS.length})
+              صلاحيات تفصيلية متقدمة ({selectedNonAdminCount} من {totalAvailableCount})
             </span>
           </span>
           {showAdvanced ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
@@ -252,12 +294,25 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChan
               <div key={cat.key} className="border border-slate-200 rounded-lg p-3 space-y-2">
                 <div className="text-xs font-bold text-slate-900">{cat.label}</div>
                 <div className="space-y-1.5">
-                  {SUB_SUPERVISOR_PERMS.filter((p) => p.category === cat.key).map((p) => (
-                    <label key={p.key} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                      <input type="checkbox" checked={perms.includes(p.key)} onChange={() => handleTogglePerm(p.key)} />
-                      <span>{p.label}</span>
-                    </label>
-                  ))}
+                  {SUB_SUPERVISOR_PERMS.filter((p) => p.category === cat.key).map((p) => {
+                    const isAllowed = !allowedSet || allowedSet.has(p.key);
+                    return (
+                      <label
+                        key={p.key}
+                        className={`flex items-center gap-2 text-xs ${
+                          isAllowed ? 'text-slate-700 cursor-pointer' : 'text-slate-400 cursor-not-allowed'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!isAllowed && !perms.includes(p.key)}
+                          checked={perms.includes(p.key)}
+                          onChange={() => handleTogglePerm(p.key)}
+                        />
+                        <span>{p.label}</span>
+                      </label>
+                    );
+                  })}
                 </div>
               </div>
             ))}
@@ -269,6 +324,13 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({ perms, onChan
 };
 
 export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, onInspectBranch }) => {
+  const isMainAdmin = currentUser.isSuperAdmin && currentUser.accountScope === 'shared_main';
+  const isBranchAdmin = Boolean(currentUser.isBranchOwner && !currentUser.isSuperAdmin);
+  const canCreate = isMainAdmin || isBranchAdmin;
+  const canEditPerms = isMainAdmin || isBranchAdmin;
+  const canToggle = isMainAdmin || isBranchAdmin;
+  const canDelete = isMainAdmin || isBranchAdmin;
+
   const [users, setUsers] = useState<UserWithStats[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedUser, setSelectedUser] = useState<AuthUser | null>(null);
@@ -280,7 +342,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
   const [contactInfo, setContactInfo] = useState('');
   const [password, setPassword] = useState('');
   const [mustChange, setMustChange] = useState(true);
-  const [accountScope, setAccountScope] = useState<AccountScope>('shared_main');
+  const [accountScope, setAccountScope] = useState<AccountScope>(isBranchAdmin ? 'isolated_branch' : 'shared_main');
   const [newPerms, setNewPerms] = useState<PermissionKey[]>([]);
 
   // Edit permissions form
@@ -293,10 +355,6 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const canCreate = userHasPermission(currentUser, 'admin.users.create');
-  const canEditPerms = userHasPermission(currentUser, 'admin.users.permissions');
-  const canToggle = userHasPermission(currentUser, 'admin.users.toggle');
 
   const loadUsers = async () => {
     setLoading(true);
@@ -311,8 +369,9 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
   };
 
   useEffect(() => {
-    loadUsers();
-  }, []);
+    setAccountScope(isBranchAdmin ? 'isolated_branch' : 'shared_main');
+    void loadUsers();
+  }, [currentUser.id, currentUser.workspaceId, isBranchAdmin]);
 
 
 
@@ -335,6 +394,11 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
     setError(null);
     setNotice(null);
     setBusy(true);
+    const effectiveScope: AccountScope = isBranchAdmin ? 'isolated_branch' : accountScope;
+    const ownerPermSet = isBranchAdmin ? new Set<PermissionKey>(currentUser.permissions) : null;
+    const safePerms = canEditPerms
+      ? newPerms.filter((p) => !p.startsWith('admin.') && (!ownerPermSet || ownerPermSet.has(p)))
+      : [];
     try {
       await api.createUser({
         username: username.trim(),
@@ -342,18 +406,20 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
         contactInfo: contactInfo.trim(),
         password,
         mustChangePassword: mustChange,
-        accountScope,
-        permissions: canEditPerms ? newPerms : [],
+        accountScope: effectiveScope,
+        permissions: safePerms,
       });
       setShowCreate(false);
       setUsername('');
       setFullName('');
       setContactInfo('');
       setPassword('');
-      setAccountScope('shared_main');
+      setAccountScope(isBranchAdmin ? 'isolated_branch' : 'shared_main');
       setNewPerms([]);
       setNotice(
-        accountScope === 'isolated_branch'
+        isBranchAdmin
+          ? 'تم إنشاء حساب المشرف الفرعي داخل حسابك المستقل بنجاح'
+          : effectiveScope === 'isolated_branch'
           ? 'تم إنشاء حساب المشرف الفرعي المستقل تماماً بمحفظته المنفصلة بنجاح'
           : 'تم إنشاء حساب المشرف الفرعي على البيانات الرئيسية بنجاح'
       );
@@ -377,8 +443,10 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
     setError(null);
     setNotice(null);
     setBusy(true);
+    const ownerPermSet = isBranchAdmin ? new Set<PermissionKey>(currentUser.permissions) : null;
+    const safePerms = editPerms.filter((p) => !p.startsWith('admin.') && (!ownerPermSet || ownerPermSet.has(p)));
     try {
-      await api.updateUserPermissions(selectedUser.id, editPerms);
+      await api.updateUserPermissions(selectedUser.id, safePerms);
       setSelectedUser(null);
       setNotice('تم تحديث صلاحيات المشرف وتطبيقها فوراً');
       await loadUsers();
@@ -424,7 +492,8 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
     setNotice(null);
     setBusy(true);
     try {
-      await api.deleteUser(deleteTarget.id, deleteBranchData);
+      const shouldWipeBranch = isMainAdmin && Boolean(deleteTarget.isBranchOwner) && deleteBranchData;
+      await api.deleteUser(deleteTarget.id, shouldWipeBranch);
       const removedName = deleteTarget.username;
       setDeleteTarget(null);
       setDeleteBranchData(false);
@@ -443,9 +512,13 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">إدارة المشرفين الفرعيين والصلاحيات</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            يمكنك تحديد ما إذا كان المشرف الفرعي مطلعاً على بيانات الموقع الرئيسية بصلاحيات محدودة أو يمتلك حساباً فرعياً مستقلاً تماماً
+          <h2 className="text-lg font-bold text-slate-900">
+            {isBranchAdmin ? 'إدارة المشرفين الفرعيين' : 'إدارة المشرفين الفرعيين والصلاحيات'}
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+            {isBranchAdmin
+              ? 'أضف مشرفين فرعيين للعمل داخل حسابك المستقل فقط مع تحديد صلاحيات المشاهدة أو التعديل لكل قسم، دون أي وصول لحسابات الآخرين. يمكن لكل مشرف تغيير كلمة مروره بالضغط على اسمه أعلى لوحة التحكم.'
+              : 'يمكنك تحديد ما إذا كان المشرف الفرعي مطلعاً على بيانات الموقع الرئيسية بصلاحيات محدودة أو يمتلك حساباً فرعياً مستقلاً تماماً'}
           </p>
         </div>
         {canCreate && (
@@ -469,47 +542,54 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
         <form onSubmit={handleCreateUser} className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <h3 className="text-base font-bold text-slate-900">إنشاء حساب مشرف فرعي جديد</h3>
 
-          {/* Scope Mode Selection */}
-          <div className="space-y-2">
-            <label className="block text-xs font-bold text-slate-800">نطاق عمل المشرف الفرعي *</label>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => handleScopeChange('shared_main')}
-                className={`text-right p-4 rounded-xl border transition-colors cursor-pointer ${
-                  accountScope === 'shared_main'
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-slate-50/50 text-slate-800 hover:border-slate-300'
-                }`}
-              >
-                <div className="flex items-center gap-2 font-bold text-sm">
-                  <Eye className="w-4 h-4 shrink-0" />
-                  <span>مطلع على بيانات الموقع الرئيسية (تحت إشرافك)</span>
-                </div>
-                <p className={`text-xs mt-1.5 leading-relaxed ${accountScope === 'shared_main' ? 'text-slate-200' : 'text-slate-600'}`}>
-                  يعمل على بيانات الموقع الرئيسية وفق الصلاحيات المحدودة التي تحددها له فقط (عرض أو تسجيل أو مراجعة).
-                </p>
-              </button>
+          {/* Scope Mode Selection (Super Admin only) */}
+          {isMainAdmin ? (
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-slate-800">نطاق عمل المشرف الفرعي *</label>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleScopeChange('shared_main')}
+                  className={`text-right p-4 rounded-xl border transition-colors cursor-pointer ${
+                    accountScope === 'shared_main'
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-slate-200 bg-slate-50/50 text-slate-800 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-bold text-sm">
+                    <Eye className="w-4 h-4 shrink-0" />
+                    <span>مطلع على بيانات الموقع الرئيسية (تحت إشرافك)</span>
+                  </div>
+                  <p className={`text-xs mt-1.5 leading-relaxed ${accountScope === 'shared_main' ? 'text-slate-200' : 'text-slate-600'}`}>
+                    يعمل على بيانات الموقع الرئيسية وفق الصلاحيات المحدودة التي تحددها له فقط (عرض أو تسجيل أو مراجعة).
+                  </p>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => handleScopeChange('isolated_branch')}
-                className={`text-right p-4 rounded-xl border transition-colors cursor-pointer ${
-                  accountScope === 'isolated_branch'
-                    ? 'border-indigo-700 bg-indigo-700 text-white'
-                    : 'border-slate-200 bg-slate-50/50 text-slate-800 hover:border-slate-300'
-                }`}
-              >
-                <div className="flex items-center gap-2 font-bold text-sm">
-                  <Building2 className="w-4 h-4 shrink-0" />
-                  <span>حساب فرعي مستقل تماماً (معزول كلياً)</span>
-                </div>
-                <p className={`text-xs mt-1.5 leading-relaxed ${accountScope === 'isolated_branch' ? 'text-indigo-100' : 'text-slate-600'}`}>
-                  يُفتح له حساب مستقل بجميع حساباته وأمواله وإيداعاته ومصروفاته وأرباحه دون أي تداخل مع حساب المدير العام الأصلي.
-                </p>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleScopeChange('isolated_branch')}
+                  className={`text-right p-4 rounded-xl border transition-colors cursor-pointer ${
+                    accountScope === 'isolated_branch'
+                      ? 'border-indigo-700 bg-indigo-700 text-white'
+                      : 'border-slate-200 bg-slate-50/50 text-slate-800 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-bold text-sm">
+                    <Building2 className="w-4 h-4 shrink-0" />
+                    <span>حساب فرعي مستقل تماماً (معزول كلياً)</span>
+                  </div>
+                  <p className={`text-xs mt-1.5 leading-relaxed ${accountScope === 'isolated_branch' ? 'text-indigo-100' : 'text-slate-600'}`}>
+                    يُفتح له حساب مستقل بجميع حساباته وأمواله وإيداعاته ومصروفاته وأرباحه دون أي تداخل مع حساب المدير العام الأصلي.
+                  </p>
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="px-3.5 py-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>يُنشأ هذا المشرف الفرعي للعمل داخل حسابك المستقل فقط، ولن يتمكن من رؤية أي حسابات أو فروع أخرى.</span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
@@ -539,7 +619,12 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
 
           {canEditPerms && (
             <div className="border-t border-slate-200 pt-4">
-              <SectionAccessMatrix perms={newPerms} onChange={setNewPerms} accountScope={accountScope} />
+              <SectionAccessMatrix
+                perms={newPerms}
+                onChange={setNewPerms}
+                accountScope={isBranchAdmin ? 'isolated_branch' : accountScope}
+                allowedPermissions={isBranchAdmin ? currentUser.permissions : undefined}
+              />
             </div>
           )}
 
@@ -563,7 +648,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                 <th className="text-right font-medium px-4 py-3">اسم المشرف</th>
                 <th className="text-right font-medium px-4 py-3">اسم المستخدم</th>
                 <th className="text-right font-medium px-4 py-3">نوع النطاق</th>
-                <th className="text-right font-medium px-4 py-3">الصلاحيات / ملخص الفرع</th>
+                <th className="text-right font-medium px-4 py-3">{isBranchAdmin ? 'الصلاحيات' : 'الصلاحيات / ملخص الفرع'}</th>
                 <th className="text-right font-medium px-4 py-3">آخر دخول</th>
                 <th className="text-right font-medium px-4 py-3">الحالة</th>
                 <th className="text-right font-medium px-4 py-3">الإجراءات</th>
@@ -574,6 +659,12 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                 <tr>
                   <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
                     جارٍ تحميل المشرفين...
+                  </td>
+                </tr>
+              ) : users.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                    {isBranchAdmin ? 'لم تقم بإضافة أي مشرف فرعي داخل حسابك بعد.' : 'لا توجد حسابات مشرفين مسجلة حالياً.'}
                   </td>
                 </tr>
               ) : (
@@ -587,8 +678,15 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                     <td className="px-4 py-3 text-xs">
                       {u.isSuperAdmin ? (
                         <span className="font-bold text-slate-900">الحساب الأصلي للمدير العام</span>
-                      ) : u.accountScope === 'isolated_branch' ? (
+                      ) : u.isBranchOwner ? (
                         <span className="font-semibold text-indigo-700">حساب فرعي مستقل تماماً</span>
+                      ) : u.accountScope === 'isolated_branch' ? (
+                        <div>
+                          <div className="font-medium text-slate-800">مشرف فرعي</div>
+                          <div className="text-[11px] text-slate-500">
+                            {u.branchOwnerName ? `تابع لـ: ${u.branchOwnerName}` : 'داخل الحساب المستقل'}
+                          </div>
+                        </div>
                       ) : (
                         <span className="text-slate-700">مطلع على الرئيسي (محدود)</span>
                       )}
@@ -614,7 +712,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                                 محجوب: <span className="text-rose-700">{secSummary.hiddenLabels.join('، ')}</span>
                               </div>
                             ) : null}
-                            {u.accountScope === 'isolated_branch' && u.branchStats && (
+                            {u.isBranchOwner && u.branchStats && (
                               <div className="text-slate-500 font-mono-num pt-0.5">
                                 {u.branchStats.walletCount} حساب · الرصيد المتاح بعد الخصومات:{' '}
                                 <span className="text-teal-700 font-semibold">
@@ -632,7 +730,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-2">
-                        {currentUser.isSuperAdmin && u.accountScope === 'isolated_branch' && onInspectBranch && (
+                        {isMainAdmin && u.isBranchOwner && onInspectBranch && (
                           <button
                             onClick={() => onInspectBranch(u)}
                             className="px-2.5 py-1 text-xs font-medium text-indigo-700 border border-indigo-200 hover:bg-indigo-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
@@ -661,7 +759,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                             <span>{u.isActive ? 'إيقاف' : 'تفعيل'}</span>
                           </button>
                         )}
-                        {(currentUser.isSuperAdmin || !u.isSuperAdmin) && canCreate && (
+                        {isMainAdmin && canCreate && (
                           <button
                             onClick={() => {
                               setResetPassModal(u);
@@ -673,7 +771,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                             <span>كلمة المرور</span>
                           </button>
                         )}
-                        {currentUser.isSuperAdmin && !u.isSuperAdmin && u.id !== currentUser.id && (
+                        {canDelete && !u.isSuperAdmin && u.id !== currentUser.id && (
                           <button
                             onClick={() => {
                               setDeleteTarget(u);
@@ -706,8 +804,10 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                   تعديل صلاحيات: {selectedUser.fullName} ({selectedUser.username})
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {selectedUser.accountScope === 'isolated_branch'
+                  {selectedUser.isBranchOwner
                     ? 'حساب فرعي مستقل تماماً — تطبق الصلاحيات داخل نطاق حسابه الفرعي فقط'
+                    : selectedUser.accountScope === 'isolated_branch'
+                    ? 'مشرف فرعي داخل الحساب المستقل — تطبق الصلاحيات داخل نطاق الحساب المستقل فقط'
                     : 'مشرف على بيانات الموقع الرئيسية — تطبق الصلاحيات فوراً'}
                 </p>
               </div>
@@ -721,6 +821,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
               perms={editPerms}
               onChange={setEditPerms}
               accountScope={selectedUser.accountScope}
+              allowedPermissions={isBranchAdmin ? currentUser.permissions : undefined}
             />
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
@@ -775,7 +876,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
               ؟ سيتم إلغاء صلاحية دخوله للنظام فوراً ولن يتمكن من الوصول إلى أي بيانات.
             </p>
 
-            {deleteTarget.accountScope === 'isolated_branch' && (
+            {isMainAdmin && deleteTarget.isBranchOwner && (
               <label className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 cursor-pointer">
                 <input
                   type="checkbox"
@@ -784,7 +885,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                   onChange={(e) => setDeleteBranchData(e.target.checked)}
                 />
                 <span>
-                  حذف بيانات الفرع المستقل (المحافظ والعمليات والتسويات الخاصة بهذا الفرع) نهائياً أيضاً
+                  حذف بيانات الفرع المستقل (المحافظ والعمليات والتسويات والمشرفين الفرعيين التابعين لهذا الفرع فقط) نهائياً أيضاً
                 </span>
               </label>
             )}
