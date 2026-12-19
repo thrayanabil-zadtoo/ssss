@@ -12,6 +12,8 @@ import type {
   ProfitMethod,
   RecipientRecord,
   ReconciliationAdjustment,
+  SavingsAutoMode,
+  SavingsAutoSchedule,
   SavingsBox,
   SavingsBoxCategory,
   SavingsMovement,
@@ -197,6 +199,11 @@ export const api = {
     targetDate?: string;
     monthlyPlanPiasters?: number;
     autoPercentThousandths?: number;
+    autoMode?: SavingsAutoMode;
+    autoFixedPiasters?: number;
+    autoSchedule?: SavingsAutoSchedule;
+    autoEnabled?: boolean;
+    applyRetroactively?: boolean;
     isLocked?: boolean;
     notes?: string;
   }) => firestoreApi.createSavingsBox(activeWorkspaceId, body),
@@ -209,11 +216,20 @@ export const api = {
       targetDate?: string;
       monthlyPlanPiasters?: number;
       autoPercentThousandths?: number;
+      autoMode?: SavingsAutoMode;
+      autoFixedPiasters?: number;
+      autoSchedule?: SavingsAutoSchedule;
+      autoEnabled?: boolean;
+      applyRetroactively?: boolean;
       isLocked?: boolean;
       notes?: string;
       isActive?: boolean;
     }
   ) => firestoreApi.updateSavingsBox(activeWorkspaceId, id, body),
+  applyRetroactiveSavings: (boxId: number) =>
+    firestoreApi.applyRetroactiveSavings(activeWorkspaceId, boxId),
+  syncScheduledSavings: () =>
+    firestoreApi.syncScheduledSavings(activeWorkspaceId),
   deleteSavingsBox: (id: number, deleteMovements = false) =>
     firestoreApi.deleteSavingsBox(activeWorkspaceId, id, deleteMovements),
   createSavingsMovement: (body: {
@@ -224,6 +240,7 @@ export const api = {
     amountPiasters: number;
     movementDateCairo?: string;
     notes?: string;
+    deductFromProfit?: boolean;
   }) => firestoreApi.createSavingsMovement(activeWorkspaceId, body),
   updateSavingsMovement: (
     id: number,
@@ -235,6 +252,7 @@ export const api = {
       amountPiasters: number;
       movementDateCairo: string;
       notes?: string;
+      deductFromProfit?: boolean;
     }
   ) => firestoreApi.updateSavingsMovement(activeWorkspaceId, id, body),
   deleteSavingsMovement: (id: number) =>

@@ -46,9 +46,12 @@ import type {
   ProfitMethod,
   RecipientRecord,
   ReconciliationAdjustment,
+  SavingsAutoMode,
+  SavingsAutoSchedule,
   SavingsBox,
   SavingsBoxCategory,
   SavingsMovement,
+  SavingsMovementKind,
   SavingsMovementType,
   SavingsSourceType,
   TransferChannel,
@@ -580,21 +583,7 @@ async function fetchRawSavingsBoxes(workspaceId: number): Promise<SavingsBox[]> 
   try {
     const q = query(collection(db, path), orderBy('id', 'asc'), limit(100));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data() as any;
-      return {
-        ...data,
-        id: Number(data.id),
-        workspaceId: Number(data.workspaceId || workspaceId),
-        targetAmountPiasters: Number(data.targetAmountPiasters || 0),
-        monthlyPlanPiasters: Number(data.monthlyPlanPiasters || 0),
-        autoPercentThousandths: Number(data.autoPercentThousandths || 0),
-        isLocked: Boolean(data.isLocked),
-        isActive: data.isActive !== false,
-        targetDate: String(data.targetDate || ''),
-        notes: String(data.notes || ''),
-      } as SavingsBox;
-    });
+    return snap.docs.map((d) => normalizeSavingsBoxDoc(d.data(), workspaceId));
   } catch (err) {
     throwWrapped(err, OperationType.LIST, path);
   }
@@ -616,11 +605,468 @@ async function fetchRawSavingsMovements(workspaceId: number): Promise<SavingsMov
         walletName: String(data.walletName || ''),
         amountPiasters: Number(data.amountPiasters || 0),
         notes: String(data.notes || ''),
+        deductFromProfit: Boolean(data.deductFromProfit),
+        autoKey: data.autoKey ? String(data.autoKey) : undefined,
+        linkedIncomingTxId:
+          data.linkedIncomingTxId === null || data.linkedIncomingTxId === undefined
+            ? null
+            : Number(data.linkedIncomingTxId),
+        entryKind: (['normal', 'auto_deposit', 'retroactive', 'reversal'].includes(data.entryKind)
+          ? data.entryKind
+          : 'normal') as SavingsMovementKind,
       } as SavingsMovement;
     });
   } catch (err) {
     throwWrapped(err, OperationType.LIST, path);
   }
+}
+
+const VALID_SAVINGS_AUTO_MODES: SavingsAutoMode[] = ['none', 'percent', 'fixed'];
+const VALID_SAVINGS_AUTO_SCHEDULES: SavingsAutoSchedule[] = ['per_deposit', 'daily', 'weekly'];
+
+function normalizeSavingsBoxDoc(data: any, workspaceId: number): SavingsBox {
+  const autoPercentThousandths = Math.max(0, Math.min(100000, Number(data.autoPercentThousandths || 0)));
+  const autoFixedPiasters = Math.max(0, Math.round(Number(data.autoFixedPiasters || 0)));
+  const rawMode = data.autoMode;
+  const autoMode: SavingsAutoMode = VALID_SAVINGS_AUTO_MODES.includes(rawMode)
+    ? rawMode
+    : autoPercentThousandths > 0
+    ? 'percent'
+    : 'none';
+  const rawSchedule = data.autoSchedule;
+  const autoSchedule: SavingsAutoSchedule = VALID_SAVINGS_AUTO_SCHEDULES.includes(rawSchedule)
+    ? rawSchedule
+    : autoMode === 'fixed'
+    ? 'daily'
+    : 'per_deposit';
+  const autoEnabled = data.autoEnabled !== undefined ? Boolean(data.autoEnabled) : autoMode !== 'none';
+  return {
+    ...data,
+    id: Number(data.id),
+    workspaceId: Number(data.workspaceId || workspaceId),
+    targetAmountPiasters: Number(data.targetAmountPiasters || 0),
+    monthlyPlanPiasters: Number(data.monthlyPlanPiasters || 0),
+    autoPercentThousandths,
+    autoMode,
+    autoFixedPiasters,
+    autoSchedule,
+    autoEnabled,
+    autoLastPeriodKey: data.autoLastPeriodKey ? String(data.autoLastPeriodKey) : undefined,
+    autoRetroAppliedAtCairo: data.autoRetroAppliedAtCairo ? String(data.autoRetroAppliedAtCairo) : undefined,
+    isLocked: Boolean(data.isLocked),
+    isActive: data.isActive !== false,
+    targetDate: String(data.targetDate || ''),
+    notes: String(data.notes || ''),
+  } as SavingsBox;
+}
+
+function computeRoundHalfUpShare(basePiasters: number, percentThousandths: number): number {
+  const abs = BigInt(Math.max(0, Math.round(basePiasters)));
+  const pct = BigInt(Math.max(0, Math.min(100000, Math.round(percentThousandths))));
+  if (abs === 0n || pct === 0n) return 0;
+  return Number((abs * pct + 50000n) / 100000n);
+}
+
+function getCairoIsoWeekKey(ymd: string): string {
+  const [y, m, d] = (ymd || '').slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return (ymd || '').slice(0, 10);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  const dayNum = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((date.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  return `${date.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+async function applyAutoSavingsForApprovedIncoming(
+  actor: RawUserDoc,
+  wsId: number,
+  txDoc: IncomingTransaction
+): Promise<number> {
+  if (txDoc.status !== 'approved') return 0;
+  const wsKey = wsDocId(wsId);
+  const wsRef = doc(db, 'workspaces', wsKey);
+  try {
+    const [boxes, existingMovs] = await Promise.all([
+      fetchRawSavingsBoxes(wsId),
+      fetchRawSavingsMovements(wsId),
+    ]);
+    const eligible = boxes.filter((b) => {
+      if (!b.isActive || !b.autoEnabled || b.autoSchedule !== 'per_deposit') return false;
+      if (b.autoMode === 'percent') {
+        return b.autoPercentThousandths > 0 && txDoc.profitPiasters > 0;
+      }
+      if (b.autoMode === 'fixed') {
+        return (b.autoFixedPiasters || 0) > 0 && txDoc.entryKind === 'normal';
+      }
+      return false;
+    });
+    if (eligible.length === 0) return 0;
+
+    const existingKeys = new Set(existingMovs.map((m) => m.autoKey).filter(Boolean) as string[]);
+    const nowCairo = getCairoNow().cairoDisplay;
+    let createdCount = 0;
+
+    for (const box of eligible) {
+      const autoKey = `inc:${txDoc.id}:box:${box.id}`;
+      if (existingKeys.has(autoKey)) continue;
+      const amountPiasters =
+        box.autoMode === 'percent'
+          ? computeRoundHalfUpShare(txDoc.profitPiasters, box.autoPercentThousandths)
+          : Math.round(box.autoFixedPiasters || 0);
+      if (amountPiasters <= 0) continue;
+
+      const pctLabel =
+        box.autoMode === 'percent'
+          ? `${(box.autoPercentThousandths / 1000).toString()}%`
+          : `${(amountPiasters / 100).toLocaleString('en-US')} ج.م`;
+      const note =
+        box.autoMode === 'percent'
+          ? `استقطاع تلقائي (${pctLabel}) من ربح الوارد ${txDoc.txCode}`
+          : `استقطاع ثابت تلقائي (${pctLabel}) مع الوارد ${txDoc.txCode}`;
+
+      await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) return;
+        const nextId = Number(wsSnap.data()?.nextSavingsMovementId || 1);
+        const movDoc: SavingsMovement = {
+          id: nextId,
+          workspaceId: wsId,
+          movementCode: padCode('SAV', nextId),
+          boxId: box.id,
+          boxName: String(box.name || '').slice(0, 120),
+          type: 'deposit',
+          sourceType: 'profit',
+          walletId: null,
+          walletName: '',
+          amountPiasters,
+          movementDateCairo: (txDoc.txDateCairo || nowCairo).slice(0, 32),
+          notes: note.slice(0, 500),
+          deductFromProfit: true,
+          autoKey,
+          linkedIncomingTxId: txDoc.id,
+          entryKind: 'auto_deposit',
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'savingsMovements', String(nextId)), movDoc);
+        tx.update(wsRef, { nextSavingsMovementId: nextId + 1 });
+      });
+      createdCount += 1;
+    }
+    return createdCount;
+  } catch {
+    return 0;
+  }
+}
+
+async function reverseLinkedSavingsForIncoming(
+  actor: RawUserDoc,
+  wsId: number,
+  origTx: IncomingTransaction,
+  reason: string
+): Promise<void> {
+  const wsKey = wsDocId(wsId);
+  const wsRef = doc(db, 'workspaces', wsKey);
+  try {
+    const movs = await fetchRawSavingsMovements(wsId);
+    const linkedDeposits = movs.filter(
+      (m) => m.linkedIncomingTxId === origTx.id && m.type === 'deposit' && m.entryKind === 'auto_deposit'
+    );
+    if (linkedDeposits.length === 0) return;
+    const existingKeys = new Set(movs.map((m) => m.autoKey).filter(Boolean) as string[]);
+    const nowCairo = getCairoNow().cairoDisplay;
+
+    for (const m of linkedDeposits) {
+      const revKey = `rev_inc:${origTx.id}:box:${m.boxId}:mov:${m.id}`;
+      if (existingKeys.has(revKey)) continue;
+      await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) return;
+        const nextId = Number(wsSnap.data()?.nextSavingsMovementId || 1);
+        const revDoc: SavingsMovement = {
+          id: nextId,
+          workspaceId: wsId,
+          movementCode: padCode('SAV', nextId),
+          boxId: m.boxId,
+          boxName: String(m.boxName || '').slice(0, 120),
+          type: 'withdrawal',
+          sourceType: 'profit',
+          walletId: null,
+          walletName: '',
+          amountPiasters: m.amountPiasters,
+          movementDateCairo: nowCairo,
+          notes: `عكس استقطاع تلقائي للوارد ${origTx.txCode} — ${reason}`.slice(0, 500),
+          deductFromProfit: Boolean(m.deductFromProfit),
+          autoKey: revKey,
+          linkedIncomingTxId: origTx.id,
+          entryKind: 'reversal',
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'savingsMovements', String(nextId)), revDoc);
+        tx.update(wsRef, { nextSavingsMovementId: nextId + 1 });
+      });
+    }
+  } catch {
+    // Non-fatal auxiliary sync
+  }
+}
+
+async function syncLinkedSavingsForEditedIncoming(
+  wsId: number,
+  incomingTxId: number,
+  newProfitPiasters: number
+): Promise<void> {
+  const wsKey = wsDocId(wsId);
+  try {
+    const [boxes, movs] = await Promise.all([
+      fetchRawSavingsBoxes(wsId),
+      fetchRawSavingsMovements(wsId),
+    ]);
+    const boxMap = new Map(boxes.map((b) => [b.id, b]));
+    const linked = movs.filter(
+      (m) => m.linkedIncomingTxId === incomingTxId && m.type === 'deposit' && m.entryKind === 'auto_deposit'
+    );
+    for (const m of linked) {
+      const box = boxMap.get(m.boxId);
+      if (!box || box.autoMode !== 'percent' || box.autoPercentThousandths <= 0) continue;
+      const nextAmount = computeRoundHalfUpShare(newProfitPiasters, box.autoPercentThousandths);
+      const movRef = doc(db, 'workspaces', wsKey, 'savingsMovements', String(m.id));
+      if (nextAmount <= 0) {
+        await deleteDoc(movRef);
+      } else if (nextAmount !== m.amountPiasters) {
+        await updateDoc(movRef, { amountPiasters: nextAmount });
+      }
+    }
+  } catch {
+    // Non-fatal auxiliary sync
+  }
+}
+
+async function applyRetroactiveSavingsInternal(
+  actor: RawUserDoc,
+  wsId: number,
+  boxId: number
+): Promise<{ applied: boolean; amountPiasters: number; baseGrossProfitPiasters: number; txCount: number; message: string }> {
+  const wsKey = wsDocId(wsId);
+  const wsRef = doc(db, 'workspaces', wsKey);
+  const [boxes, inc, movs] = await Promise.all([
+    fetchRawSavingsBoxes(wsId),
+    fetchRawIncoming(wsId),
+    fetchRawSavingsMovements(wsId),
+  ]);
+  const box = boxes.find((b) => b.id === boxId);
+  if (!box) throw new BusinessError('صندوق التوفير غير موجود', 404);
+  if (box.autoMode !== 'percent' || box.autoPercentThousandths <= 0) {
+    throw new BusinessError('التطبيق بأثر رجعي متاح للصناديق المفعَّل عليها نسبة من الأرباح فقط');
+  }
+
+  // Original gross profit from approved normal un-reversed incoming transactions BEFORE any profit collection/withdrawal or bank fees
+  const eligibleInc = inc.filter(
+    (t) => t.status === 'approved' && t.entryKind === 'normal' && !t.hasReversal && t.profitPiasters > 0
+  );
+  const baseGrossProfitPiasters = eligibleInc.reduce((acc, t) => acc + t.profitPiasters, 0);
+  const expectedTotal = computeRoundHalfUpShare(baseGrossProfitPiasters, box.autoPercentThousandths);
+
+  const alreadyAllocated = movs
+    .filter(
+      (m) =>
+        m.boxId === box.id &&
+        m.deductFromProfit &&
+        (m.entryKind === 'auto_deposit' || m.entryKind === 'retroactive' || m.entryKind === 'reversal')
+    )
+    .reduce((acc, m) => acc + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters), 0);
+
+  const delta = expectedTotal - Math.max(0, alreadyAllocated);
+  const nowCairo = getCairoNow().cairoDisplay;
+
+  if (delta <= 0) {
+    await updateDoc(doc(db, 'workspaces', wsKey, 'savingsBoxes', String(box.id)), {
+      autoRetroAppliedAtCairo: nowCairo,
+      updatedAtCairo: nowCairo,
+    });
+    return {
+      applied: false,
+      amountPiasters: 0,
+      baseGrossProfitPiasters,
+      txCount: eligibleInc.length,
+      message:
+        baseGrossProfitPiasters === 0
+          ? 'لا توجد أرباح سابقة معتمدة لتطبيق النسبة عليها بأثر رجعي.'
+          : 'تم تطبيق النسبة المستحقة على الأرباح السابقة بالفعل دون فروق إضافية.',
+    };
+  }
+
+  const pctStr = `${(box.autoPercentThousandths / 1000).toString()}%`;
+  const grossStr = `${(baseGrossProfitPiasters / 100).toLocaleString('en-US')} ج.م`;
+  const note = `خصم بأثر رجعي (${pctStr}) من إجمالي الأرباح الأصلية قبل السحب (${grossStr} من ${eligibleInc.length} عملية وارد)`;
+
+  const created = await runTransaction(db, async (tx) => {
+    const wsSnap = await tx.get(wsRef);
+    if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+    const nextId = Number(wsSnap.data()?.nextSavingsMovementId || 1);
+    const movDoc: SavingsMovement = {
+      id: nextId,
+      workspaceId: wsId,
+      movementCode: padCode('SAV', nextId),
+      boxId: box.id,
+      boxName: String(box.name || '').slice(0, 120),
+      type: 'deposit',
+      sourceType: 'profit',
+      walletId: null,
+      walletName: '',
+      amountPiasters: delta,
+      movementDateCairo: nowCairo,
+      notes: note.slice(0, 500),
+      deductFromProfit: true,
+      autoKey: `retro:box:${box.id}:${Date.now()}`,
+      linkedIncomingTxId: null,
+      entryKind: 'retroactive',
+      createdByUserId: actor.id,
+      createdByUsername: actor.username,
+      createdAtCairo: nowCairo,
+    };
+    tx.set(doc(db, 'workspaces', wsKey, 'savingsMovements', String(nextId)), movDoc);
+    tx.update(wsRef, { nextSavingsMovementId: nextId + 1 });
+    tx.update(doc(db, 'workspaces', wsKey, 'savingsBoxes', String(box.id)), {
+      autoRetroAppliedAtCairo: nowCairo,
+      updatedAtCairo: nowCairo,
+    });
+    return movDoc;
+  });
+
+  await appendAuditLog({
+    workspaceId: wsId,
+    userId: actor.id,
+    username: actor.username,
+    actionType: 'savings.retroactive.apply',
+    targetType: 'savings_movement',
+    targetRef: created.movementCode,
+    after: {
+      boxId: box.id,
+      boxName: box.name,
+      percentThousandths: box.autoPercentThousandths,
+      baseGrossProfitPiasters,
+      amountPiasters: delta,
+      txCount: eligibleInc.length,
+    },
+  });
+
+  return {
+    applied: true,
+    amountPiasters: delta,
+    baseGrossProfitPiasters,
+    txCount: eligibleInc.length,
+    message: `تم خصم ${(delta / 100).toLocaleString('en-US')} ج.م بأثر رجعي وإضافتها إلى «${box.name}».`,
+  };
+}
+
+async function syncScheduledSavingsInternal(
+  actor: RawUserDoc,
+  wsId: number
+): Promise<{ createdCount: number; totalAddedPiasters: number }> {
+  const wsKey = wsDocId(wsId);
+  const wsRef = doc(db, 'workspaces', wsKey);
+  const { cairoDate, cairoDisplay } = getCairoNow();
+  const weekKey = getCairoIsoWeekKey(cairoDate);
+
+  const [boxes, movs, inc] = await Promise.all([
+    fetchRawSavingsBoxes(wsId),
+    fetchRawSavingsMovements(wsId),
+    fetchRawIncoming(wsId),
+  ]);
+
+  const scheduledBoxes = boxes.filter(
+    (b) => b.isActive && b.autoEnabled && (b.autoSchedule === 'daily' || b.autoSchedule === 'weekly')
+  );
+  if (scheduledBoxes.length === 0) return { createdCount: 0, totalAddedPiasters: 0 };
+
+  const existingKeys = new Set(movs.map((m) => m.autoKey).filter(Boolean) as string[]);
+  const normalApprovedInc = inc.filter(
+    (t) => t.status === 'approved' && t.entryKind === 'normal' && !t.hasReversal && t.profitPiasters > 0
+  );
+
+  let createdCount = 0;
+  let totalAddedPiasters = 0;
+
+  for (const box of scheduledBoxes) {
+    const isDaily = box.autoSchedule === 'daily';
+    const periodKey = isDaily ? `daily:${cairoDate}` : `weekly:${weekKey}`;
+    if (box.autoLastPeriodKey === periodKey) continue;
+
+    const autoKey = `${periodKey}:box:${box.id}`;
+    if (existingKeys.has(autoKey)) {
+      await updateDoc(doc(db, 'workspaces', wsKey, 'savingsBoxes', String(box.id)), {
+        autoLastPeriodKey: periodKey,
+        updatedAtCairo: cairoDisplay,
+      }).catch(() => {});
+      continue;
+    }
+
+    let amountPiasters = 0;
+    let note = '';
+    if (box.autoMode === 'fixed' && (box.autoFixedPiasters || 0) > 0) {
+      amountPiasters = Math.round(box.autoFixedPiasters || 0);
+      note = isDaily
+        ? `استقطاع يومي ثابت من الأرباح (${cairoDate})`
+        : `استقطاع أسبوعي ثابت من الأرباح (${weekKey})`;
+    } else if (box.autoMode === 'percent' && box.autoPercentThousandths > 0) {
+      const periodProfit = normalApprovedInc
+        .filter((t) => {
+          const d = (t.txDateCairo || '').slice(0, 10);
+          return isDaily ? d === cairoDate : getCairoIsoWeekKey(d) === weekKey;
+        })
+        .reduce((acc, t) => acc + t.profitPiasters, 0);
+      amountPiasters = computeRoundHalfUpShare(periodProfit, box.autoPercentThousandths);
+      const pctStr = `${(box.autoPercentThousandths / 1000).toString()}%`;
+      note = isDaily
+        ? `استقطاع يومي تلقائي (${pctStr}) من أرباح ${cairoDate}`
+        : `استقطاع أسبوعي تلقائي (${pctStr}) من أرباح ${weekKey}`;
+    }
+
+    if (amountPiasters <= 0) continue;
+
+    await runTransaction(db, async (tx) => {
+      const wsSnap = await tx.get(wsRef);
+      if (!wsSnap.exists()) return;
+      const nextId = Number(wsSnap.data()?.nextSavingsMovementId || 1);
+      const movDoc: SavingsMovement = {
+        id: nextId,
+        workspaceId: wsId,
+        movementCode: padCode('SAV', nextId),
+        boxId: box.id,
+        boxName: String(box.name || '').slice(0, 120),
+        type: 'deposit',
+        sourceType: 'profit',
+        walletId: null,
+        walletName: '',
+        amountPiasters,
+        movementDateCairo: cairoDisplay,
+        notes: note.slice(0, 500),
+        deductFromProfit: true,
+        autoKey,
+        linkedIncomingTxId: null,
+        entryKind: 'auto_deposit',
+        createdByUserId: actor.id,
+        createdByUsername: actor.username,
+        createdAtCairo: cairoDisplay,
+      };
+      tx.set(doc(db, 'workspaces', wsKey, 'savingsMovements', String(nextId)), movDoc);
+      tx.update(wsRef, { nextSavingsMovementId: nextId + 1 });
+      tx.update(doc(db, 'workspaces', wsKey, 'savingsBoxes', String(box.id)), {
+        autoLastPeriodKey: periodKey,
+        updatedAtCairo: cairoDisplay,
+      });
+    });
+
+    createdCount += 1;
+    totalAddedPiasters += amountPiasters;
+  }
+
+  return { createdCount, totalAddedPiasters };
 }
 
 const VALID_SAVINGS_CATEGORIES: SavingsBoxCategory[] = ['emergency', 'goal', 'reserve', 'equipment', 'zakat', 'other'];
@@ -745,7 +1191,8 @@ function computeSummaryFromData(
   inc: IncomingTransaction[],
   out: OutgoingTransaction[],
   adj: ReconciliationAdjustment[],
-  cols: ProfitCollection[]
+  cols: ProfitCollection[],
+  savMovs: SavingsMovement[] = []
 ): DashboardSummary {
   const { cairoDate } = getCairoNow();
   const monthPrefix = cairoDate.slice(0, 7);
@@ -776,18 +1223,33 @@ function computeSummaryFromData(
     totalOutgoingBankFeesPiasters +
     totalAdjustmentsPiasters;
 
+  const profitSavingsMovs = savMovs.filter((m) => Boolean(m.deductFromProfit));
+  const totalSavingsDeductedFromProfitPiasters = profitSavingsMovs.reduce(
+    (a, m) => a + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters),
+    0
+  );
+
   const grossProfitDuePiasters = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
-  const totalProfitDuePiasters = grossProfitDuePiasters - totalOutgoingBankFeesFromProfitPiasters;
+  const profitDueBeforeSavingsPiasters = grossProfitDuePiasters - totalOutgoingBankFeesFromProfitPiasters;
+  const totalProfitDuePiasters = profitDueBeforeSavingsPiasters - totalSavingsDeductedFromProfitPiasters;
   const totalIncomingBankFeesPiasters = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
   const totalBankFeesPiasters = totalIncomingBankFeesPiasters + totalOutgoingBankFeesPiasters;
   const netProfitAfterBankFeesPiasters =
-    grossProfitDuePiasters - totalIncomingBankFeesPiasters - totalOutgoingBankFeesFromProfitPiasters;
-  const netAvailableAfterProfitPiasters = availableBookBalancePiasters - totalProfitDuePiasters;
+    grossProfitDuePiasters -
+    totalIncomingBankFeesPiasters -
+    totalOutgoingBankFeesFromProfitPiasters -
+    totalSavingsDeductedFromProfitPiasters;
+  const netAvailableAfterProfitPiasters = availableBookBalancePiasters - profitDueBeforeSavingsPiasters;
   const totalProfitCollectedPiasters = cols.reduce((a, c) => a + c.amountPiasters, 0);
   const uncollectedProfitPiasters = totalProfitDuePiasters - totalProfitCollectedPiasters;
 
   const normalApprovedInc = approvedInc.filter((t) => t.entryKind === 'normal' && !t.hasReversal);
   const normalApprovedOut = approvedOut.filter((t) => t.entryKind === 'normal' && !t.hasReversal);
+
+  const savDeductedForPrefix = (prefix: string) =>
+    profitSavingsMovs
+      .filter((m) => (m.movementDateCairo || '').startsWith(prefix))
+      .reduce((a, m) => a + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters), 0);
 
   return {
     totalOpeningBalancePiasters,
@@ -805,6 +1267,7 @@ function computeSummaryFromData(
     totalBankFeesPiasters,
     netProfitAfterBankFeesPiasters,
     totalProfitCollectedPiasters,
+    totalSavingsDeductedFromProfitPiasters,
     uncollectedProfitPiasters,
     overCollectedWarning: uncollectedProfitPiasters < 0,
     incomingCount: normalApprovedInc.length,
@@ -819,21 +1282,24 @@ function computeSummaryFromData(
           .reduce((a, t) => a + t.profitPiasters, 0) -
         approvedOutProfitFees
           .filter((t) => t.txDateCairo.slice(0, 10) === cairoDate)
-          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0),
+          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0) -
+        savDeductedForPrefix(cairoDate),
       monthProfitPiasters:
         approvedInc
           .filter((t) => t.txDateCairo.slice(0, 7) === monthPrefix)
           .reduce((a, t) => a + t.profitPiasters, 0) -
         approvedOutProfitFees
           .filter((t) => t.txDateCairo.slice(0, 7) === monthPrefix)
-          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0),
+          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0) -
+        savDeductedForPrefix(monthPrefix),
       yearProfitPiasters:
         approvedInc
           .filter((t) => t.txDateCairo.slice(0, 4) === yearPrefix)
           .reduce((a, t) => a + t.profitPiasters, 0) -
         approvedOutProfitFees
           .filter((t) => t.txDateCairo.slice(0, 4) === yearPrefix)
-          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0),
+          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0) -
+        savDeductedForPrefix(yearPrefix),
       percentageCount: normalApprovedInc.filter((t) => t.profitMethod === 'percentage').length,
       fixedCount: normalApprovedInc.filter((t) => t.profitMethod === 'fixed').length,
       noneCount: normalApprovedInc.filter((t) => t.profitMethod === 'none').length,
@@ -1139,17 +1605,18 @@ export const firestoreApi = {
     const canViewProfitTotals = userHasPermission(actor, 'fin.profits.view_totals');
     const canViewWallets = userHasPermission(actor, 'view.wallets');
 
-    const [settings, rawWallets, inc, out, adj, cols] = await Promise.all([
+    const [settings, rawWallets, inc, out, adj, cols, savMovs] = await Promise.all([
       fetchGlobalSettings(),
       fetchRawWallets(wsId),
       fetchRawIncoming(wsId),
       fetchRawOutgoing(wsId),
       fetchRawAdjustments(wsId),
       fetchRawCollections(wsId),
+      fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
     ]);
 
     const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
-    const summary = computeSummaryFromData(wallets, inc, out, adj, cols);
+    const summary = computeSummaryFromData(wallets, inc, out, adj, cols, savMovs);
 
     const maskedWallets = canViewProfitTotals
       ? wallets
@@ -1174,6 +1641,7 @@ export const firestoreApi = {
             totalBankFeesPiasters: 0,
             netProfitAfterBankFeesPiasters: 0,
             totalProfitCollectedPiasters: 0,
+            totalSavingsDeductedFromProfitPiasters: 0,
             uncollectedProfitPiasters: 0,
             overCollectedWarning: false,
             profitStats: {
@@ -1411,6 +1879,9 @@ export const firestoreApi = {
           status: created.status,
         },
       });
+      if (status === 'approved') {
+        await applyAutoSavingsForApprovedIncoming(actor, wsId, created);
+      }
       return { transaction: created };
     } catch (err) {
       throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/incomingTransactions`);
@@ -1580,6 +2051,7 @@ export const firestoreApi = {
         before: { status: 'pending' },
         after: { status: 'approved', walletBalanceAfterPiasters: walletAfter },
       });
+      await applyAutoSavingsForApprovedIncoming(actor, wsId, updated);
       return { transaction: updated };
     } catch (err) {
       throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/incomingTransactions/${id}`);
@@ -1641,6 +2113,7 @@ export const firestoreApi = {
         after: { profitMethod: profitInfo.profitMethod, profitPiasters: profitInfo.profitPiasters },
         reason,
       });
+      await syncLinkedSavingsForEditedIncoming(wsId, id, profitInfo.profitPiasters);
       return {
         transaction: {
           ...existing,
@@ -1820,6 +2293,7 @@ export const firestoreApi = {
         after: { reversalCode: created.txCode, amountPiasters: revAmount, profitPiasters: revProfit },
         reason: cleanReason,
       });
+      await reverseLinkedSavingsForIncoming(actor, wsId, orig, cleanReason);
       return { transaction: created };
     } catch (err) {
       throwWrapped(err, OperationType.WRITE, `workspaces/${wsKey}/incomingTransactions`);
@@ -2332,15 +2806,16 @@ export const firestoreApi = {
     assertPerm(actor, ['view.profits', 'view.reports', 'fin.profits.view_totals']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const canViewTotals = userHasPermission(actor, 'fin.profits.view_totals');
-    const [rawWallets, inc, out, adj, cols] = await Promise.all([
+    const [rawWallets, inc, out, adj, cols, savMovs] = await Promise.all([
       fetchRawWallets(wsId),
       fetchRawIncoming(wsId),
       fetchRawOutgoing(wsId),
       fetchRawAdjustments(wsId),
       fetchRawCollections(wsId),
+      fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
     ]);
     const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
-    const summary = computeSummaryFromData(wallets, inc, out, adj, cols);
+    const summary = computeSummaryFromData(wallets, inc, out, adj, cols, savMovs);
     inc.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
     out.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
     cols.sort((a, b) => (b.collectedAtCairo !== a.collectedAtCairo ? b.collectedAtCairo.localeCompare(a.collectedAtCairo) : b.id - a.id));
@@ -2358,6 +2833,7 @@ export const firestoreApi = {
             totalBankFeesPiasters: 0,
             netProfitAfterBankFeesPiasters: 0,
             totalProfitCollectedPiasters: 0,
+            totalSavingsDeductedFromProfitPiasters: 0,
             uncollectedProfitPiasters: 0,
             overCollectedWarning: false,
           },
@@ -2570,6 +3046,15 @@ export const firestoreApi = {
     const actor = await getCurrentActorDoc();
     assertCanReadSavings(actor);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const canManage =
+      actor.isSuperAdmin ||
+      actor.isBranchOwner ||
+      ['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage'].some((p) =>
+        userHasPermission(actor, p as PermissionKey)
+      );
+    if (canManage) {
+      await syncScheduledSavingsInternal(actor, wsId).catch(() => {});
+    }
     const [boxes, movements] = await Promise.all([
       fetchRawSavingsBoxes(wsId),
       fetchRawSavingsMovements(wsId),
@@ -2589,10 +3074,15 @@ export const firestoreApi = {
       targetDate?: string;
       monthlyPlanPiasters?: number;
       autoPercentThousandths?: number;
+      autoMode?: SavingsAutoMode;
+      autoFixedPiasters?: number;
+      autoSchedule?: SavingsAutoSchedule;
+      autoEnabled?: boolean;
+      applyRetroactively?: boolean;
       isLocked?: boolean;
       notes?: string;
     }
-  ): Promise<{ box: SavingsBox }> {
+  ): Promise<{ box: SavingsBox; retroactiveResult?: { applied: boolean; amountPiasters: number; message: string } }> {
     const actor = await getCurrentActorDoc();
     assertCanManageSavings(actor);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
@@ -2604,6 +3094,22 @@ export const firestoreApi = {
     const targetAmountPiasters = Math.max(0, Math.round(Number(body.targetAmountPiasters || 0)));
     const monthlyPlanPiasters = Math.max(0, Math.round(Number(body.monthlyPlanPiasters || 0)));
     const autoPercentThousandths = Math.max(0, Math.min(100000, Math.round(Number(body.autoPercentThousandths || 0))));
+    const autoFixedPiasters = Math.max(0, Math.round(Number(body.autoFixedPiasters || 0)));
+    const autoMode: SavingsAutoMode = VALID_SAVINGS_AUTO_MODES.includes(body.autoMode as SavingsAutoMode)
+      ? (body.autoMode as SavingsAutoMode)
+      : autoPercentThousandths > 0
+      ? 'percent'
+      : autoFixedPiasters > 0
+      ? 'fixed'
+      : 'none';
+    const autoSchedule: SavingsAutoSchedule = VALID_SAVINGS_AUTO_SCHEDULES.includes(
+      body.autoSchedule as SavingsAutoSchedule
+    )
+      ? (body.autoSchedule as SavingsAutoSchedule)
+      : autoMode === 'fixed'
+      ? 'daily'
+      : 'per_deposit';
+    const autoEnabled = body.autoEnabled !== undefined ? Boolean(body.autoEnabled) : autoMode !== 'none';
     const targetDate = (body.targetDate || '').trim().slice(0, 16);
     const notes = (body.notes || '').trim().slice(0, 500);
     const nowCairo = getCairoNow().cairoDisplay;
@@ -2622,7 +3128,11 @@ export const firestoreApi = {
           targetAmountPiasters,
           targetDate,
           monthlyPlanPiasters,
-          autoPercentThousandths,
+          autoPercentThousandths: autoMode === 'percent' ? autoPercentThousandths : 0,
+          autoMode,
+          autoFixedPiasters: autoMode === 'fixed' ? autoFixedPiasters : 0,
+          autoSchedule,
+          autoEnabled,
           isLocked: Boolean(body.isLocked),
           notes,
           isActive: true,
@@ -2642,9 +3152,24 @@ export const firestoreApi = {
         actionType: 'savings.box.create',
         targetType: 'savings_box',
         targetRef: `SBX-${String(created.id).padStart(3, '0')}`,
-        after: { name: created.name, category: created.category, targetAmountPiasters: created.targetAmountPiasters },
+        after: {
+          name: created.name,
+          category: created.category,
+          targetAmountPiasters: created.targetAmountPiasters,
+          autoMode: created.autoMode,
+          autoSchedule: created.autoSchedule,
+        },
       });
-      return { box: created };
+
+      let retroactiveResult: { applied: boolean; amountPiasters: number; message: string } | undefined;
+      if (body.applyRetroactively && created.autoMode === 'percent' && created.autoPercentThousandths > 0) {
+        const res = await applyRetroactiveSavingsInternal(actor, wsId, created.id);
+        retroactiveResult = { applied: res.applied, amountPiasters: res.amountPiasters, message: res.message };
+      } else if (created.autoEnabled && (created.autoSchedule === 'daily' || created.autoSchedule === 'weekly')) {
+        await syncScheduledSavingsInternal(actor, wsId).catch(() => {});
+      }
+
+      return { box: created, retroactiveResult };
     } catch (err) {
       throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/savingsBoxes`);
     }
@@ -2660,11 +3185,16 @@ export const firestoreApi = {
       targetDate?: string;
       monthlyPlanPiasters?: number;
       autoPercentThousandths?: number;
+      autoMode?: SavingsAutoMode;
+      autoFixedPiasters?: number;
+      autoSchedule?: SavingsAutoSchedule;
+      autoEnabled?: boolean;
+      applyRetroactively?: boolean;
       isLocked?: boolean;
       notes?: string;
       isActive?: boolean;
     }
-  ): Promise<{ box: SavingsBox }> {
+  ): Promise<{ box: SavingsBox; retroactiveResult?: { applied: boolean; amountPiasters: number; message: string } }> {
     const actor = await getCurrentActorDoc();
     assertCanManageSavings(actor);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
@@ -2672,7 +3202,7 @@ export const firestoreApi = {
     const boxRef = doc(db, 'workspaces', wsKey, 'savingsBoxes', String(id));
     const snap = await getDoc(boxRef);
     if (!snap.exists()) throw new BusinessError('صندوق التوفير غير موجود', 404);
-    const existing = snap.data() as SavingsBox;
+    const existing = normalizeSavingsBoxDoc(snap.data(), wsId);
     const nowCairo = getCairoNow().cairoDisplay;
 
     const nextName = body.name !== undefined ? body.name.trim().slice(0, 120) : existing.name;
@@ -2681,6 +3211,25 @@ export const firestoreApi = {
       body.category !== undefined && VALID_SAVINGS_CATEGORIES.includes(body.category)
         ? body.category
         : existing.category;
+
+    const nextAutoMode: SavingsAutoMode =
+      body.autoMode !== undefined && VALID_SAVINGS_AUTO_MODES.includes(body.autoMode)
+        ? body.autoMode
+        : existing.autoMode || 'none';
+    const nextAutoPercent =
+      body.autoPercentThousandths !== undefined
+        ? Math.max(0, Math.min(100000, Math.round(Number(body.autoPercentThousandths || 0))))
+        : Number(existing.autoPercentThousandths || 0);
+    const nextAutoFixed =
+      body.autoFixedPiasters !== undefined
+        ? Math.max(0, Math.round(Number(body.autoFixedPiasters || 0)))
+        : Number(existing.autoFixedPiasters || 0);
+    const nextAutoSchedule: SavingsAutoSchedule =
+      body.autoSchedule !== undefined && VALID_SAVINGS_AUTO_SCHEDULES.includes(body.autoSchedule)
+        ? body.autoSchedule
+        : existing.autoSchedule || 'per_deposit';
+    const nextAutoEnabled =
+      body.autoEnabled !== undefined ? Boolean(body.autoEnabled) : nextAutoMode !== 'none';
 
     const patch: Partial<SavingsBox> = {
       name: nextName,
@@ -2694,10 +3243,11 @@ export const firestoreApi = {
         body.monthlyPlanPiasters !== undefined
           ? Math.max(0, Math.round(Number(body.monthlyPlanPiasters || 0)))
           : Number(existing.monthlyPlanPiasters || 0),
-      autoPercentThousandths:
-        body.autoPercentThousandths !== undefined
-          ? Math.max(0, Math.min(100000, Math.round(Number(body.autoPercentThousandths || 0))))
-          : Number(existing.autoPercentThousandths || 0),
+      autoPercentThousandths: nextAutoMode === 'percent' ? nextAutoPercent : 0,
+      autoMode: nextAutoMode,
+      autoFixedPiasters: nextAutoMode === 'fixed' ? nextAutoFixed : 0,
+      autoSchedule: nextAutoSchedule,
+      autoEnabled: nextAutoEnabled,
       isLocked: body.isLocked !== undefined ? Boolean(body.isLocked) : Boolean(existing.isLocked),
       notes: body.notes !== undefined ? body.notes.trim().slice(0, 500) : String(existing.notes || ''),
       isActive: body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive !== false,
@@ -2713,12 +3263,61 @@ export const firestoreApi = {
         actionType: 'savings.box.update',
         targetType: 'savings_box',
         targetRef: `SBX-${String(id).padStart(3, '0')}`,
-        before: { name: existing.name, targetAmountPiasters: existing.targetAmountPiasters, isLocked: existing.isLocked },
-        after: { name: patch.name, targetAmountPiasters: patch.targetAmountPiasters, isLocked: patch.isLocked },
+        before: {
+          name: existing.name,
+          targetAmountPiasters: existing.targetAmountPiasters,
+          isLocked: existing.isLocked,
+          autoMode: existing.autoMode,
+          autoSchedule: existing.autoSchedule,
+        },
+        after: {
+          name: patch.name,
+          targetAmountPiasters: patch.targetAmountPiasters,
+          isLocked: patch.isLocked,
+          autoMode: patch.autoMode,
+          autoSchedule: patch.autoSchedule,
+        },
       });
-      return { box: { ...existing, ...patch } };
+
+      const merged = { ...existing, ...patch };
+      let retroactiveResult: { applied: boolean; amountPiasters: number; message: string } | undefined;
+      if (body.applyRetroactively && merged.autoMode === 'percent' && merged.autoPercentThousandths > 0) {
+        const res = await applyRetroactiveSavingsInternal(actor, wsId, id);
+        retroactiveResult = { applied: res.applied, amountPiasters: res.amountPiasters, message: res.message };
+      } else if (merged.autoEnabled && (merged.autoSchedule === 'daily' || merged.autoSchedule === 'weekly')) {
+        await syncScheduledSavingsInternal(actor, wsId).catch(() => {});
+      }
+
+      return { box: merged, retroactiveResult };
     } catch (err) {
       throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/savingsBoxes/${id}`);
+    }
+  },
+
+  async applyRetroactiveSavings(
+    requestedWsId: number | null,
+    boxId: number
+  ): Promise<{ applied: boolean; amountPiasters: number; baseGrossProfitPiasters: number; txCount: number; message: string }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageSavings(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    try {
+      return await applyRetroactiveSavingsInternal(actor, wsId, boxId);
+    } catch (err) {
+      throwWrapped(err, OperationType.WRITE, `workspaces/${wsDocId(wsId)}/savingsMovements`);
+    }
+  },
+
+  async syncScheduledSavings(
+    requestedWsId: number | null
+  ): Promise<{ createdCount: number; totalAddedPiasters: number }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageSavings(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    try {
+      return await syncScheduledSavingsInternal(actor, wsId);
+    } catch (err) {
+      throwWrapped(err, OperationType.WRITE, `workspaces/${wsDocId(wsId)}/savingsMovements`);
     }
   },
 
@@ -2776,6 +3375,7 @@ export const firestoreApi = {
       amountPiasters: number;
       movementDateCairo?: string;
       notes?: string;
+      deductFromProfit?: boolean;
     }
   ): Promise<{ movement: SavingsMovement }> {
     const actor = await getCurrentActorDoc();
@@ -2788,6 +3388,8 @@ export const firestoreApi = {
     }
     const movType: SavingsMovementType = body.type === 'withdrawal' ? 'withdrawal' : 'deposit';
     const sourceType: SavingsSourceType = VALID_SAVINGS_SOURCES.includes(body.sourceType) ? body.sourceType : 'cash';
+    const deductFromProfit =
+      body.deductFromProfit !== undefined ? Boolean(body.deductFromProfit) : sourceType === 'profit' && movType === 'deposit';
 
     const boxSnap = await getDoc(doc(db, 'workspaces', wsKey, 'savingsBoxes', String(body.boxId)));
     if (!boxSnap.exists()) throw new BusinessError('صندوق التوفير المختار غير موجود', 404);
@@ -2840,6 +3442,8 @@ export const firestoreApi = {
           amountPiasters: body.amountPiasters,
           movementDateCairo,
           notes: (body.notes || '').trim().slice(0, 500),
+          deductFromProfit,
+          entryKind: 'normal',
           createdByUserId: actor.id,
           createdByUsername: actor.username,
           createdAtCairo: nowCairo,
@@ -2855,7 +3459,13 @@ export const firestoreApi = {
         actionType: movType === 'deposit' ? 'savings.deposit' : 'savings.withdrawal',
         targetType: 'savings_movement',
         targetRef: created.movementCode,
-        after: { boxId: created.boxId, boxName: created.boxName, amountPiasters: created.amountPiasters, sourceType },
+        after: {
+          boxId: created.boxId,
+          boxName: created.boxName,
+          amountPiasters: created.amountPiasters,
+          sourceType,
+          deductFromProfit,
+        },
       });
       return { movement: created };
     } catch (err) {
@@ -2874,6 +3484,7 @@ export const firestoreApi = {
       amountPiasters: number;
       movementDateCairo: string;
       notes?: string;
+      deductFromProfit?: boolean;
     }
   ): Promise<{ movement: SavingsMovement }> {
     const actor = await getCurrentActorDoc();
@@ -2900,6 +3511,8 @@ export const firestoreApi = {
       body.sourceType !== undefined && VALID_SAVINGS_SOURCES.includes(body.sourceType)
         ? body.sourceType
         : existing.sourceType;
+    const nextDeductFromProfit =
+      body.deductFromProfit !== undefined ? Boolean(body.deductFromProfit) : Boolean(existing.deductFromProfit);
 
     let walletId: number | null = null;
     let walletName = '';
@@ -2923,6 +3536,7 @@ export const firestoreApi = {
       amountPiasters: body.amountPiasters,
       movementDateCairo: (body.movementDateCairo || existing.movementDateCairo).trim().slice(0, 32),
       notes: (body.notes !== undefined ? body.notes : existing.notes).trim().slice(0, 500),
+      deductFromProfit: nextDeductFromProfit,
     };
 
     try {
@@ -2934,8 +3548,18 @@ export const firestoreApi = {
         actionType: 'savings.movement.update',
         targetType: 'savings_movement',
         targetRef: existing.movementCode,
-        before: { boxId: existing.boxId, type: existing.type, amountPiasters: existing.amountPiasters },
-        after: { boxId: patch.boxId, type: patch.type, amountPiasters: patch.amountPiasters },
+        before: {
+          boxId: existing.boxId,
+          type: existing.type,
+          amountPiasters: existing.amountPiasters,
+          deductFromProfit: Boolean(existing.deductFromProfit),
+        },
+        after: {
+          boxId: patch.boxId,
+          type: patch.type,
+          amountPiasters: patch.amountPiasters,
+          deductFromProfit: patch.deductFromProfit,
+        },
       });
       return { movement: { ...existing, ...patch } };
     } catch (err) {

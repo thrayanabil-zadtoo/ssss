@@ -4,12 +4,15 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   Calendar,
+  CheckCircle2,
   Download,
+  History,
   Lock,
   Pencil,
   PiggyBank,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   Sparkles,
   Target,
@@ -29,13 +32,18 @@ import {
 } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
+  SAVINGS_AUTO_MODE_LABELS,
+  SAVINGS_AUTO_SCHEDULE_LABELS,
   SAVINGS_CATEGORY_LABELS,
   SAVINGS_SOURCE_LABELS,
   type AuthUser,
   type DashboardSummary,
+  type SavingsAutoMode,
+  type SavingsAutoSchedule,
   type SavingsBox,
   type SavingsBoxCategory,
   type SavingsMovement,
+  type SavingsMovementKind,
   type SavingsMovementType,
   type SavingsSourceType,
   type WalletRecord,
@@ -51,6 +59,13 @@ interface SavingsViewProps {
   onRefresh: () => void;
   onPrintReport: (report: PrintableReportData) => void;
 }
+
+const MOVEMENT_KIND_LABELS: Record<SavingsMovementKind, string> = {
+  normal: 'يدوي',
+  auto_deposit: 'تلقائي',
+  retroactive: 'أثر رجعي',
+  reversal: 'عكسي',
+};
 
 function piastersToInput(piasters: number): string {
   if (!piasters) return '';
@@ -82,6 +97,21 @@ function addMonthsLabel(monthsAhead: number): string {
   return `${y}-${m}`;
 }
 
+function resolveAutoMode(box: SavingsBox): SavingsAutoMode {
+  if (box.autoMode) return box.autoMode;
+  return box.autoPercentThousandths > 0 ? 'percent' : 'none';
+}
+
+function resolveAutoSchedule(box: SavingsBox): SavingsAutoSchedule {
+  return box.autoSchedule || 'per_deposit';
+}
+
+function isBoxAutoEnabled(box: SavingsBox): boolean {
+  const mode = resolveAutoMode(box);
+  if (mode === 'none') return false;
+  return box.autoEnabled !== undefined ? box.autoEnabled : true;
+}
+
 export const SavingsView: React.FC<SavingsViewProps> = ({
   user,
   boxes,
@@ -96,9 +126,13 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
   const [filterBoxId, setFilterBoxId] = useState('all');
   const [filterType, setFilterType] = useState<'all' | SavingsMovementType>('all');
   const [filterSource, setFilterSource] = useState<'all' | SavingsSourceType>('all');
+  const [filterDeduct, setFilterDeduct] = useState<'all' | 'deducted' | 'not_deducted'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [busyLockId, setBusyLockId] = useState<number | null>(null);
+  const [busyRetroId, setBusyRetroId] = useState<number | null>(null);
+  const [busySync, setBusySync] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
   const [boxModal, setBoxModal] = useState<{ mode: 'create' | 'edit'; box?: SavingsBox } | null>(null);
   const [movementModal, setMovementModal] = useState<{
@@ -106,6 +140,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
     defaultBoxId?: number;
     defaultType?: SavingsMovementType;
     defaultSourceType?: SavingsSourceType;
+    defaultDeductFromProfit?: boolean;
     defaultAmountPiasters?: number;
     defaultNotes?: string;
     movement?: SavingsMovement;
@@ -134,6 +169,8 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
         monthDeposits: number;
         monthWithdrawals: number;
         profitDeposits: number;
+        autoAllocatedFromProfit: number;
+        deductedFromProfitNet: number;
         movementCount: number;
         distinctDepositMonths: number;
         avgMonthlyDeposit: number;
@@ -150,6 +187,8 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
         monthDeposits: 0,
         monthWithdrawals: 0,
         profitDeposits: 0,
+        autoAllocatedFromProfit: 0,
+        deductedFromProfitNet: 0,
         movementCount: 0,
         distinctDepositMonths: 0,
         avgMonthlyDeposit: 0,
@@ -167,6 +206,8 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
           monthDeposits: 0,
           monthWithdrawals: 0,
           profitDeposits: 0,
+          autoAllocatedFromProfit: 0,
+          deductedFromProfitNet: 0,
           movementCount: 0,
           distinctDepositMonths: 0,
           avgMonthlyDeposit: 0,
@@ -176,14 +217,20 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
       }
       entry.movementCount += 1;
       const monthKey = (m.movementDateCairo || '').slice(0, 7);
+      const signed = m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters;
+      entry.balance += signed;
+      if (m.deductFromProfit) {
+        entry.deductedFromProfitNet += signed;
+        if (m.entryKind === 'auto_deposit' || m.entryKind === 'retroactive' || m.entryKind === 'reversal') {
+          entry.autoAllocatedFromProfit += signed;
+        }
+      }
       if (m.type === 'deposit') {
-        entry.balance += m.amountPiasters;
         entry.totalDeposits += m.amountPiasters;
         if (monthKey === currentMonthKey) entry.monthDeposits += m.amountPiasters;
         if (m.sourceType === 'profit') entry.profitDeposits += m.amountPiasters;
         if (monthKey) depositMonthsMap.get(m.boxId)?.add(monthKey);
       } else {
-        entry.balance -= m.amountPiasters;
         entry.totalWithdrawals += m.amountPiasters;
         if (monthKey === currentMonthKey) entry.monthWithdrawals += m.amountPiasters;
       }
@@ -205,17 +252,29 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
     [showArchived, boxes, activeBoxes]
   );
 
+  const hasScheduledBoxes = useMemo(
+    () =>
+      activeBoxes.some((b) => {
+        const mode = resolveAutoMode(b);
+        const sched = resolveAutoSchedule(b);
+        return mode !== 'none' && isBoxAutoEnabled(b) && (sched === 'daily' || sched === 'weekly');
+      }),
+    [activeBoxes]
+  );
+
   const totals = useMemo(() => {
     let totalBalance = 0;
     let totalMonthDeposits = 0;
     let totalMonthlyPlan = 0;
     let totalTargets = 0;
     let totalProgressTowardsTargets = 0;
+    let totalDeductedFromMovements = 0;
 
     for (const b of boxes) {
       const st = boxStatsMap.get(b.id);
       const bal = st?.balance || 0;
       totalBalance += bal;
+      totalDeductedFromMovements += st?.deductedFromProfitNet || 0;
       if (b.isActive) {
         totalMonthDeposits += st?.monthDeposits || 0;
         totalMonthlyPlan += b.monthlyPlanPiasters || 0;
@@ -238,26 +297,26 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
       monthlyPlanPercent,
       totalTargets,
       overallTargetPercent,
+      totalDeductedFromMovements,
     };
   }, [boxes, boxStatsMap]);
 
-  const profitSuggestions = useMemo(() => {
-    if (!canViewProfitTotals) return [];
-    const collected = Math.max(0, summary.totalProfitCollectedPiasters);
-    return activeBoxes
-      .filter((b) => b.autoPercentThousandths > 0)
-      .map((b) => {
-        const expected = Math.round((collected * b.autoPercentThousandths) / 100000);
-        const alreadySaved = boxStatsMap.get(b.id)?.profitDeposits || 0;
-        const remaining = Math.max(0, expected - alreadySaved);
-        return { box: b, expected, alreadySaved, remaining };
-      });
-  }, [activeBoxes, boxStatsMap, canViewProfitTotals, summary.totalProfitCollectedPiasters]);
+  const totalDeductedDisplayed = canViewProfitTotals
+    ? Number(summary.totalSavingsDeductedFromProfitPiasters ?? totals.totalDeductedFromMovements)
+    : totals.totalDeductedFromMovements;
 
-  const totalSuggestedRemaining = useMemo(
-    () => profitSuggestions.reduce((acc, s) => acc + s.remaining, 0),
-    [profitSuggestions]
-  );
+  const grossProfitSuggestions = useMemo(() => {
+    if (!canViewProfitTotals) return [];
+    const grossOriginal = Math.max(0, summary.grossProfitDuePiasters);
+    return activeBoxes
+      .filter((b) => resolveAutoMode(b) === 'percent' && b.autoPercentThousandths > 0)
+      .map((b) => {
+        const expected = Math.round((grossOriginal * b.autoPercentThousandths) / 100000);
+        const alreadyAuto = Math.max(0, boxStatsMap.get(b.id)?.autoAllocatedFromProfit || 0);
+        const remainingDelta = Math.max(0, expected - alreadyAuto);
+        return { box: b, expected, alreadyAuto, remainingDelta };
+      });
+  }, [activeBoxes, boxStatsMap, canViewProfitTotals, summary.grossProfitDuePiasters]);
 
   const filteredMovements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -265,16 +324,19 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
       if (filterBoxId !== 'all' && String(m.boxId) !== filterBoxId) return false;
       if (filterType !== 'all' && m.type !== filterType) return false;
       if (filterSource !== 'all' && m.sourceType !== filterSource) return false;
+      if (filterDeduct === 'deducted' && !m.deductFromProfit) return false;
+      if (filterDeduct === 'not_deducted' && m.deductFromProfit) return false;
       if (q) {
         const hay = `${m.movementCode} ${m.boxName} ${m.walletName} ${m.notes} ${m.createdByUsername}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [movements, filterBoxId, filterType, filterSource, searchQuery]);
+  }, [movements, filterBoxId, filterType, filterSource, filterDeduct, searchQuery]);
 
   const handleToggleLock = async (box: SavingsBox) => {
     setActionError(null);
+    setActionSuccess(null);
     setBusyLockId(box.id);
     try {
       await api.updateSavingsBox(box.id, { isLocked: !box.isLocked });
@@ -286,13 +348,63 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
     }
   };
 
-  const exportHeaders = ['رقم الحركة', 'التاريخ', 'الصندوق', 'النوع', 'المصدر', 'المحفظة', 'المبلغ (ج.م)', 'الملاحظات', 'بواسطة'];
+  const handleApplyRetroactive = async (box: SavingsBox) => {
+    setActionError(null);
+    setActionSuccess(null);
+    setBusyRetroId(box.id);
+    try {
+      const res = await api.applyRetroactiveSavings(box.id);
+      setActionSuccess(res.message);
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'تعذر تطبيق النسبة بأثر رجعي.');
+    } finally {
+      setBusyRetroId(null);
+    }
+  };
+
+  const handleSyncScheduled = async () => {
+    setActionError(null);
+    setActionSuccess(null);
+    setBusySync(true);
+    try {
+      const res = await api.syncScheduledSavings();
+      if (res.createdCount > 0) {
+        setActionSuccess(
+          `تمت مزامنة الاستقطاع التلقائي: أُضيفت ${res.createdCount} حركة بإجمالي ${formatPiasters(res.totalAddedPiasters)}.`
+        );
+      } else {
+        setActionSuccess('لا توجد استقطاعات يومية أو أسبوعية مستحقة جديدة حالياً.');
+      }
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'تعذر مزامنة الاستقطاعات اليومية والأسبوعية.');
+    } finally {
+      setBusySync(false);
+    }
+  };
+
+  const exportHeaders = [
+    'رقم الحركة',
+    'التاريخ',
+    'الصندوق',
+    'النوع',
+    'طريقة التسجيل',
+    'خصم من الربح',
+    'المصدر',
+    'المحفظة',
+    'المبلغ (ج.م)',
+    'الملاحظات',
+    'بواسطة',
+  ];
   const buildExportRows = () =>
     filteredMovements.map((m) => [
       m.movementCode,
       m.movementDateCairo,
       m.boxName,
       m.type === 'deposit' ? 'إيداع' : 'سحب',
+      MOVEMENT_KIND_LABELS[m.entryKind || 'normal'],
+      m.deductFromProfit ? 'نعم' : 'لا',
       SAVINGS_SOURCE_LABELS[m.sourceType],
       m.walletName || '—',
       formatPiasters(m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters, false),
@@ -309,6 +421,23 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
             type="button"
             onClick={() => setActionError(null)}
             className="p-1 hover:bg-rose-100 rounded cursor-pointer"
+            aria-label="إغلاق الرسالة"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {actionSuccess && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{actionSuccess}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionSuccess(null)}
+            className="p-1 hover:bg-emerald-100 rounded cursor-pointer"
             aria-label="إغلاق الرسالة"
           >
             <X className="w-4 h-4" />
@@ -360,30 +489,17 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">
-              {canViewProfitTotals ? 'المقترح ادخاره من الأرباح' : 'إجمالي الإيداعات'}
-            </span>
+            <span className="text-xs font-medium text-slate-500">المخصوم للتوفير من الأرباح</span>
             <Sparkles className="w-4 h-4 text-amber-600" />
           </div>
-          {canViewProfitTotals ? (
-            <>
-              <div className="text-2xl font-bold font-mono-num text-amber-700 mt-2">
-                {formatPiasters(totalSuggestedRemaining)}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-2">
-                {profitSuggestions.length > 0
-                  ? `وفق نسب ${profitSuggestions.length} صندوق من الأرباح المحصلة`
-                  : 'حدّد نسبة ادخار تلقائية لأي صندوق'}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="text-2xl font-bold font-mono-num text-slate-900 mt-2">
-                {formatPiasters(movements.filter((m) => m.type === 'deposit').reduce((a, m) => a + m.amountPiasters, 0))}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-2">دفتر مستقل عن حسابات التحويلات</div>
-            </>
-          )}
+          <div className="text-2xl font-bold font-mono-num text-amber-700 mt-2">
+            {formatPiasters(totalDeductedDisplayed)}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-2 font-mono-num">
+            {canViewProfitTotals
+              ? `من إجمالي الربح الأصلي: ${formatPiasters(summary.grossProfitDuePiasters)}`
+              : 'مجموع الحركات المخصومة من الأرباح'}
+          </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between">
@@ -434,7 +550,26 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                     mode: 'create',
                     defaultBoxId: activeBoxes[0]?.id,
                     defaultType: 'deposit',
+                    defaultSourceType: 'profit',
+                    defaultDeductFromProfit: true,
+                    defaultNotes: 'خصم يدوي من الأرباح لصندوق التوفير',
+                  })
+                }
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>خصم مبلغ من الأرباح</span>
+              </button>
+              <button
+                type="button"
+                disabled={activeBoxes.length === 0}
+                onClick={() =>
+                  setMovementModal({
+                    mode: 'create',
+                    defaultBoxId: activeBoxes[0]?.id,
+                    defaultType: 'deposit',
                     defaultSourceType: 'cash',
+                    defaultDeductFromProfit: false,
                   })
                 }
                 className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
@@ -450,6 +585,17 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5" />
                   <span>تحويل بين الصناديق</span>
+                </button>
+              )}
+              {hasScheduledBoxes && (
+                <button
+                  type="button"
+                  disabled={busySync}
+                  onClick={handleSyncScheduled}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busySync ? 'animate-spin' : ''}`} />
+                  <span>مزامنة اليومي / الأسبوعي</span>
                 </button>
               )}
             </>
@@ -480,11 +626,12 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
             onClick={() =>
               onPrintReport({
                 title: 'تقرير صندوق التوفير والأهداف',
-                subtitle: `دفتر ادخار مستقل · إجمالي الصناديق: ${activeBoxes.length} نشط`,
+                subtitle: `إجمالي الصناديق: ${activeBoxes.length} نشط · المخصوم من الأرباح: ${formatPiasters(totalDeductedDisplayed)}`,
                 generatedAt: new Date().toLocaleString('ar-EG'),
                 summaryPairs: [
                   { label: 'إجمالي رصيد التوفير', value: formatPiasters(totals.totalBalance) },
                   { label: 'المودَع هذا الشهر', value: formatPiasters(totals.totalMonthDeposits) },
+                  { label: 'المخصوم من الأرباح', value: formatPiasters(totalDeductedDisplayed) },
                   { label: 'إجمالي الأهداف', value: totals.totalTargets > 0 ? formatPiasters(totals.totalTargets) : '—' },
                 ],
                 headers: exportHeaders,
@@ -499,19 +646,21 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
         </div>
       </div>
 
-      {/* Smart Profit Allocation Strip */}
-      {canViewProfitTotals && profitSuggestions.some((s) => s.remaining > 0) && (
+      {/* Retroactive Gross Profit Allocation Strip */}
+      {canViewProfitTotals && grossProfitSuggestions.some((s) => s.remainingDelta > 0) && (
         <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-amber-950 text-sm font-bold">
-              <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>التخصيص المقترح من الأرباح المحصلة ({formatPiasters(summary.totalProfitCollectedPiasters)})</span>
+              <History className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                فروق مستحقة بأثر رجعي من الأرباح الأصلية قبل السحب ({formatPiasters(summary.grossProfitDuePiasters)})
+              </span>
             </div>
-            <span className="text-xs text-amber-800">قيد مستقل لا يؤثر على أرصدة التحويلات</span>
+            <span className="text-xs text-amber-800">تُخصم مباشرة من الأرباح وتُضاف للتوفير</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {profitSuggestions
-              .filter((s) => s.remaining > 0)
+            {grossProfitSuggestions
+              .filter((s) => s.remainingDelta > 0)
               .map((s) => (
                 <div
                   key={s.box.id}
@@ -525,25 +674,17 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
-                      المقترح: {formatPiasters(s.remaining)} (تم إدخال {formatPiasters(s.alreadySaved)})
+                      الفرق المستحق: {formatPiasters(s.remainingDelta)} (مخصوم تلقائياً: {formatPiasters(s.alreadyAuto)})
                     </div>
                   </div>
                   {canManageSavings && (
                     <button
                       type="button"
-                      onClick={() =>
-                        setMovementModal({
-                          mode: 'create',
-                          defaultBoxId: s.box.id,
-                          defaultType: 'deposit',
-                          defaultSourceType: 'profit',
-                          defaultAmountPiasters: s.remaining,
-                          defaultNotes: `تخصيص ${formatPercentFromThousandths(s.box.autoPercentThousandths)} من الأرباح المحصلة`,
-                        })
-                      }
-                      className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                      disabled={busyRetroId === s.box.id}
+                      onClick={() => handleApplyRetroactive(s.box)}
+                      className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      تحويل المقترح
+                      {busyRetroId === s.box.id ? 'جارٍ التطبيق...' : 'تطبيق بأثر رجعي'}
                     </button>
                   )}
                 </div>
@@ -560,8 +701,8 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
           </div>
           <h3 className="text-base font-bold text-slate-900">لا توجد صناديق توفير بعد</h3>
           <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-            أنشئ صناديق مخصصة للطوارئ أو التجهيزات أو الأهداف المالية، مع تتبع نسبة الإنجاز وخطة الادخار الشهرية وقفل
-            الحماية ضد السحب.
+            أنشئ صناديق مخصصة مع استقطاع تلقائي من الأرباح (نسبة مئوية أو مبلغ ثابت)، يومياً أو أسبوعياً أو مع كل
+            إيداع وارد، وإمكانية التطبيق بأثر رجعي من الأرباح الأصلية قبل السحب.
           </p>
           {canManageSavings && (
             <button
@@ -584,6 +725,8 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
               monthDeposits: 0,
               monthWithdrawals: 0,
               profitDeposits: 0,
+              autoAllocatedFromProfit: 0,
+              deductedFromProfitNet: 0,
               movementCount: 0,
               distinctDepositMonths: 0,
               avgMonthlyDeposit: 0,
@@ -608,6 +751,13 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
               box.monthlyPlanPiasters > 0
                 ? Math.min(100, Math.round((st.monthDeposits / box.monthlyPlanPiasters) * 100))
                 : 0;
+
+            const autoMode = resolveAutoMode(box);
+            const autoSchedule = resolveAutoSchedule(box);
+            const autoEnabled = isBoxAutoEnabled(box);
+            const hasPercentRule = autoMode === 'percent' && box.autoPercentThousandths > 0;
+            const hasFixedRule = autoMode === 'fixed' && Number(box.autoFixedPiasters || 0) > 0;
+            const hasAnyAutoRule = hasPercentRule || hasFixedRule;
 
             return (
               <div
@@ -662,6 +812,11 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                     <div className="text-2xl font-bold font-mono-num text-slate-900 mt-0.5">
                       {formatPiasters(st.balance)}
                     </div>
+                    {st.deductedFromProfitNet !== 0 && (
+                      <div className="text-[11px] text-amber-700 mt-0.5 font-mono-num">
+                        مخصوم من الأرباح: {formatPiasters(st.deductedFromProfitNet)}
+                      </div>
+                    )}
                   </div>
 
                   {/* Target Progress */}
@@ -669,9 +824,14 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-slate-600">
-                          الهدف: <strong className="font-mono-num text-slate-900">{formatPiasters(box.targetAmountPiasters)}</strong>
+                          الهدف:{' '}
+                          <strong className="font-mono-num text-slate-900">
+                            {formatPiasters(box.targetAmountPiasters)}
+                          </strong>
                         </span>
-                        <span className={`font-mono-num font-bold ${reachedTarget ? 'text-emerald-700' : 'text-indigo-700'}`}>
+                        <span
+                          className={`font-mono-num font-bold ${reachedTarget ? 'text-emerald-700' : 'text-indigo-700'}`}
+                        >
                           {progressPct}%
                         </span>
                       </div>
@@ -688,7 +848,10 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                           <span className="text-emerald-700 font-semibold">تم الوصول إلى الهدف بنجاح</span>
                         ) : (
                           <span>
-                            المتبقي: <strong className="font-mono-num text-slate-700">{formatPiasters(remainingToTarget)}</strong>
+                            المتبقي:{' '}
+                            <strong className="font-mono-num text-slate-700">
+                              {formatPiasters(remainingToTarget)}
+                            </strong>
                           </span>
                         )}
                         {estMonthsRemaining !== null && !reachedTarget && (
@@ -700,9 +863,54 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                     </div>
                   )}
 
-                  {/* Extra Meta: Target Date, Monthly Plan, Auto Profit % */}
-                  {(box.targetDate || box.monthlyPlanPiasters > 0 || box.autoPercentThousandths > 0) && (
+                  {/* Extra Meta: Target Date, Monthly Plan, Auto Profit Rule */}
+                  {(box.targetDate || box.monthlyPlanPiasters > 0 || hasAnyAutoRule) && (
                     <div className="pt-2.5 border-t border-slate-100 space-y-2 text-[11px] text-slate-600">
+                      {hasAnyAutoRule && (
+                        <div className="p-2.5 rounded-lg bg-amber-50/60 border border-amber-200/70 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-amber-950">
+                              استقطاع تلقائي:{' '}
+                              <span className="font-mono-num text-amber-700">
+                                {hasPercentRule
+                                  ? formatPercentFromThousandths(box.autoPercentThousandths)
+                                  : formatPiasters(Number(box.autoFixedPiasters || 0))}
+                              </span>
+                            </span>
+                            <span
+                              className={`text-[10px] font-semibold ${
+                                autoEnabled ? 'text-emerald-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {autoEnabled ? 'مفعّل' : 'متوقف مؤقتاً'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-amber-900/80">
+                            <span>{SAVINGS_AUTO_SCHEDULE_LABELS[autoSchedule]}</span>
+                            {box.autoRetroAppliedAtCairo && (
+                              <span className="font-mono-num text-[10px]">
+                                آخر أثر رجعي: {box.autoRetroAppliedAtCairo.slice(0, 10)}
+                              </span>
+                            )}
+                          </div>
+                          {hasPercentRule && canManageSavings && box.isActive && (
+                            <button
+                              type="button"
+                              disabled={busyRetroId === box.id}
+                              onClick={() => handleApplyRetroactive(box)}
+                              className="mt-1 w-full py-1.5 px-2.5 text-[11px] font-semibold text-amber-900 bg-white hover:bg-amber-100/70 border border-amber-300/80 disabled:opacity-60 rounded-md flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <History className="w-3.5 h-3.5" />
+                              <span>
+                                {busyRetroId === box.id
+                                  ? 'جارٍ الحساب والتطبيق...'
+                                  : 'تطبيق النسبة بأثر رجعي من الربح الأصلي'}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
                       {box.targetDate && (
                         <div className="flex items-center justify-between gap-2">
                           <span className="flex items-center gap-1 text-slate-500">
@@ -736,7 +944,10 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                         <div className="space-y-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-slate-500">
-                              خطة الشهر: <span className="font-mono-num text-slate-700">{formatPiasters(box.monthlyPlanPiasters)}</span>
+                              خطة الشهر:{' '}
+                              <span className="font-mono-num text-slate-700">
+                                {formatPiasters(box.monthlyPlanPiasters)}
+                              </span>
                             </span>
                             <span className="font-mono-num font-semibold text-slate-700">
                               {formatPiasters(st.monthDeposits)} ({monthlyPlanPct}%)
@@ -750,20 +961,10 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                           </div>
                         </div>
                       )}
-                      {box.autoPercentThousandths > 0 && (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">نسبة ادخار من الأرباح المحصلة:</span>
-                          <span className="font-mono-num font-semibold text-amber-700">
-                            {formatPercentFromThousandths(box.autoPercentThousandths)}
-                          </span>
-                        </div>
-                      )}
                     </div>
                   )}
 
-                  {box.notes && (
-                    <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">{box.notes}</p>
-                  )}
+                  {box.notes && <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">{box.notes}</p>}
                 </div>
 
                 {/* Card Actions */}
@@ -778,7 +979,25 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                               mode: 'create',
                               defaultBoxId: box.id,
                               defaultType: 'deposit',
+                              defaultSourceType: 'profit',
+                              defaultDeductFromProfit: true,
+                            })
+                          }
+                          title="خصم مبلغ من الأرباح وإيداعه في هذا الصندوق"
+                          className="px-2.5 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg flex items-center gap-1 cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>من الربح</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMovementModal({
+                              mode: 'create',
+                              defaultBoxId: box.id,
+                              defaultType: 'deposit',
                               defaultSourceType: 'cash',
+                              defaultDeductFromProfit: false,
                             })
                           }
                           className="px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg flex items-center gap-1 cursor-pointer"
@@ -794,6 +1013,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                               defaultBoxId: box.id,
                               defaultType: 'withdrawal',
                               defaultSourceType: 'cash',
+                              defaultDeductFromProfit: false,
                             })
                           }
                           className={`px-2.5 py-1.5 text-xs font-semibold border rounded-lg flex items-center gap-1 cursor-pointer ${
@@ -851,14 +1071,14 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
           <div>
             <h2 className="text-base font-bold text-slate-900">سجل حركات صندوق التوفير</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              دفتر ادخار مستقل — الإيداع والسحب والتحويل بين الصناديق لا يغيّر أرصدة الوارد أو الصادر أو الأرباح.
+              الحركات المعلَّمة بـ «خصم من الربح» تُخصم مباشرة من الأرباح المستحقة ويمكن تعديلها أو حذفها في أي وقت.
             </p>
           </div>
           <span className="text-xs font-mono-num text-slate-500">{filteredMovements.length} حركة</span>
         </div>
 
         {/* Filters */}
-        <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -902,6 +1122,15 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
               </option>
             ))}
           </select>
+          <select
+            value={filterDeduct}
+            onChange={(e) => setFilterDeduct(e.target.value as 'all' | 'deducted' | 'not_deducted')}
+            className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+          >
+            <option value="all">كل الحركات (الأثر على الربح)</option>
+            <option value="deducted">مخصوم من الأرباح فقط</option>
+            <option value="not_deducted">غير مخصوم من الأرباح</option>
+          </select>
         </div>
 
         {/* Desktop Table */}
@@ -912,8 +1141,8 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                 <th className="text-right font-medium px-4 py-3">رقم الحركة</th>
                 <th className="text-right font-medium px-4 py-3">التاريخ</th>
                 <th className="text-right font-medium px-4 py-3">الصندوق</th>
-                <th className="text-right font-medium px-4 py-3">النوع</th>
-                <th className="text-right font-medium px-4 py-3">المصدر / المحفظة</th>
+                <th className="text-right font-medium px-4 py-3">النوع / الآلية</th>
+                <th className="text-right font-medium px-4 py-3">المصدر / الأثر</th>
                 <th className="text-right font-medium px-4 py-3">المبلغ</th>
                 <th className="text-right font-medium px-4 py-3">الملاحظات</th>
                 <th className="text-right font-medium px-4 py-3">المستخدم</th>
@@ -928,64 +1157,78 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredMovements.map((m) => (
-                  <tr key={m.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
-                      {m.movementCode}
-                    </td>
-                    <td className="px-4 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">
-                      {m.movementDateCairo}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-slate-800 whitespace-nowrap">{m.boxName}</td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <span
-                        className={`text-xs font-semibold ${
+                filteredMovements.map((m) => {
+                  const kindLabel = MOVEMENT_KIND_LABELS[m.entryKind || 'normal'];
+                  return (
+                    <tr
+                      key={m.id}
+                      className={`hover:bg-slate-50 ${m.entryKind === 'reversal' ? 'bg-rose-50/30' : ''}`}
+                    >
+                      <td className="px-4 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
+                        {m.movementCode}
+                      </td>
+                      <td className="px-4 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">
+                        {m.movementDateCairo}
+                      </td>
+                      <td className="px-4 py-3 font-medium text-slate-800 whitespace-nowrap">{m.boxName}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div
+                          className={`text-xs font-semibold ${
+                            m.type === 'deposit' ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {m.type === 'deposit' ? 'إيداع' : 'سحب'}
+                        </div>
+                        {m.entryKind && m.entryKind !== 'normal' && (
+                          <div className="text-[10px] text-indigo-700 font-medium mt-0.5">{kindLabel}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        <div>{SAVINGS_SOURCE_LABELS[m.sourceType]}</div>
+                        {m.deductFromProfit && (
+                          <div className="text-[10px] font-semibold text-amber-700 mt-0.5">خصم من الربح</div>
+                        )}
+                        {m.walletName && <div className="text-slate-500 mt-0.5">{m.walletName}</div>}
+                      </td>
+                      <td
+                        className={`px-4 py-3 font-mono-num font-bold whitespace-nowrap ${
                           m.type === 'deposit' ? 'text-emerald-700' : 'text-rose-700'
                         }`}
                       >
-                        {m.type === 'deposit' ? 'إيداع' : 'سحب'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-700">
-                      <div>{SAVINGS_SOURCE_LABELS[m.sourceType]}</div>
-                      {m.walletName && <div className="text-slate-500 mt-0.5">{m.walletName}</div>}
-                    </td>
-                    <td
-                      className={`px-4 py-3 font-mono-num font-bold whitespace-nowrap ${
-                        m.type === 'deposit' ? 'text-emerald-700' : 'text-rose-700'
-                      }`}
-                    >
-                      {m.type === 'deposit' ? '+' : '-'}
-                      {formatPiasters(m.amountPiasters)}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-600 max-w-xs truncate">{m.notes || '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">{m.createdByUsername}</td>
-                    {canManageSavings && (
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setMovementModal({ mode: 'edit', movement: m })}
-                            title="تعديل الحركة"
-                            aria-label={`تعديل الحركة ${m.movementCode}`}
-                            className="p-1.5 text-slate-400 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingMovement(m)}
-                            title="حذف الحركة"
-                            aria-label={`حذف الحركة ${m.movementCode}`}
-                            className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {m.type === 'deposit' ? '+' : '-'}
+                        {formatPiasters(m.amountPiasters)}
                       </td>
-                    )}
-                  </tr>
-                ))
+                      <td className="px-4 py-3 text-xs text-slate-600 max-w-xs truncate" title={m.notes || ''}>
+                        {m.notes || '—'}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">{m.createdByUsername}</td>
+                      {canManageSavings && (
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setMovementModal({ mode: 'edit', movement: m })}
+                              title="تعديل الحركة"
+                              aria-label={`تعديل الحركة ${m.movementCode}`}
+                              className="p-1.5 text-slate-400 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingMovement(m)}
+                              title="حذف الحركة"
+                              aria-label={`حذف الحركة ${m.movementCode}`}
+                              className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -1016,7 +1259,10 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span>
-                    {m.type === 'deposit' ? 'إيداع' : 'سحب'} · {SAVINGS_SOURCE_LABELS[m.sourceType]}
+                    {m.type === 'deposit' ? 'إيداع' : 'سحب'}
+                    {m.entryKind && m.entryKind !== 'normal' ? ` (${MOVEMENT_KIND_LABELS[m.entryKind]})` : ''} ·{' '}
+                    {SAVINGS_SOURCE_LABELS[m.sourceType]}
+                    {m.deductFromProfit ? ' · خصم من الربح' : ''}
                     {m.walletName ? ` (${m.walletName})` : ''}
                   </span>
                   <span className="font-mono-num">{m.movementDateCairo}</span>
@@ -1051,9 +1297,15 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
         <BoxFormModal
           mode={boxModal.mode}
           box={boxModal.box}
+          grossProfitDuePiasters={summary.grossProfitDuePiasters}
+          canViewProfitTotals={canViewProfitTotals}
           onClose={() => setBoxModal(null)}
-          onSaved={() => {
+          onSaved={(msg) => {
             setBoxModal(null);
+            if (msg) {
+              setActionError(null);
+              setActionSuccess(msg);
+            }
             onRefresh();
           }}
         />
@@ -1069,6 +1321,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
           defaultBoxId={movementModal.defaultBoxId}
           defaultType={movementModal.defaultType}
           defaultSourceType={movementModal.defaultSourceType}
+          defaultDeductFromProfit={movementModal.defaultDeductFromProfit}
           defaultAmountPiasters={movementModal.defaultAmountPiasters}
           defaultNotes={movementModal.defaultNotes}
           onClose={() => setMovementModal(null)}
@@ -1124,22 +1377,48 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
 interface BoxFormModalProps {
   mode: 'create' | 'edit';
   box?: SavingsBox;
+  grossProfitDuePiasters: number;
+  canViewProfitTotals: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (message?: string) => void;
 }
 
-const BoxFormModal: React.FC<BoxFormModalProps> = ({ mode, box, onClose, onSaved }) => {
+const BoxFormModal: React.FC<BoxFormModalProps> = ({
+  mode,
+  box,
+  grossProfitDuePiasters,
+  canViewProfitTotals,
+  onClose,
+  onSaved,
+}) => {
+  const initialAutoMode: SavingsAutoMode = box ? resolveAutoMode(box) : 'none';
   const [name, setName] = useState(box?.name || '');
   const [category, setCategory] = useState<SavingsBoxCategory>(box?.category || 'goal');
   const [targetStr, setTargetStr] = useState(box ? piastersToInput(box.targetAmountPiasters) : '');
   const [targetDate, setTargetDate] = useState(box?.targetDate || '');
   const [monthlyPlanStr, setMonthlyPlanStr] = useState(box ? piastersToInput(box.monthlyPlanPiasters) : '');
+  const [autoMode, setAutoMode] = useState<SavingsAutoMode>(initialAutoMode);
   const [autoPercentStr, setAutoPercentStr] = useState(box ? percentThousandthsToInput(box.autoPercentThousandths) : '');
+  const [autoFixedStr, setAutoFixedStr] = useState(box ? piastersToInput(Number(box.autoFixedPiasters || 0)) : '');
+  const [autoSchedule, setAutoSchedule] = useState<SavingsAutoSchedule>(box ? resolveAutoSchedule(box) : 'per_deposit');
+  const [autoEnabled, setAutoEnabled] = useState(box ? isBoxAutoEnabled(box) : true);
+  const [applyRetroactively, setApplyRetroactively] = useState(mode === 'create');
   const [isLocked, setIsLocked] = useState(Boolean(box?.isLocked));
   const [isActive, setIsActive] = useState(box ? box.isActive : true);
   const [notes, setNotes] = useState(box?.notes || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const parsedPreviewPercent = useMemo(() => {
+    if (autoMode !== 'percent' || !autoPercentStr.trim()) return 0;
+    const val = parsePercentToThousandths(autoPercentStr);
+    return Number.isFinite(val) && val > 0 && val <= 100000 ? val : 0;
+  }, [autoMode, autoPercentStr]);
+
+  const previewRetroAmount = useMemo(() => {
+    if (!canViewProfitTotals || parsedPreviewPercent <= 0 || grossProfitDuePiasters <= 0) return 0;
+    return Math.round((grossProfitDuePiasters * parsedPreviewPercent) / 100000);
+  }, [canViewProfitTotals, parsedPreviewPercent, grossProfitDuePiasters]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1158,39 +1437,64 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({ mode, box, onClose, onSaved
       setError('يرجى إدخال قيمة خطة شهرية صحيحة.');
       return;
     }
-    const autoPercentThousandths = autoPercentStr.trim() ? parsePercentToThousandths(autoPercentStr) : 0;
-    if (!Number.isFinite(autoPercentThousandths) || autoPercentThousandths < 0 || autoPercentThousandths > 100000) {
-      setError('يرجى إدخال نسبة ادخار صحيحة بين 0 و 100%.');
-      return;
+
+    let autoPercentThousandths = 0;
+    let autoFixedPiasters = 0;
+    if (autoMode === 'percent') {
+      autoPercentThousandths = autoPercentStr.trim() ? parsePercentToThousandths(autoPercentStr) : 0;
+      if (!Number.isFinite(autoPercentThousandths) || autoPercentThousandths <= 0 || autoPercentThousandths > 100000) {
+        setError('يرجى إدخال نسبة استقطاع صحيحة أكبر من 0 وحتى 100%.');
+        return;
+      }
+    } else if (autoMode === 'fixed') {
+      autoFixedPiasters = autoFixedStr.trim() ? parseEgpToPiasters(autoFixedStr) : 0;
+      if (!Number.isFinite(autoFixedPiasters) || autoFixedPiasters <= 0) {
+        setError('يرجى إدخال مبلغ استقطاع ثابت صحيح أكبر من صفر.');
+        return;
+      }
     }
+
+    const shouldApplyRetro =
+      autoMode === 'percent' && autoPercentThousandths > 0 && applyRetroactively;
 
     setSaving(true);
     try {
       if (mode === 'create') {
-        await api.createSavingsBox({
+        const res = await api.createSavingsBox({
           name: name.trim(),
           category,
           targetAmountPiasters,
           targetDate: targetDate.trim(),
           monthlyPlanPiasters,
+          autoMode,
           autoPercentThousandths,
+          autoFixedPiasters,
+          autoSchedule,
+          autoEnabled: autoMode !== 'none' ? autoEnabled : false,
+          applyRetroactively: shouldApplyRetro,
           isLocked,
           notes: notes.trim(),
         });
+        onSaved(res?.retroactiveResult?.message);
       } else if (box) {
-        await api.updateSavingsBox(box.id, {
+        const res = await api.updateSavingsBox(box.id, {
           name: name.trim(),
           category,
           targetAmountPiasters,
           targetDate: targetDate.trim(),
           monthlyPlanPiasters,
+          autoMode,
           autoPercentThousandths,
+          autoFixedPiasters,
+          autoSchedule,
+          autoEnabled: autoMode !== 'none' ? autoEnabled : false,
+          applyRetroactively: shouldApplyRetro,
           isLocked,
           isActive,
           notes: notes.trim(),
         });
+        onSaved(res?.retroactiveResult?.message);
       }
-      onSaved();
     } catch (err: any) {
       setError(err?.message || 'تعذر حفظ بيانات صندوق التوفير.');
     } finally {
@@ -1271,40 +1575,140 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({ mode, box, onClose, onSaved
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">خطة الادخار الشهرية (ج.م — اختياري)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={monthlyPlanStr}
-                onChange={(e) => setMonthlyPlanStr(e.target.value)}
-                placeholder="مثال: 3000"
-                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
-              />
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">خطة الادخار الشهرية (ج.م — اختياري)</label>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={monthlyPlanStr}
+              onChange={(e) => setMonthlyPlanStr(e.target.value)}
+              placeholder="مثال: 3000"
+              className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          {/* Automatic Profit Deduction Rules */}
+          <div className="p-4 rounded-xl bg-amber-50/50 border border-amber-200 space-y-3">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
+              <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>الاستقطاع التلقائي من الأرباح</span>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">نسبة مقترحة من الأرباح المحصلة (%)</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={autoPercentStr}
-                onChange={(e) => setAutoPercentStr(e.target.value)}
-                placeholder="مثال: 10"
-                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
-              />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">نوع الاستقطاع</label>
+                <select
+                  value={autoMode}
+                  onChange={(e) => {
+                    const next = e.target.value as SavingsAutoMode;
+                    setAutoMode(next);
+                    if (next !== 'none') setAutoEnabled(true);
+                  }}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                >
+                  {(Object.keys(SAVINGS_AUTO_MODE_LABELS) as SavingsAutoMode[]).map((m) => (
+                    <option key={m} value={m}>
+                      {SAVINGS_AUTO_MODE_LABELS[m]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {autoMode === 'percent' && (
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">النسبة من الأرباح (%)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={autoPercentStr}
+                    onChange={(e) => setAutoPercentStr(e.target.value)}
+                    placeholder="مثال: 10"
+                    className="w-full px-3 py-2 text-xs font-mono-num border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+              )}
+
+              {autoMode === 'fixed' && (
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">المبلغ الثابت (ج.م)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={autoFixedStr}
+                    onChange={(e) => setAutoFixedStr(e.target.value)}
+                    placeholder="مثال: 50"
+                    className="w-full px-3 py-2 text-xs font-mono-num border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+              )}
             </div>
+
+            {autoMode !== 'none' && (
+              <div className="space-y-2.5 pt-1">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">موعد التفعيل / التكرار</label>
+                  <select
+                    value={autoSchedule}
+                    onChange={(e) => setAutoSchedule(e.target.value as SavingsAutoSchedule)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    {(Object.keys(SAVINGS_AUTO_SCHEDULE_LABELS) as SavingsAutoSchedule[]).map((s) => (
+                      <option key={s} value={s}>
+                        {SAVINGS_AUTO_SCHEDULE_LABELS[s]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoEnabled}
+                    onChange={(e) => setAutoEnabled(e.target.checked)}
+                  />
+                  <span>تفعيل الاستقطاع التلقائي لهذا الصندوق</span>
+                </label>
+
+                {autoSchedule === 'per_deposit' && (
+                  <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                    عند تفعيل هذا الخيار، يُخصم {autoMode === 'percent' ? 'تلك النسبة' : 'هذا المبلغ'} تلقائياً من ربح كل
+                    عملية وارد معتمدة حتى لو تكررت عدة مرات في اليوم نفسه.
+                  </p>
+                )}
+
+                {autoMode === 'percent' && parsedPreviewPercent > 0 && (
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-amber-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={applyRetroactively}
+                      onChange={(e) => setApplyRetroactively(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span className="text-[11px] text-slate-800 leading-relaxed">
+                      <strong>تطبيق النسبة بأثر رجعي على الأرباح السابقة</strong> (تُحتسب من الربح الأصلي قبل أي سحب أو
+                      تحصيل أرباح وتُضاف مباشرة إلى هذا الصندوق).
+                      {previewRetroAmount > 0 && (
+                        <span className="block font-mono-num text-amber-700 font-semibold mt-0.5">
+                          إجمالي النسبة من الأصل الحالي ({formatPiasters(grossProfitDuePiasters)}):{' '}
+                          {formatPiasters(previewRetroAmount)}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="space-y-2">
-            <label className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50/70 border border-amber-200 cursor-pointer">
+            <label className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
               <input
                 type="checkbox"
                 checked={isLocked}
                 onChange={(e) => setIsLocked(e.target.checked)}
                 className="mt-0.5"
               />
-              <span className="text-xs text-amber-950 leading-relaxed">
+              <span className="text-xs text-slate-800 leading-relaxed">
                 <strong>قفل الصندوق ضد السحب:</strong> يمنع السحب أو التحويل من هذا الصندوق لحين فك القفل يدوياً.
               </span>
             </label>
@@ -1365,6 +1769,7 @@ interface MovementFormModalProps {
   defaultBoxId?: number;
   defaultType?: SavingsMovementType;
   defaultSourceType?: SavingsSourceType;
+  defaultDeductFromProfit?: boolean;
   defaultAmountPiasters?: number;
   defaultNotes?: string;
   onClose: () => void;
@@ -1380,6 +1785,7 @@ const MovementFormModal: React.FC<MovementFormModalProps> = ({
   defaultBoxId,
   defaultType,
   defaultSourceType,
+  defaultDeductFromProfit,
   defaultAmountPiasters,
   defaultNotes,
   onClose,
@@ -1390,12 +1796,20 @@ const MovementFormModal: React.FC<MovementFormModalProps> = ({
     [boxes, movement, defaultBoxId]
   );
 
+  const initialSource: SavingsSourceType = movement?.sourceType ?? defaultSourceType ?? 'cash';
+  const initialType: SavingsMovementType = movement?.type ?? defaultType ?? 'deposit';
+
   const [boxId, setBoxId] = useState(
     String(movement?.boxId ?? defaultBoxId ?? selectableBoxes[0]?.id ?? '')
   );
-  const [type, setType] = useState<SavingsMovementType>(movement?.type ?? defaultType ?? 'deposit');
-  const [sourceType, setSourceType] = useState<SavingsSourceType>(
-    movement?.sourceType ?? defaultSourceType ?? 'cash'
+  const [type, setType] = useState<SavingsMovementType>(initialType);
+  const [sourceType, setSourceType] = useState<SavingsSourceType>(initialSource);
+  const [deductFromProfit, setDeductFromProfit] = useState<boolean>(
+    movement
+      ? Boolean(movement.deductFromProfit)
+      : defaultDeductFromProfit !== undefined
+      ? defaultDeductFromProfit
+      : initialSource === 'profit' && initialType === 'deposit'
   );
   const [walletId, setWalletId] = useState(
     movement?.walletId ? String(movement.walletId) : wallets[0] ? String(wallets[0].id) : ''
@@ -1453,6 +1867,7 @@ const MovementFormModal: React.FC<MovementFormModalProps> = ({
         amountPiasters,
         movementDateCairo: movementDateCairo.trim() || getCairoNow().cairoDisplay,
         notes: notes.trim(),
+        deductFromProfit,
       };
       if (mode === 'create') {
         await api.createSavingsMovement(payload);
@@ -1505,7 +1920,12 @@ const MovementFormModal: React.FC<MovementFormModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setType('withdrawal')}
+              onClick={() => {
+                setType('withdrawal');
+                if (mode === 'create' && defaultDeductFromProfit === undefined) {
+                  setDeductFromProfit(false);
+                }
+              }}
               className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                 type === 'withdrawal' ? 'bg-rose-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -1554,7 +1974,15 @@ const MovementFormModal: React.FC<MovementFormModalProps> = ({
               <label className="block text-xs font-medium text-slate-700 mb-1">المصدر / الوسيلة</label>
               <select
                 value={sourceType}
-                onChange={(e) => setSourceType(e.target.value as SavingsSourceType)}
+                onChange={(e) => {
+                  const nextSrc = e.target.value as SavingsSourceType;
+                  setSourceType(nextSrc);
+                  if (nextSrc === 'profit' && type === 'deposit') {
+                    setDeductFromProfit(true);
+                  } else if (nextSrc !== 'profit' && mode === 'create') {
+                    setDeductFromProfit(false);
+                  }
+                }}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
                 {(Object.keys(SAVINGS_SOURCE_LABELS) as SavingsSourceType[]).map((src) => (
@@ -1565,6 +1993,24 @@ const MovementFormModal: React.FC<MovementFormModalProps> = ({
               </select>
             </div>
           </div>
+
+          {/* Deduct from Profit Toggle */}
+          <label className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50/70 border border-amber-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={deductFromProfit}
+              onChange={(e) => setDeductFromProfit(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span className="text-xs text-amber-950 leading-relaxed">
+              <strong>{type === 'deposit' ? 'خصم هذا المبلغ من الأرباح' : 'إرجاع هذا المبلغ إلى الأرباح'}</strong>
+              <span className="block text-[11px] text-amber-900/90 mt-0.5">
+                {type === 'deposit'
+                  ? 'سيُخصم هذا المبلغ من صافي الربح المستحق وغير المحصل تلقائياً (يمكن إضافته أكثر من مرة يومياً وتعديله أو حذفه لاحقاً).'
+                  : 'سيُعاد هذا المبلغ إلى الأرباح المستحقة عند سحبه من الصندوق.'}
+              </span>
+            </span>
+          </label>
 
           {sourceType === 'wallet' && (
             <div>
@@ -1885,7 +2331,7 @@ const DeleteBoxModal: React.FC<DeleteBoxModalProps> = ({
                 className="mt-0.5"
               />
               <span className="text-xs text-amber-950 leading-relaxed">
-                حذف جميع الحركات المرتبطة بهذا الصندوق ({movementCount} حركة) نهائياً.
+                حذف جميع الحركات المرتبطة بهذا الصندوق ({movementCount} حركة) نهائياً وإعادة احتساب الأرباح.
               </span>
             </label>
           )}
@@ -1982,10 +2428,17 @@ const DeleteMovementModal: React.FC<DeleteMovementModalProps> = ({ movement, onC
                 {formatPiasters(movement.amountPiasters)}
               </span>
             </div>
+            {movement.deductFromProfit && (
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">الأثر على الأرباح:</span>
+                <span className="font-semibold text-amber-700">سيُعاد المبلغ للأرباح المستحقة</span>
+              </div>
+            )}
           </div>
 
           <p className="text-xs text-slate-600 leading-relaxed">
-            سيُعاد احتساب رصيد صندوق التوفير ونسب الإنجاز تلقائياً بعد حذف هذه الحركة.
+            سيُعاد احتساب رصيد صندوق التوفير ونسب الإنجاز {movement.deductFromProfit ? 'وصافي الأرباح ' : ''}تلقائياً
+            بعد حذف هذه الحركة.
           </p>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">

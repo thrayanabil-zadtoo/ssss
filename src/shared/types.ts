@@ -163,6 +163,9 @@ export interface ProfitCollection {
 export type SavingsBoxCategory = 'emergency' | 'goal' | 'reserve' | 'equipment' | 'zakat' | 'other';
 export type SavingsMovementType = 'deposit' | 'withdrawal';
 export type SavingsSourceType = 'profit' | 'cash' | 'wallet' | 'manual';
+export type SavingsAutoMode = 'none' | 'percent' | 'fixed';
+export type SavingsAutoSchedule = 'per_deposit' | 'daily' | 'weekly';
+export type SavingsMovementKind = 'normal' | 'auto_deposit' | 'retroactive' | 'reversal';
 
 export const SAVINGS_CATEGORY_LABELS: Record<SavingsBoxCategory, string> = {
   emergency: 'طوارئ واحتياط',
@@ -174,10 +177,22 @@ export const SAVINGS_CATEGORY_LABELS: Record<SavingsBoxCategory, string> = {
 };
 
 export const SAVINGS_SOURCE_LABELS: Record<SavingsSourceType, string> = {
-  profit: 'من الأرباح المحصلة',
+  profit: 'من الأرباح',
   cash: 'نقدي (كاش)',
   wallet: 'محفظة أو حساب',
   manual: 'إدخال يدوي',
+};
+
+export const SAVINGS_AUTO_MODE_LABELS: Record<SavingsAutoMode, string> = {
+  none: 'معطل (يدوي فقط)',
+  percent: 'نسبة من الأرباح (%)',
+  fixed: 'مبلغ ثابت من الأرباح (ج.م)',
+};
+
+export const SAVINGS_AUTO_SCHEDULE_LABELS: Record<SavingsAutoSchedule, string> = {
+  per_deposit: 'مع كل عملية إيداع (وارد)',
+  daily: 'يومياً',
+  weekly: 'أسبوعياً',
 };
 
 export interface SavingsBox {
@@ -189,6 +204,12 @@ export interface SavingsBox {
   targetDate: string;
   monthlyPlanPiasters: number;
   autoPercentThousandths: number;
+  autoMode?: SavingsAutoMode;
+  autoFixedPiasters?: number;
+  autoSchedule?: SavingsAutoSchedule;
+  autoEnabled?: boolean;
+  autoLastPeriodKey?: string;
+  autoRetroAppliedAtCairo?: string;
   isLocked: boolean;
   notes: string;
   isActive: boolean;
@@ -211,6 +232,10 @@ export interface SavingsMovement {
   amountPiasters: number;
   movementDateCairo: string;
   notes: string;
+  deductFromProfit?: boolean;
+  autoKey?: string;
+  linkedIncomingTxId?: number | null;
+  entryKind?: SavingsMovementKind;
   createdByUserId: number;
   createdByUsername: string;
   createdAtCairo: string;
@@ -301,6 +326,7 @@ export interface DashboardSummary {
   totalBankFeesPiasters: number;
   netProfitAfterBankFeesPiasters: number;
   totalProfitCollectedPiasters: number;
+  totalSavingsDeductedFromProfitPiasters?: number;
   uncollectedProfitPiasters: number;
   overCollectedWarning: boolean;
   incomingCount: number;

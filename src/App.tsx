@@ -73,6 +73,7 @@ const EMPTY_SUMMARY: DashboardSummary = {
   totalBankFeesPiasters: 0,
   netProfitAfterBankFeesPiasters: 0,
   totalProfitCollectedPiasters: 0,
+  totalSavingsDeductedFromProfitPiasters: 0,
   uncollectedProfitPiasters: 0,
   overCollectedWarning: false,
   incomingCount: 0,

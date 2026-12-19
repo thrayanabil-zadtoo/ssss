@@ -239,9 +239,15 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
         >
           <div className="text-xs text-slate-500">إجمالي الأرباح المستحقة (اضغط للتفاصيل)</div>
           <div className="text-xl font-bold text-indigo-700 font-mono-num mt-1">{formatPiasters(summary.totalProfitDuePiasters)}</div>
-          {canViewTotals && summary.totalOutgoingBankFeesFromProfitPiasters !== 0 && (
-            <div className="text-[11px] text-slate-500 mt-1 font-mono-num">
-              الأصل {formatPiasters(summary.grossProfitDuePiasters)} · خصم بنك: -{formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters)}
+          {canViewTotals && (summary.totalOutgoingBankFeesFromProfitPiasters !== 0 || Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0) && (
+            <div className="text-[11px] text-slate-500 mt-1 font-mono-num leading-relaxed">
+              الأصل {formatPiasters(summary.grossProfitDuePiasters)}
+              {summary.totalOutgoingBankFeesFromProfitPiasters !== 0
+                ? ` · خصم بنك: -${formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters)}`
+                : ''}
+              {Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0
+                ? ` · خصم توفير: -${formatPiasters(Number(summary.totalSavingsDeductedFromProfitPiasters || 0))}`
+                : ''}
             </div>
           )}
         </button>
@@ -359,13 +365,25 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                     subtitle: `إجمالي الأرباح المستحقة: ${formatPiasters(filteredProfitSum)}`,
                     generatedAt: new Date().toLocaleString('ar-EG'),
                     summaryPairs: [
-                      ...(canViewTotals && summary.totalOutgoingBankFeesFromProfitPiasters !== 0
+                      ...(canViewTotals && (summary.totalOutgoingBankFeesFromProfitPiasters !== 0 || Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0)
                         ? [
                             { label: 'أرباح الوارد الأصلية', value: formatPiasters(summary.grossProfitDuePiasters) },
-                            {
-                              label: 'عمولات بنك مخصومة من الربح',
-                              value: formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters),
-                            },
+                            ...(summary.totalOutgoingBankFeesFromProfitPiasters !== 0
+                              ? [
+                                  {
+                                    label: 'عمولات بنك مخصومة من الربح',
+                                    value: formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters),
+                                  },
+                                ]
+                              : []),
+                            ...(Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0
+                              ? [
+                                  {
+                                    label: 'مبالغ مخصومة لصندوق التوفير',
+                                    value: formatPiasters(Number(summary.totalSavingsDeductedFromProfitPiasters || 0)),
+                                  },
+                                ]
+                              : []),
                           ]
                         : []),
                       { label: 'الأرباح المستحقة', value: formatPiasters(summary.totalProfitDuePiasters) },

@@ -300,7 +300,7 @@ service cloud.firestore {
 
     function isValidSavingsBox(d) {
       return d.keys().hasAll(['id', 'workspaceId', 'name', 'category', 'targetAmountPiasters', 'targetDate', 'monthlyPlanPiasters', 'autoPercentThousandths', 'isLocked', 'notes', 'isActive', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'updatedAtCairo'])
-        && d.keys().hasOnly(['id', 'workspaceId', 'name', 'category', 'targetAmountPiasters', 'targetDate', 'monthlyPlanPiasters', 'autoPercentThousandths', 'isLocked', 'notes', 'isActive', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'updatedAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'name', 'category', 'targetAmountPiasters', 'targetDate', 'monthlyPlanPiasters', 'autoPercentThousandths', 'autoMode', 'autoFixedPiasters', 'autoSchedule', 'autoEnabled', 'autoLastPeriodKey', 'autoRetroAppliedAtCairo', 'isLocked', 'notes', 'isActive', 'createdByUserId', 'createdByUsername', 'createdAtCairo', 'updatedAtCairo'])
         && d.id is int && d.id >= 1
         && d.workspaceId is int && d.workspaceId >= 1
         && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
@@ -309,6 +309,12 @@ service cloud.firestore {
         && d.targetDate is string && d.targetDate.size() <= 16
         && d.monthlyPlanPiasters is int && d.monthlyPlanPiasters >= 0
         && d.autoPercentThousandths is int && d.autoPercentThousandths >= 0 && d.autoPercentThousandths <= 100000
+        && (!('autoMode' in d) || d.autoMode in ['none', 'percent', 'fixed'])
+        && (!('autoFixedPiasters' in d) || (d.autoFixedPiasters is int && d.autoFixedPiasters >= 0))
+        && (!('autoSchedule' in d) || d.autoSchedule in ['per_deposit', 'daily', 'weekly'])
+        && (!('autoEnabled' in d) || d.autoEnabled is bool)
+        && (!('autoLastPeriodKey' in d) || (d.autoLastPeriodKey is string && d.autoLastPeriodKey.size() <= 40))
+        && (!('autoRetroAppliedAtCairo' in d) || (d.autoRetroAppliedAtCairo is string && d.autoRetroAppliedAtCairo.size() <= 32))
         && d.isLocked is bool
         && d.notes is string && d.notes.size() <= 500
         && d.isActive is bool
@@ -320,7 +326,7 @@ service cloud.firestore {
 
     function isValidSavingsMovement(d) {
       return d.keys().hasAll(['id', 'workspaceId', 'movementCode', 'boxId', 'boxName', 'type', 'sourceType', 'walletId', 'walletName', 'amountPiasters', 'movementDateCairo', 'notes', 'createdByUserId', 'createdByUsername', 'createdAtCairo'])
-        && d.keys().hasOnly(['id', 'workspaceId', 'movementCode', 'boxId', 'boxName', 'type', 'sourceType', 'walletId', 'walletName', 'amountPiasters', 'movementDateCairo', 'notes', 'createdByUserId', 'createdByUsername', 'createdAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'movementCode', 'boxId', 'boxName', 'type', 'sourceType', 'walletId', 'walletName', 'amountPiasters', 'movementDateCairo', 'notes', 'deductFromProfit', 'autoKey', 'linkedIncomingTxId', 'entryKind', 'createdByUserId', 'createdByUsername', 'createdAtCairo'])
         && d.id is int && d.id >= 1
         && d.workspaceId is int && d.workspaceId >= 1
         && d.movementCode is string && d.movementCode.size() >= 1 && d.movementCode.size() <= 40
@@ -333,6 +339,10 @@ service cloud.firestore {
         && d.amountPiasters is int && d.amountPiasters > 0
         && d.movementDateCairo is string && d.movementDateCairo.size() >= 1 && d.movementDateCairo.size() <= 32
         && d.notes is string && d.notes.size() <= 500
+        && (!('deductFromProfit' in d) || d.deductFromProfit is bool)
+        && (!('autoKey' in d) || (d.autoKey is string && d.autoKey.size() <= 120))
+        && (!('linkedIncomingTxId' in d) || validNullableInt(d.linkedIncomingTxId))
+        && (!('entryKind' in d) || d.entryKind in ['normal', 'auto_deposit', 'retroactive', 'reversal'])
         && d.createdByUserId is int && d.createdByUserId >= 1
         && d.createdByUsername is string && d.createdByUsername.size() >= 1 && d.createdByUsername.size() <= 64
         && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
@@ -748,13 +758,20 @@ service cloud.firestore {
           && ('ws_' + string(incoming().workspaceId)) == wsDocId;
         allow update: if isValidId(boxDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage']) || isWorkspaceOwner(wsDocId))
           && isValidSavingsBox(incoming())
           && incoming().id == existing().id
           && incoming().workspaceId == existing().workspaceId
           && incoming().createdByUserId == existing().createdByUserId
           && incoming().createdByUsername == existing().createdByUsername
-          && incoming().createdAtCairo == existing().createdAtCairo;
+          && incoming().createdAtCairo == existing().createdAtCairo
+          && (
+            hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage'])
+            || isWorkspaceOwner(wsDocId)
+            || (
+              hasAnyPerm(['op.incoming.create', 'op.incoming.approve'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['autoLastPeriodKey', 'updatedAtCairo'])
+            )
+          );
         allow delete: if isValidId(boxDocId)
           && canAccessWorkspace(wsDocId)
           && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage']) || isWorkspaceOwner(wsDocId));
@@ -768,12 +785,12 @@ service cloud.firestore {
           && (canReadWorkspaceBalances() || isWorkspaceOwner(wsDocId));
         allow create: if isValidId(movDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage']) || isWorkspaceOwner(wsDocId))
+          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage', 'op.incoming.create', 'op.incoming.approve', 'fin.reversal.create']) || isWorkspaceOwner(wsDocId))
           && isValidSavingsMovement(incoming())
           && ('ws_' + string(incoming().workspaceId)) == wsDocId;
         allow update: if isValidId(movDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage']) || isWorkspaceOwner(wsDocId))
+          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage', 'fin.profit.edit_method', 'op.incoming.approve', 'op.incoming.create']) || isWorkspaceOwner(wsDocId))
           && isValidSavingsMovement(incoming())
           && incoming().id == existing().id
           && incoming().workspaceId == existing().workspaceId
