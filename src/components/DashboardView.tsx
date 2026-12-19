@@ -1,8 +1,29 @@
-import React from 'react';
-import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Banknote, ChevronLeft, Coins, Landmark, TrendingUp, Wallet } from 'lucide-react';
-import { formatPiasters } from '../shared/money.ts';
+import React, { useMemo } from 'react';
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Banknote,
+  ChevronLeft,
+  Coins,
+  Landmark,
+  Lock,
+  PiggyBank,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react';
+import { formatPercentFromThousandths, formatPiasters, getCairoNow } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
-import { CHANNEL_LABELS, type AuthUser, type DashboardSummary, type WalletRecord } from '../shared/types.ts';
+import {
+  CHANNEL_LABELS,
+  SAVINGS_AUTO_SCHEDULE_LABELS,
+  SAVINGS_CATEGORY_LABELS,
+  type AuthUser,
+  type DashboardSummary,
+  type SavingsBox,
+  type SavingsMovement,
+  type WalletRecord,
+} from '../shared/types.ts';
 
 export type NavTarget =
   | { page: 'dashboard' }
@@ -23,6 +44,8 @@ interface DashboardViewProps {
   summary: DashboardSummary;
   canViewProfitTotals: boolean;
   wallets: WalletRecord[];
+  savingsBoxes?: SavingsBox[];
+  savingsMovements?: SavingsMovement[];
   onNavigate: (target: NavTarget) => void;
 }
 
@@ -31,6 +54,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   summary,
   canViewProfitTotals,
   wallets,
+  savingsBoxes = [],
+  savingsMovements = [],
   onNavigate,
 }) => {
   const canViewIncoming = userHasPermission(user, 'view.incoming');
@@ -43,6 +68,52 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     userHasPermission(user, 'fin.reversal.create') ||
     userHasPermission(user, 'fin.adjustment.approve');
   const showProfitsSection = canViewProfits && canViewProfitTotals;
+  const canViewSavings =
+    user.isSuperAdmin ||
+    Boolean(user.isBranchOwner) ||
+    userHasPermission(user, 'view.profits') ||
+    userHasPermission(user, 'view.dashboard') ||
+    userHasPermission(user, 'view.wallets');
+
+  const currentMonthKey = getCairoNow().cairoDate.slice(0, 7);
+
+  const savingsStats = useMemo(() => {
+    const perBox = new Map<
+      number,
+      { balance: number; monthDeposits: number; deductedFromProfit: number; movementCount: number }
+    >();
+    for (const b of savingsBoxes) {
+      perBox.set(b.id, { balance: 0, monthDeposits: 0, deductedFromProfit: 0, movementCount: 0 });
+    }
+    let totalBalance = 0;
+    let totalMonthDeposits = 0;
+    let totalDeductedFromProfit = 0;
+
+    for (const m of savingsMovements) {
+      let entry = perBox.get(m.boxId);
+      if (!entry) {
+        entry = { balance: 0, monthDeposits: 0, deductedFromProfit: 0, movementCount: 0 };
+        perBox.set(m.boxId, entry);
+      }
+      const signed = m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters;
+      entry.balance += signed;
+      entry.movementCount += 1;
+      totalBalance += signed;
+      if (m.type === 'deposit' && (m.movementDateCairo || '').slice(0, 7) === currentMonthKey) {
+        entry.monthDeposits += m.amountPiasters;
+        totalMonthDeposits += m.amountPiasters;
+      }
+      if (m.deductFromProfit) {
+        entry.deductedFromProfit += signed;
+        totalDeductedFromProfit += signed;
+      }
+    }
+
+    const activeBoxes = savingsBoxes.filter((b) => b.isActive);
+    const displayedBoxes = activeBoxes.length > 0 ? activeBoxes : savingsBoxes;
+
+    return { perBox, activeBoxes, displayedBoxes, totalBalance, totalMonthDeposits, totalDeductedFromProfit };
+  }, [savingsBoxes, savingsMovements, currentMonthKey]);
 
   const grossBalanceBeforeDeductions = summary.availableBookBalancePiasters + summary.totalOutgoingBankFeesPiasters;
 
@@ -140,8 +211,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             title: 'الربح المستحق',
             value: formatPiasters(summary.totalProfitDuePiasters),
             sub:
-              summary.totalOutgoingBankFeesFromProfitPiasters !== 0
-                ? `الأصل ${formatPiasters(summary.grossProfitDuePiasters)} · خصم بنك: -${formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters)}`
+              summary.totalOutgoingBankFeesFromProfitPiasters !== 0 ||
+              Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0
+                ? [
+                    `الأصل ${formatPiasters(summary.grossProfitDuePiasters)}`,
+                    summary.totalOutgoingBankFeesFromProfitPiasters !== 0
+                      ? `خصم بنك: -${formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters)}`
+                      : '',
+                    Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0
+                      ? `توفير: -${formatPiasters(Number(summary.totalSavingsDeductedFromProfitPiasters || 0))}`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
                 : 'مجموع أرباح الوارد المستقلة',
             accent: 'text-indigo-700',
             icon: TrendingUp,
@@ -230,6 +312,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             icon: ArrowUpRight,
             clickable: true,
             onClick: () => onNavigate({ page: 'outgoing', statusFilter: 'all' }),
+          },
+        ]
+      : []),
+    ...(canViewSavings
+      ? [
+          {
+            id: 'savings-total',
+            title: 'إجمالي صناديق التوفير',
+            value: formatPiasters(savingsStats.totalBalance),
+            sub:
+              savingsStats.activeBoxes.length > 0
+                ? `${savingsStats.activeBoxes.length} صندوق نشط · هذا الشهر: ${formatPiasters(savingsStats.totalMonthDeposits)}`
+                : 'عرض وإدارة صناديق التوفير',
+            accent: 'text-emerald-700',
+            icon: PiggyBank,
+            clickable: true,
+            onClick: () => onNavigate({ page: 'savings' }),
           },
         ]
       : []),
@@ -343,6 +442,154 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           );
         })}
       </div>
+      )}
+
+      {/* Savings Boxes Live Snapshot */}
+      {canViewSavings && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4 border-b border-slate-200">
+            <div className="flex items-center gap-2">
+              <PiggyBank className="w-4 h-4 text-emerald-700" />
+              <h2 className="text-base font-bold text-slate-900">صناديق التوفير</h2>
+              {savingsStats.activeBoxes.length > 0 && (
+                <span className="text-xs font-mono-num text-slate-500">
+                  ({savingsStats.activeBoxes.length})
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-4">
+              {savingsStats.displayedBoxes.length > 0 && (
+                <div className="text-xs text-slate-600">
+                  الإجمالي:{' '}
+                  <strong className="font-mono-num text-emerald-700">
+                    {formatPiasters(savingsStats.totalBalance)}
+                  </strong>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate({ page: 'savings' })}
+                className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+              >
+                فتح وإدارة صناديق التوفير ←
+              </button>
+            </div>
+          </div>
+
+          {savingsStats.displayedBoxes.length === 0 ? (
+            <div className="px-5 py-8 text-center text-sm text-slate-500">
+              لا توجد صناديق توفير مضافة بعد.
+            </div>
+          ) : (
+            <div
+              className={`p-4 grid gap-4 ${
+                savingsStats.displayedBoxes.length === 1
+                  ? 'grid-cols-1'
+                  : savingsStats.displayedBoxes.length === 2
+                  ? 'grid-cols-1 md:grid-cols-2'
+                  : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'
+              }`}
+            >
+              {savingsStats.displayedBoxes.map((box) => {
+                const st = savingsStats.perBox.get(box.id) || {
+                  balance: 0,
+                  monthDeposits: 0,
+                  deductedFromProfit: 0,
+                  movementCount: 0,
+                };
+                const hasTarget = box.targetAmountPiasters > 0;
+                const progressPct = hasTarget
+                  ? Math.min(100, Math.max(0, Math.round((st.balance / box.targetAmountPiasters) * 100)))
+                  : 0;
+                const autoMode = box.autoMode || (box.autoPercentThousandths > 0 ? 'percent' : 'none');
+                const autoEnabled = autoMode !== 'none' && (box.autoEnabled !== undefined ? box.autoEnabled : true);
+                const autoLabel =
+                  autoMode === 'percent' && box.autoPercentThousandths > 0
+                    ? `${formatPercentFromThousandths(box.autoPercentThousandths)} · ${SAVINGS_AUTO_SCHEDULE_LABELS[box.autoSchedule || 'per_deposit']}`
+                    : autoMode === 'fixed' && Number(box.autoFixedPiasters || 0) > 0
+                    ? `${formatPiasters(Number(box.autoFixedPiasters || 0))} · ${SAVINGS_AUTO_SCHEDULE_LABELS[box.autoSchedule || 'per_deposit']}`
+                    : '';
+
+                return (
+                  <button
+                    key={box.id}
+                    type="button"
+                    onClick={() => onNavigate({ page: 'savings' })}
+                    className={`text-right rounded-xl border p-4 transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
+                      box.isActive
+                        ? 'bg-slate-50/50 border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/20'
+                        : 'bg-slate-50/70 border-slate-200 opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium text-slate-500">
+                          {SAVINGS_CATEGORY_LABELS[box.category]}
+                          {!box.isActive ? ' · مؤرشف' : ''}
+                        </div>
+                        <div className="text-base font-bold text-slate-900 truncate mt-0.5 flex items-center gap-1.5">
+                          <span className="truncate">{box.name}</span>
+                          {box.isLocked && <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />}
+                        </div>
+                      </div>
+                      <div className="text-left shrink-0">
+                        <div className="text-[11px] text-slate-500">الرصيد المتاح</div>
+                        <div className="text-xl font-bold font-mono-num text-emerald-700">
+                          {formatPiasters(st.balance)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {hasTarget && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-600">
+                          <span>
+                            الهدف:{' '}
+                            <strong className="font-mono-num text-slate-800">
+                              {formatPiasters(box.targetAmountPiasters)}
+                            </strong>
+                          </span>
+                          <span className="font-mono-num font-bold text-emerald-700">{progressPct}%</span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-600 rounded-full transition-all"
+                            style={{ width: `${progressPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        {st.deductedFromProfit !== 0 && (
+                          <span>
+                            من الربح:{' '}
+                            <strong className="font-mono-num text-amber-700">
+                              {formatPiasters(st.deductedFromProfit)}
+                            </strong>
+                          </span>
+                        )}
+                        <span>
+                          هذا الشهر:{' '}
+                          <strong className="font-mono-num text-indigo-700">
+                            {formatPiasters(st.monthDeposits)}
+                          </strong>
+                        </span>
+                        <span className="font-mono-num text-slate-500">{st.movementCount} حركة</span>
+                      </div>
+                      {autoLabel && (
+                        <span className={autoEnabled ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
+                          {autoEnabled ? `تلقائي: ${autoLabel}` : `متوقف: ${autoLabel}`}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Wallets Live Snapshot */}

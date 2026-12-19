@@ -849,6 +849,8 @@ export default function App() {
                     summary={summary}
                     canViewProfitTotals={canViewProfitTotals}
                     wallets={wallets}
+                    savingsBoxes={savingsBoxes}
+                    savingsMovements={savingsMovements}
                     onNavigate={navigateTo}
                   />
                 )}
