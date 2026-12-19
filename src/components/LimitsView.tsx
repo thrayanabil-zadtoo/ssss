@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Search } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Banknote, Search } from 'lucide-react';
 import type { PrintableReportData } from '../lib/exportUtils.ts';
 import {
   computeDirectionLimitReport,
+  computeWalletNumberNetBalances,
   type DirectionLimitReport,
   type LimitChannel,
   type LimitDirection,
   type LimitStatus,
   type WalletLimitSummary,
+  type WalletNumberNetBalance,
 } from '../shared/limits.ts';
 import { formatPiasters, getCairoNow } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
@@ -24,6 +26,7 @@ interface LimitsViewProps {
   incoming: IncomingTransaction[];
   outgoing: OutgoingTransaction[];
   wallets: WalletRecord[];
+  canViewProfitTotals?: boolean;
   initialDirection?: LimitDirection;
   onRefresh: () => void;
   onPrintReport: (report: PrintableReportData) => void;
@@ -141,6 +144,7 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
   incoming,
   outgoing,
   wallets,
+  canViewProfitTotals = false,
   initialDirection,
 }) => {
   const canViewOutgoing = userHasPermission(user, 'view.outgoing');
@@ -226,6 +230,46 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
       return hay.includes(normalizedQuery);
     });
   }, [activeStats, channelFilter, normalizedQuery]);
+
+  const netBalances = useMemo(
+    () =>
+      computeWalletNumberNetBalances({
+        incoming,
+        outgoing,
+        wallets,
+      }),
+    [incoming, outgoing, wallets]
+  );
+
+  const netBalancesByKey = useMemo(() => {
+    const map = new Map<string, WalletNumberNetBalance>();
+    for (const item of netBalances) map.set(item.key, item);
+    return map;
+  }, [netBalances]);
+
+  const filteredNetBalances = useMemo(() => {
+    return netBalances.filter((b) => {
+      if (channelFilter !== 'all' && b.channel !== channelFilter) return false;
+      if (!normalizedQuery) return true;
+      const hay = [b.walletNumberDisplay, b.walletNumberNormalized, ...b.linkedWalletNames]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+  }, [netBalances, channelFilter, normalizedQuery]);
+
+  const totalNetRemainingPiasters = useMemo(
+    () =>
+      filteredNetBalances.reduce(
+        (acc, b) =>
+          acc +
+          (canViewProfitTotals
+            ? b.netRemainingPiasters
+            : b.totalIncomingPiasters - b.totalOutgoingPiasters - b.totalOutgoingBankFeesFromBalancePiasters),
+        0
+      ),
+    [filteredNetBalances, canViewProfitTotals]
+  );
 
   const isSend = direction === 'send';
   const usedLabel = isSend ? 'أُرسل' : 'استُقبل';
@@ -521,6 +565,52 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
             </div>
           </div>
         )}
+
+        {(() => {
+          const bal = netBalancesByKey.get(w.key);
+          if (!bal) return null;
+          const remaining = canViewProfitTotals
+            ? bal.netRemainingPiasters
+            : bal.totalIncomingPiasters - bal.totalOutgoingPiasters - bal.totalOutgoingBankFeesFromBalancePiasters;
+          return (
+            <div className="rounded-lg bg-teal-50/50 border border-teal-200/80 p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-teal-950 flex items-center gap-1.5">
+                  <Banknote className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <span>{canViewProfitTotals ? 'الرصيد الفعلي المتبقي (بعد الربح والصادر)' : 'الرصيد المتبقي (بعد الصادر)'}</span>
+                </span>
+                <span
+                  className={`font-mono-num text-base font-bold ${
+                    remaining < 0 ? 'text-rose-700' : 'text-teal-700'
+                  }`}
+                >
+                  {formatPiasters(remaining)}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-num text-slate-600">
+                <span>
+                  وارد: <strong className="text-emerald-700">{formatPiasters(bal.totalIncomingPiasters)}</strong>
+                </span>
+                {canViewProfitTotals && (
+                  <span>
+                    ربح: <strong className="text-indigo-700">-{formatPiasters(bal.totalProfitPiasters)}</strong>
+                  </span>
+                )}
+                <span>
+                  صادر: <strong className="text-rose-700">-{formatPiasters(bal.totalOutgoingPiasters)}</strong>
+                </span>
+                {bal.totalOutgoingBankFeesFromBalancePiasters !== 0 && (
+                  <span>
+                    عمولة بنك:{' '}
+                    <strong className="text-amber-700">
+                      -{formatPiasters(bal.totalOutgoingBankFeesFromBalancePiasters)}
+                    </strong>
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </article>
     );
   };
@@ -590,6 +680,92 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Actual Remaining Balances Summary Per Number */}
+      {filteredNetBalances.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60">
+            <div className="flex items-center gap-2">
+              <Banknote className="w-4 h-4 text-teal-700 shrink-0" />
+              <h3 className="text-sm font-bold text-slate-900">
+                {canViewProfitTotals
+                  ? 'الرصيد الفعلي المتبقي لكل رقم (بعد خصم الربح والصادر)'
+                  : 'الرصيد المتبقي لكل رقم (بعد خصم الصادر)'}
+              </h3>
+            </div>
+            <div className="text-xs text-slate-600">
+              إجمالي المتبقي:{' '}
+              <strong
+                className={`font-mono-num text-sm ${
+                  totalNetRemainingPiasters < 0 ? 'text-rose-700' : 'text-teal-700'
+                }`}
+              >
+                {formatPiasters(totalNetRemainingPiasters)}
+              </strong>
+            </div>
+          </div>
+          <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+            {filteredNetBalances.map((bal) => {
+              const remaining = canViewProfitTotals
+                ? bal.netRemainingPiasters
+                : bal.totalIncomingPiasters - bal.totalOutgoingPiasters - bal.totalOutgoingBankFeesFromBalancePiasters;
+              return (
+                <div
+                  key={bal.key}
+                  className="rounded-lg border border-slate-200 bg-slate-50/40 p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ChannelBrandIcon channel={bal.channel} size="sm" framed />
+                      <div className="min-w-0">
+                        <div dir="ltr" className="font-mono-num text-sm font-bold text-slate-900 truncate inline-block">
+                          {bal.walletNumberDisplay}
+                        </div>
+                        {bal.linkedWalletNames.length > 0 && (
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {bal.linkedWalletNames.join('، ')}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-left shrink-0">
+                      <div className="text-[10px] text-slate-500">المتبقي الفعلي</div>
+                      <div
+                        className={`font-mono-num text-base font-bold ${
+                          remaining < 0 ? 'text-rose-700' : 'text-teal-700'
+                        }`}
+                      >
+                        {formatPiasters(remaining)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-num text-slate-600">
+                    <span>
+                      وارد: <strong className="text-emerald-700">{formatPiasters(bal.totalIncomingPiasters)}</strong>
+                    </span>
+                    {canViewProfitTotals && (
+                      <span>
+                        ربح: <strong className="text-indigo-700">-{formatPiasters(bal.totalProfitPiasters)}</strong>
+                      </span>
+                    )}
+                    <span>
+                      صادر: <strong className="text-rose-700">-{formatPiasters(bal.totalOutgoingPiasters)}</strong>
+                    </span>
+                    {bal.totalOutgoingBankFeesFromBalancePiasters !== 0 && (
+                      <span>
+                        بنك:{' '}
+                        <strong className="text-amber-700">
+                          -{formatPiasters(bal.totalOutgoingBankFeesFromBalancePiasters)}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Used Wallet Limit Cards Only */}
       {visibleWallets.length === 0 ? (

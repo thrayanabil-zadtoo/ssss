@@ -952,3 +952,135 @@ export function previewTransactionLimitImpact(params: {
     nearLimit,
   };
 }
+
+export interface WalletNumberNetBalance {
+  key: string;
+  channel: LimitChannel;
+  walletNumberDisplay: string;
+  walletNumberNormalized: string;
+  linkedWalletNames: string[];
+  totalIncomingPiasters: number;
+  totalProfitPiasters: number;
+  totalOutgoingPiasters: number;
+  totalOutgoingBankFeesFromBalancePiasters: number;
+  totalOutgoingBankFeesFromProfitPiasters: number;
+  /** Incoming - Profit - Outgoing - OutgoingBankFeesFromBalance (matches netAvailableAfterProfit). */
+  netRemainingPiasters: number;
+  incomingCount: number;
+  outgoingCount: number;
+}
+
+/**
+ * Computes actual remaining balance for every Vodafone Cash / InstaPay wallet number
+ * from all approved transactions (including reversals):
+ * netRemaining = totalIncoming - totalProfit - totalOutgoing - outgoingBankFeesFromBalance.
+ */
+export function computeWalletNumberNetBalances(params: {
+  incoming: IncomingTransaction[];
+  outgoing: OutgoingTransaction[];
+  wallets: WalletRecord[];
+}): WalletNumberNetBalance[] {
+  const { incoming, outgoing, wallets } = params;
+  const walletsById = new Map<number, WalletRecord>();
+  for (const w of wallets) walletsById.set(w.id, w);
+
+  const map = new Map<
+    string,
+    WalletNumberNetBalance & { walletNameSet: Set<string> }
+  >();
+
+  const ensureBucket = (
+    channel: LimitChannel,
+    display: string,
+    normalized: string,
+    walletName: string
+  ) => {
+    const key = makeWalletGroupKey(channel, normalized);
+    let b = map.get(key);
+    if (!b) {
+      b = {
+        key,
+        channel,
+        walletNumberDisplay: display,
+        walletNumberNormalized: normalized,
+        linkedWalletNames: [],
+        walletNameSet: new Set<string>(),
+        totalIncomingPiasters: 0,
+        totalProfitPiasters: 0,
+        totalOutgoingPiasters: 0,
+        totalOutgoingBankFeesFromBalancePiasters: 0,
+        totalOutgoingBankFeesFromProfitPiasters: 0,
+        netRemainingPiasters: 0,
+        incomingCount: 0,
+        outgoingCount: 0,
+      };
+      map.set(key, b);
+    }
+    if (walletName) b.walletNameSet.add(walletName);
+    if (!b.walletNumberDisplay && display) b.walletNumberDisplay = display;
+    return b;
+  };
+
+  for (const tx of incoming) {
+    if (tx.status !== 'approved') continue;
+    if (!isLimitChannel(tx.channel)) continue;
+    const resolved = resolveTxLimitWalletNumber(tx, walletsById);
+    if (!resolved.normalized) continue;
+    const b = ensureBucket(tx.channel, resolved.display, resolved.normalized, tx.walletName || '');
+    b.totalIncomingPiasters += Number(tx.amountPiasters || 0);
+    b.totalProfitPiasters += Number(tx.profitPiasters || 0);
+    if (tx.entryKind === 'normal' && !tx.hasReversal) {
+      b.incomingCount += 1;
+    }
+  }
+
+  for (const tx of outgoing) {
+    if (tx.status !== 'approved') continue;
+    if (!isLimitChannel(tx.channel)) continue;
+    const resolved = resolveTxLimitWalletNumber(tx, walletsById);
+    if (!resolved.normalized) continue;
+    const b = ensureBucket(tx.channel, resolved.display, resolved.normalized, tx.walletName || '');
+    b.totalOutgoingPiasters += Number(tx.amountPiasters || 0);
+    const fee = Number(tx.bankFeePiasters || 0);
+    if (tx.bankFeeSource === 'profit') {
+      b.totalOutgoingBankFeesFromProfitPiasters += fee;
+    } else {
+      b.totalOutgoingBankFeesFromBalancePiasters += fee;
+    }
+    if (tx.entryKind === 'normal' && !tx.hasReversal) {
+      b.outgoingCount += 1;
+    }
+  }
+
+  const results: WalletNumberNetBalance[] = [];
+  for (const b of map.values()) {
+    const netRemainingPiasters =
+      b.totalIncomingPiasters -
+      b.totalProfitPiasters -
+      b.totalOutgoingPiasters -
+      b.totalOutgoingBankFeesFromBalancePiasters;
+    results.push({
+      key: b.key,
+      channel: b.channel,
+      walletNumberDisplay: b.walletNumberDisplay,
+      walletNumberNormalized: b.walletNumberNormalized,
+      linkedWalletNames: Array.from(b.walletNameSet),
+      totalIncomingPiasters: b.totalIncomingPiasters,
+      totalProfitPiasters: b.totalProfitPiasters,
+      totalOutgoingPiasters: b.totalOutgoingPiasters,
+      totalOutgoingBankFeesFromBalancePiasters: b.totalOutgoingBankFeesFromBalancePiasters,
+      totalOutgoingBankFeesFromProfitPiasters: b.totalOutgoingBankFeesFromProfitPiasters,
+      netRemainingPiasters,
+      incomingCount: b.incomingCount,
+      outgoingCount: b.outgoingCount,
+    });
+  }
+
+  results.sort(
+    (a, b) =>
+      b.netRemainingPiasters - a.netRemainingPiasters ||
+      a.walletNumberDisplay.localeCompare(b.walletNumberDisplay)
+  );
+  return results;
+}
+

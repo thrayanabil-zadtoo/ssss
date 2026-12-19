@@ -849,6 +849,8 @@ export default function App() {
                     summary={summary}
                     canViewProfitTotals={canViewProfitTotals}
                     wallets={wallets}
+                    incoming={incoming}
+                    outgoing={outgoing}
                     savingsBoxes={savingsBoxes}
                     savingsMovements={savingsMovements}
                     onNavigate={navigateTo}
@@ -926,6 +928,7 @@ export default function App() {
                     incoming={incoming}
                     outgoing={outgoing}
                     wallets={wallets}
+                    canViewProfitTotals={canViewProfitTotals}
                     initialDirection={nav.direction}
                     onRefresh={() => loadWorkspaceData(user)}
                     onPrintReport={handlePrintReport}

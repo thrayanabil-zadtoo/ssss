@@ -12,6 +12,7 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react';
+import { computeWalletNumberNetBalances } from '../shared/limits.ts';
 import { formatPercentFromThousandths, formatPiasters, getCairoNow } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
@@ -20,10 +21,13 @@ import {
   SAVINGS_CATEGORY_LABELS,
   type AuthUser,
   type DashboardSummary,
+  type IncomingTransaction,
+  type OutgoingTransaction,
   type SavingsBox,
   type SavingsMovement,
   type WalletRecord,
 } from '../shared/types.ts';
+import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
 
 export type NavTarget =
   | { page: 'dashboard' }
@@ -44,6 +48,8 @@ interface DashboardViewProps {
   summary: DashboardSummary;
   canViewProfitTotals: boolean;
   wallets: WalletRecord[];
+  incoming?: IncomingTransaction[];
+  outgoing?: OutgoingTransaction[];
   savingsBoxes?: SavingsBox[];
   savingsMovements?: SavingsMovement[];
   onNavigate: (target: NavTarget) => void;
@@ -54,6 +60,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   summary,
   canViewProfitTotals,
   wallets,
+  incoming = [],
+  outgoing = [],
   savingsBoxes = [],
   savingsMovements = [],
   onNavigate,
@@ -114,6 +122,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     return { perBox, activeBoxes, displayedBoxes, totalBalance, totalMonthDeposits, totalDeductedFromProfit };
   }, [savingsBoxes, savingsMovements, currentMonthKey]);
+
+  const canViewLimits = canViewIncoming || canViewOutgoing;
+  const walletNumberBalances = useMemo(
+    () =>
+      canViewLimits
+        ? computeWalletNumberNetBalances({ incoming, outgoing, wallets })
+        : [],
+    [canViewLimits, incoming, outgoing, wallets]
+  );
+
+  const totalNumberNetRemaining = useMemo(
+    () =>
+      walletNumberBalances.reduce(
+        (acc, b) =>
+          acc +
+          (canViewProfitTotals
+            ? b.netRemainingPiasters
+            : b.totalIncomingPiasters - b.totalOutgoingPiasters - b.totalOutgoingBankFeesFromBalancePiasters),
+        0
+      ),
+    [walletNumberBalances, canViewProfitTotals]
+  );
 
   const grossBalanceBeforeDeductions = summary.availableBookBalancePiasters + summary.totalOutgoingBankFeesPiasters;
 
@@ -589,6 +619,113 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Per-Number Actual Remaining Balances Snapshot */}
+      {canViewLimits && walletNumberBalances.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4 border-b border-slate-200">
+            <div className="flex items-center gap-2">
+              <Banknote className="w-4 h-4 text-teal-700" />
+              <h2 className="text-base font-bold text-slate-900">
+                {canViewProfitTotals
+                  ? 'الرصيد الفعلي المتبقي لكل رقم (بعد خصم الربح والصادر)'
+                  : 'الرصيد المتبقي لكل رقم (بعد خصم الصادر)'}
+              </h2>
+              <span className="text-xs font-mono-num text-slate-500">({walletNumberBalances.length})</span>
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="text-xs text-slate-600">
+                الإجمالي:{' '}
+                <strong
+                  className={`font-mono-num ${
+                    totalNumberNetRemaining < 0 ? 'text-rose-700' : 'text-teal-700'
+                  }`}
+                >
+                  {formatPiasters(totalNumberNetRemaining)}
+                </strong>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate({ page: 'limits', direction: 'receive' })}
+                className="text-xs font-semibold text-teal-700 hover:text-teal-900 cursor-pointer"
+              >
+                عرض الحدود والتفاصيل ←
+              </button>
+            </div>
+          </div>
+
+          <div
+            className={`p-4 grid gap-3 ${
+              walletNumberBalances.length === 1
+                ? 'grid-cols-1'
+                : walletNumberBalances.length === 2
+                ? 'grid-cols-1 md:grid-cols-2'
+                : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'
+            }`}
+          >
+            {walletNumberBalances.map((bal) => {
+              const remaining = canViewProfitTotals
+                ? bal.netRemainingPiasters
+                : bal.totalIncomingPiasters - bal.totalOutgoingPiasters - bal.totalOutgoingBankFeesFromBalancePiasters;
+              return (
+                <button
+                  key={bal.key}
+                  type="button"
+                  onClick={() => onNavigate({ page: 'limits', direction: 'receive' })}
+                  className="text-right rounded-xl border border-slate-200 bg-slate-50/50 hover:border-teal-400 hover:bg-teal-50/20 p-4 transition-colors cursor-pointer flex flex-col justify-between gap-2.5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ChannelBrandIcon channel={bal.channel} size="sm" framed />
+                      <div className="min-w-0">
+                        <div dir="ltr" className="font-mono-num text-sm font-bold text-slate-900 inline-block truncate">
+                          {bal.walletNumberDisplay}
+                        </div>
+                        {bal.linkedWalletNames.length > 0 && (
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {bal.linkedWalletNames.join('، ')}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-left shrink-0">
+                      <div className="text-[10px] text-slate-500">المتبقي الفعلي</div>
+                      <div
+                        className={`text-lg font-bold font-mono-num ${
+                          remaining < 0 ? 'text-rose-700' : 'text-teal-700'
+                        }`}
+                      >
+                        {formatPiasters(remaining)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-num text-slate-600">
+                    <span>
+                      وارد: <strong className="text-emerald-700">{formatPiasters(bal.totalIncomingPiasters)}</strong>
+                    </span>
+                    {canViewProfitTotals && (
+                      <span>
+                        ربح: <strong className="text-indigo-700">-{formatPiasters(bal.totalProfitPiasters)}</strong>
+                      </span>
+                    )}
+                    <span>
+                      صادر: <strong className="text-rose-700">-{formatPiasters(bal.totalOutgoingPiasters)}</strong>
+                    </span>
+                    {bal.totalOutgoingBankFeesFromBalancePiasters !== 0 && (
+                      <span>
+                        بنك:{' '}
+                        <strong className="text-amber-700">
+                          -{formatPiasters(bal.totalOutgoingBankFeesFromBalancePiasters)}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
