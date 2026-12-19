@@ -160,6 +160,62 @@ export interface ProfitCollection {
   createdAtCairo: string;
 }
 
+export type SavingsBoxCategory = 'emergency' | 'goal' | 'reserve' | 'equipment' | 'zakat' | 'other';
+export type SavingsMovementType = 'deposit' | 'withdrawal';
+export type SavingsSourceType = 'profit' | 'cash' | 'wallet' | 'manual';
+
+export const SAVINGS_CATEGORY_LABELS: Record<SavingsBoxCategory, string> = {
+  emergency: 'طوارئ واحتياط',
+  goal: 'هدف مالي',
+  reserve: 'ادخار عام',
+  equipment: 'تجهيزات ومشروع',
+  zakat: 'زكاة وصدقات',
+  other: 'أخرى',
+};
+
+export const SAVINGS_SOURCE_LABELS: Record<SavingsSourceType, string> = {
+  profit: 'من الأرباح المحصلة',
+  cash: 'نقدي (كاش)',
+  wallet: 'محفظة أو حساب',
+  manual: 'إدخال يدوي',
+};
+
+export interface SavingsBox {
+  id: number;
+  workspaceId: number;
+  name: string;
+  category: SavingsBoxCategory;
+  targetAmountPiasters: number;
+  targetDate: string;
+  monthlyPlanPiasters: number;
+  autoPercentThousandths: number;
+  isLocked: boolean;
+  notes: string;
+  isActive: boolean;
+  createdByUserId: number;
+  createdByUsername: string;
+  createdAtCairo: string;
+  updatedAtCairo: string;
+}
+
+export interface SavingsMovement {
+  id: number;
+  workspaceId: number;
+  movementCode: string;
+  boxId: number;
+  boxName: string;
+  type: SavingsMovementType;
+  sourceType: SavingsSourceType;
+  walletId: number | null;
+  walletName: string;
+  amountPiasters: number;
+  movementDateCairo: string;
+  notes: string;
+  createdByUserId: number;
+  createdByUsername: string;
+  createdAtCairo: string;
+}
+
 export interface ReconciliationAdjustment {
   id: number;
   adjustmentCode: string;

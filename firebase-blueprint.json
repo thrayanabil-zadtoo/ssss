@@ -69,6 +69,8 @@
         "nextCollectionId": { "type": "integer" },
         "nextAdjustmentId": { "type": "integer" },
         "nextAuditLogId": { "type": "integer" },
+        "nextSavingsBoxId": { "type": "integer", "description": "Optional per-workspace sequential counter for savings boxes." },
+        "nextSavingsMovementId": { "type": "integer", "description": "Optional per-workspace sequential counter for savings movements." },
         "nextSubUserSeq": { "type": "integer", "description": "Optional per-workspace sequential counter for isolated branch sub-supervisor numeric IDs." },
         "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
       },
@@ -279,6 +281,52 @@
         "createdAtMs": { "type": "integer" }
       },
       "required": ["id", "workspaceId", "userId", "userUid", "username", "fullName", "actionType", "clientInfo", "outcome", "createdAtCairo", "createdAtMs"]
+    },
+    "SavingsBox": {
+      "title": "SavingsBox",
+      "description": "Independent savings goal box scoped to a workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "workspaceId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["emergency", "goal", "reserve", "equipment", "zakat", "other"] },
+        "targetAmountPiasters": { "type": "integer" },
+        "targetDate": { "type": "string", "maxLength": 16 },
+        "monthlyPlanPiasters": { "type": "integer" },
+        "autoPercentThousandths": { "type": "integer" },
+        "isLocked": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "createdByUserId": { "type": "integer" },
+        "createdByUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "updatedAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["id", "workspaceId", "name", "category", "targetAmountPiasters", "targetDate", "monthlyPlanPiasters", "autoPercentThousandths", "isLocked", "notes", "isActive", "createdByUserId", "createdByUsername", "createdAtCairo", "updatedAtCairo"]
+    },
+    "SavingsMovement": {
+      "title": "SavingsMovement",
+      "description": "Deposit or withdrawal record in a workspace savings box.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "workspaceId": { "type": "integer" },
+        "movementCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "boxId": { "type": "integer" },
+        "boxName": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["deposit", "withdrawal"] },
+        "sourceType": { "type": "string", "enum": ["profit", "cash", "wallet", "manual"] },
+        "walletId": { "type": ["integer", "null"] },
+        "walletName": { "type": "string", "maxLength": 120 },
+        "amountPiasters": { "type": "integer" },
+        "movementDateCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdByUserId": { "type": "integer" },
+        "createdByUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["id", "workspaceId", "movementCode", "boxId", "boxName", "type", "sourceType", "walletId", "walletName", "amountPiasters", "movementDateCairo", "notes", "createdByUserId", "createdByUsername", "createdAtCairo"]
     }
   },
   "firestore": {
@@ -325,6 +373,14 @@
     "/workspaces/{wsDocId}/reconciliationAdjustments/{adjDocId}": {
       "schema": { "$ref": "#/entities/ReconciliationAdjustment" },
       "description": "Workspace balance reconciliation adjustment entries."
+    },
+    "/workspaces/{wsDocId}/savingsBoxes/{boxDocId}": {
+      "schema": { "$ref": "#/entities/SavingsBox" },
+      "description": "Workspace independent savings boxes and goal plans."
+    },
+    "/workspaces/{wsDocId}/savingsMovements/{movDocId}": {
+      "schema": { "$ref": "#/entities/SavingsMovement" },
+      "description": "Workspace savings box deposit and withdrawal movements."
     },
     "/workspaces/{wsDocId}/auditLogs/{logDocId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

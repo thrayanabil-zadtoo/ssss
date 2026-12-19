@@ -46,6 +46,11 @@ import type {
   ProfitMethod,
   RecipientRecord,
   ReconciliationAdjustment,
+  SavingsBox,
+  SavingsBoxCategory,
+  SavingsMovement,
+  SavingsMovementType,
+  SavingsSourceType,
   TransferChannel,
   WalletRecord,
   WalletType,
@@ -147,6 +152,8 @@ const NON_SESSION_AUDIT_TARGET_TYPES = [
   'incoming_transaction',
   'outgoing_transaction',
   'profit_collection',
+  'savings_box',
+  'savings_movement',
   'wallet',
   'recipient',
   'reconciliation_adjustment',
@@ -566,6 +573,88 @@ async function fetchRawCollections(workspaceId: number): Promise<ProfitCollectio
   } catch (err) {
     throwWrapped(err, OperationType.LIST, path);
   }
+}
+
+async function fetchRawSavingsBoxes(workspaceId: number): Promise<SavingsBox[]> {
+  const path = `workspaces/${wsDocId(workspaceId)}/savingsBoxes`;
+  try {
+    const q = query(collection(db, path), orderBy('id', 'asc'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as any;
+      return {
+        ...data,
+        id: Number(data.id),
+        workspaceId: Number(data.workspaceId || workspaceId),
+        targetAmountPiasters: Number(data.targetAmountPiasters || 0),
+        monthlyPlanPiasters: Number(data.monthlyPlanPiasters || 0),
+        autoPercentThousandths: Number(data.autoPercentThousandths || 0),
+        isLocked: Boolean(data.isLocked),
+        isActive: data.isActive !== false,
+        targetDate: String(data.targetDate || ''),
+        notes: String(data.notes || ''),
+      } as SavingsBox;
+    });
+  } catch (err) {
+    throwWrapped(err, OperationType.LIST, path);
+  }
+}
+
+async function fetchRawSavingsMovements(workspaceId: number): Promise<SavingsMovement[]> {
+  const path = `workspaces/${wsDocId(workspaceId)}/savingsMovements`;
+  try {
+    const q = query(collection(db, path), orderBy('id', 'desc'), limit(1000));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as any;
+      return {
+        ...data,
+        id: Number(data.id),
+        workspaceId: Number(data.workspaceId || workspaceId),
+        boxId: Number(data.boxId),
+        walletId: data.walletId === null || data.walletId === undefined ? null : Number(data.walletId),
+        walletName: String(data.walletName || ''),
+        amountPiasters: Number(data.amountPiasters || 0),
+        notes: String(data.notes || ''),
+      } as SavingsMovement;
+    });
+  } catch (err) {
+    throwWrapped(err, OperationType.LIST, path);
+  }
+}
+
+const VALID_SAVINGS_CATEGORIES: SavingsBoxCategory[] = ['emergency', 'goal', 'reserve', 'equipment', 'zakat', 'other'];
+const VALID_SAVINGS_SOURCES: SavingsSourceType[] = ['profit', 'cash', 'wallet', 'manual'];
+
+function assertCanManageCollections(actor: RawUserDoc): void {
+  if (actor.isSuperAdmin || actor.isBranchOwner) return;
+  assertPerm(actor, ['op.profit.collect', 'fin.tx.correct']);
+}
+
+function assertCanReadSavings(actor: RawUserDoc): void {
+  if (actor.isSuperAdmin || actor.isBranchOwner) return;
+  assertPerm(actor, [
+    'view.dashboard',
+    'view.profits',
+    'view.wallets',
+    'view.reconciliation',
+    'view.reports',
+    'fin.profits.view_totals',
+    'fin.reversal.create',
+    'fin.adjustment.approve',
+    'fin.wallets.manage',
+    'op.incoming.create',
+    'op.incoming.approve',
+    'op.outgoing.create',
+    'op.outgoing.approve',
+    'op.profit.collect',
+    'admin.backups',
+  ]);
+}
+
+function assertCanManageSavings(actor: RawUserDoc): void {
+  if (actor.isSuperAdmin || actor.isBranchOwner) return;
+  assertPerm(actor, ['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage']);
 }
 
 async function fetchRawAdjustments(workspaceId: number): Promise<ReconciliationAdjustment[]> {
@@ -2346,6 +2435,648 @@ export const firestoreApi = {
     }
   },
 
+  async updateProfitCollection(
+    requestedWsId: number | null,
+    id: number,
+    body: {
+      amountPiasters: number;
+      walletId: number;
+      collectionMethod: string;
+      referenceNumber?: string;
+      notes?: string;
+      collectedAtCairo: string;
+      reason?: string;
+    }
+  ): Promise<{ collection: ProfitCollection }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageCollections(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
+      throw new BusinessError('مبلغ تحصيل الربح يجب أن يكون أكبر من صفر');
+    }
+    const colRef = doc(db, 'workspaces', wsKey, 'profitCollections', String(id));
+    const existingSnap = await getDoc(colRef);
+    if (!existingSnap.exists()) throw new BusinessError('سند تحصيل الربح غير موجود', 404);
+    const existing = existingSnap.data() as ProfitCollection & { workspaceId: number };
+
+    const walletSnap = await getDoc(doc(db, 'workspaces', wsKey, 'wallets', String(body.walletId)));
+    if (!walletSnap.exists()) throw new BusinessError('المحفظة المختارة غير موجودة');
+    const wallet = walletSnap.data() as any;
+
+    const updated: ProfitCollection & { workspaceId: number } = {
+      id: Number(existing.id),
+      workspaceId: Number(existing.workspaceId || wsId),
+      collectionCode: String(existing.collectionCode),
+      amountPiasters: body.amountPiasters,
+      walletId: body.walletId,
+      walletName: String(wallet.name || '').slice(0, 120),
+      collectionMethod: (body.collectionMethod || 'سحب أرباح').trim().slice(0, 80) || 'سحب أرباح',
+      referenceNumber: (body.referenceNumber || '').trim().slice(0, 120),
+      notes: (body.notes || '').trim().slice(0, 1000),
+      collectedAtCairo: (body.collectedAtCairo || existing.collectedAtCairo).trim().slice(0, 32),
+      createdByUserId: Number(existing.createdByUserId),
+      createdByUsername: String(existing.createdByUsername),
+      createdAtCairo: String(existing.createdAtCairo),
+    };
+
+    try {
+      await updateDoc(colRef, {
+        amountPiasters: updated.amountPiasters,
+        walletId: updated.walletId,
+        walletName: updated.walletName,
+        collectionMethod: updated.collectionMethod,
+        referenceNumber: updated.referenceNumber,
+        notes: updated.notes,
+        collectedAtCairo: updated.collectedAtCairo,
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'profit.collection.update',
+        targetType: 'profit_collection',
+        targetRef: updated.collectionCode,
+        before: {
+          amountPiasters: existing.amountPiasters,
+          walletId: existing.walletId,
+          walletName: existing.walletName,
+          collectionMethod: existing.collectionMethod,
+          referenceNumber: existing.referenceNumber,
+          collectedAtCairo: existing.collectedAtCairo,
+          notes: existing.notes,
+        },
+        after: {
+          amountPiasters: updated.amountPiasters,
+          walletId: updated.walletId,
+          walletName: updated.walletName,
+          collectionMethod: updated.collectionMethod,
+          referenceNumber: updated.referenceNumber,
+          collectedAtCairo: updated.collectedAtCairo,
+          notes: updated.notes,
+        },
+        reason: (body.reason || '').trim().slice(0, 500) || null,
+      });
+      return { collection: updated };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/profitCollections/${id}`);
+    }
+  },
+
+  async deleteProfitCollection(
+    requestedWsId: number | null,
+    id: number,
+    reason?: string
+  ): Promise<{ ok: boolean }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageCollections(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    const colRef = doc(db, 'workspaces', wsKey, 'profitCollections', String(id));
+    const existingSnap = await getDoc(colRef);
+    if (!existingSnap.exists()) throw new BusinessError('سند تحصيل الربح غير موجود', 404);
+    const existing = existingSnap.data() as ProfitCollection;
+
+    try {
+      await deleteDoc(colRef);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'profit.collection.delete',
+        targetType: 'profit_collection',
+        targetRef: existing.collectionCode,
+        before: {
+          amountPiasters: existing.amountPiasters,
+          walletId: existing.walletId,
+          walletName: existing.walletName,
+          collectionMethod: existing.collectionMethod,
+          collectedAtCairo: existing.collectedAtCairo,
+        },
+        reason: (reason || '').trim().slice(0, 500) || null,
+      });
+      return { ok: true };
+    } catch (err) {
+      throwWrapped(err, OperationType.DELETE, `workspaces/${wsKey}/profitCollections/${id}`);
+    }
+  },
+
+  async listSavings(requestedWsId: number | null): Promise<{
+    boxes: SavingsBox[];
+    movements: SavingsMovement[];
+  }> {
+    const actor = await getCurrentActorDoc();
+    assertCanReadSavings(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const [boxes, movements] = await Promise.all([
+      fetchRawSavingsBoxes(wsId),
+      fetchRawSavingsMovements(wsId),
+    ]);
+    movements.sort((a, b) =>
+      b.movementDateCairo !== a.movementDateCairo ? b.movementDateCairo.localeCompare(a.movementDateCairo) : b.id - a.id
+    );
+    return { boxes, movements };
+  },
+
+  async createSavingsBox(
+    requestedWsId: number | null,
+    body: {
+      name: string;
+      category: SavingsBoxCategory;
+      targetAmountPiasters: number;
+      targetDate?: string;
+      monthlyPlanPiasters?: number;
+      autoPercentThousandths?: number;
+      isLocked?: boolean;
+      notes?: string;
+    }
+  ): Promise<{ box: SavingsBox }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageSavings(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    const name = (body.name || '').trim().slice(0, 120);
+    if (!name) throw new BusinessError('اسم صندوق التوفير مطلوب');
+    const category: SavingsBoxCategory = VALID_SAVINGS_CATEGORIES.includes(body.category) ? body.category : 'goal';
+    const targetAmountPiasters = Math.max(0, Math.round(Number(body.targetAmountPiasters || 0)));
+    const monthlyPlanPiasters = Math.max(0, Math.round(Number(body.monthlyPlanPiasters || 0)));
+    const autoPercentThousandths = Math.max(0, Math.min(100000, Math.round(Number(body.autoPercentThousandths || 0))));
+    const targetDate = (body.targetDate || '').trim().slice(0, 16);
+    const notes = (body.notes || '').trim().slice(0, 500);
+    const nowCairo = getCairoNow().cairoDisplay;
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const nextId = Number(wsSnap.data()?.nextSavingsBoxId || 1);
+        const boxDoc: SavingsBox = {
+          id: nextId,
+          workspaceId: wsId,
+          name,
+          category,
+          targetAmountPiasters,
+          targetDate,
+          monthlyPlanPiasters,
+          autoPercentThousandths,
+          isLocked: Boolean(body.isLocked),
+          notes,
+          isActive: true,
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+          updatedAtCairo: nowCairo,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'savingsBoxes', String(nextId)), boxDoc);
+        tx.update(wsRef, { nextSavingsBoxId: nextId + 1 });
+        return boxDoc;
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'savings.box.create',
+        targetType: 'savings_box',
+        targetRef: `SBX-${String(created.id).padStart(3, '0')}`,
+        after: { name: created.name, category: created.category, targetAmountPiasters: created.targetAmountPiasters },
+      });
+      return { box: created };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/savingsBoxes`);
+    }
+  },
+
+  async updateSavingsBox(
+    requestedWsId: number | null,
+    id: number,
+    body: {
+      name?: string;
+      category?: SavingsBoxCategory;
+      targetAmountPiasters?: number;
+      targetDate?: string;
+      monthlyPlanPiasters?: number;
+      autoPercentThousandths?: number;
+      isLocked?: boolean;
+      notes?: string;
+      isActive?: boolean;
+    }
+  ): Promise<{ box: SavingsBox }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageSavings(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const boxRef = doc(db, 'workspaces', wsKey, 'savingsBoxes', String(id));
+    const snap = await getDoc(boxRef);
+    if (!snap.exists()) throw new BusinessError('صندوق التوفير غير موجود', 404);
+    const existing = snap.data() as SavingsBox;
+    const nowCairo = getCairoNow().cairoDisplay;
+
+    const nextName = body.name !== undefined ? body.name.trim().slice(0, 120) : existing.name;
+    if (!nextName) throw new BusinessError('اسم صندوق التوفير مطلوب');
+    const nextCategory: SavingsBoxCategory =
+      body.category !== undefined && VALID_SAVINGS_CATEGORIES.includes(body.category)
+        ? body.category
+        : existing.category;
+
+    const patch: Partial<SavingsBox> = {
+      name: nextName,
+      category: nextCategory,
+      targetAmountPiasters:
+        body.targetAmountPiasters !== undefined
+          ? Math.max(0, Math.round(Number(body.targetAmountPiasters || 0)))
+          : Number(existing.targetAmountPiasters || 0),
+      targetDate: body.targetDate !== undefined ? body.targetDate.trim().slice(0, 16) : String(existing.targetDate || ''),
+      monthlyPlanPiasters:
+        body.monthlyPlanPiasters !== undefined
+          ? Math.max(0, Math.round(Number(body.monthlyPlanPiasters || 0)))
+          : Number(existing.monthlyPlanPiasters || 0),
+      autoPercentThousandths:
+        body.autoPercentThousandths !== undefined
+          ? Math.max(0, Math.min(100000, Math.round(Number(body.autoPercentThousandths || 0))))
+          : Number(existing.autoPercentThousandths || 0),
+      isLocked: body.isLocked !== undefined ? Boolean(body.isLocked) : Boolean(existing.isLocked),
+      notes: body.notes !== undefined ? body.notes.trim().slice(0, 500) : String(existing.notes || ''),
+      isActive: body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive !== false,
+      updatedAtCairo: nowCairo,
+    };
+
+    try {
+      await updateDoc(boxRef, patch as DocumentData);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'savings.box.update',
+        targetType: 'savings_box',
+        targetRef: `SBX-${String(id).padStart(3, '0')}`,
+        before: { name: existing.name, targetAmountPiasters: existing.targetAmountPiasters, isLocked: existing.isLocked },
+        after: { name: patch.name, targetAmountPiasters: patch.targetAmountPiasters, isLocked: patch.isLocked },
+      });
+      return { box: { ...existing, ...patch } };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/savingsBoxes/${id}`);
+    }
+  },
+
+  async deleteSavingsBox(
+    requestedWsId: number | null,
+    id: number,
+    deleteMovements = false
+  ): Promise<{ ok: boolean }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageSavings(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const boxRef = doc(db, 'workspaces', wsKey, 'savingsBoxes', String(id));
+    const snap = await getDoc(boxRef);
+    if (!snap.exists()) throw new BusinessError('صندوق التوفير غير موجود', 404);
+    const existing = snap.data() as SavingsBox;
+
+    try {
+      const movsSnap = await getDocs(
+        query(collection(db, 'workspaces', wsKey, 'savingsMovements'), where('boxId', '==', id), limit(500))
+      );
+      if (!movsSnap.empty && !deleteMovements) {
+        throw new BusinessError('هذا الصندوق يحتوي على حركات مسجلة. يرجى تأكيد حذف الحركات المرتبطة معه.');
+      }
+      if (!movsSnap.empty) {
+        for (let i = 0; i < movsSnap.docs.length; i += 400) {
+          const batch = writeBatch(db);
+          movsSnap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
+      }
+      await deleteDoc(boxRef);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'savings.box.delete',
+        targetType: 'savings_box',
+        targetRef: `SBX-${String(id).padStart(3, '0')}`,
+        before: { name: existing.name, deletedMovements: movsSnap.size },
+      });
+      return { ok: true };
+    } catch (err) {
+      throwWrapped(err, OperationType.DELETE, `workspaces/${wsKey}/savingsBoxes/${id}`);
+    }
+  },
+
+  async createSavingsMovement(
+    requestedWsId: number | null,
+    body: {
+      boxId: number;
+      type: SavingsMovementType;
+      sourceType: SavingsSourceType;
+      walletId?: number | null;
+      amountPiasters: number;
+      movementDateCairo?: string;
+      notes?: string;
+    }
+  ): Promise<{ movement: SavingsMovement }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageSavings(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
+      throw new BusinessError('المبلغ يجب أن يكون أكبر من صفر');
+    }
+    const movType: SavingsMovementType = body.type === 'withdrawal' ? 'withdrawal' : 'deposit';
+    const sourceType: SavingsSourceType = VALID_SAVINGS_SOURCES.includes(body.sourceType) ? body.sourceType : 'cash';
+
+    const boxSnap = await getDoc(doc(db, 'workspaces', wsKey, 'savingsBoxes', String(body.boxId)));
+    if (!boxSnap.exists()) throw new BusinessError('صندوق التوفير المختار غير موجود', 404);
+    const box = boxSnap.data() as SavingsBox;
+    if (movType === 'withdrawal' && box.isLocked) {
+      throw new BusinessError('هذا الصندوق مقفل للحماية من السحب — قم بفك القفل أولاً');
+    }
+
+    let walletId: number | null = null;
+    let walletName = '';
+    if (sourceType === 'wallet' && body.walletId) {
+      const wSnap = await getDoc(doc(db, 'workspaces', wsKey, 'wallets', String(body.walletId)));
+      if (!wSnap.exists()) throw new BusinessError('المحفظة المختارة غير موجودة');
+      walletId = body.walletId;
+      walletName = String((wSnap.data() as any)?.name || '').slice(0, 120);
+    }
+
+    if (movType === 'withdrawal') {
+      const allBoxMovs = await getDocs(
+        query(collection(db, 'workspaces', wsKey, 'savingsMovements'), where('boxId', '==', body.boxId), limit(1000))
+      );
+      const balance = allBoxMovs.docs.reduce((acc, d) => {
+        const m = d.data() as SavingsMovement;
+        return acc + (m.type === 'deposit' ? Number(m.amountPiasters || 0) : -Number(m.amountPiasters || 0));
+      }, 0);
+      if (body.amountPiasters > balance) {
+        throw new BusinessError('المبلغ المطلوب سحبه أكبر من الرصيد المتاح في هذا الصندوق');
+      }
+    }
+
+    const nowCairo = getCairoNow().cairoDisplay;
+    const movementDateCairo = (body.movementDateCairo || nowCairo).trim().slice(0, 32);
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      const created = await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const nextId = Number(wsSnap.data()?.nextSavingsMovementId || 1);
+        const movDoc: SavingsMovement = {
+          id: nextId,
+          workspaceId: wsId,
+          movementCode: padCode('SAV', nextId),
+          boxId: box.id,
+          boxName: String(box.name || '').slice(0, 120),
+          type: movType,
+          sourceType,
+          walletId,
+          walletName,
+          amountPiasters: body.amountPiasters,
+          movementDateCairo,
+          notes: (body.notes || '').trim().slice(0, 500),
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'savingsMovements', String(nextId)), movDoc);
+        tx.update(wsRef, { nextSavingsMovementId: nextId + 1 });
+        return movDoc;
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: movType === 'deposit' ? 'savings.deposit' : 'savings.withdrawal',
+        targetType: 'savings_movement',
+        targetRef: created.movementCode,
+        after: { boxId: created.boxId, boxName: created.boxName, amountPiasters: created.amountPiasters, sourceType },
+      });
+      return { movement: created };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/savingsMovements`);
+    }
+  },
+
+  async updateSavingsMovement(
+    requestedWsId: number | null,
+    id: number,
+    body: {
+      boxId?: number;
+      type?: SavingsMovementType;
+      sourceType?: SavingsSourceType;
+      walletId?: number | null;
+      amountPiasters: number;
+      movementDateCairo: string;
+      notes?: string;
+    }
+  ): Promise<{ movement: SavingsMovement }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageSavings(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
+      throw new BusinessError('المبلغ يجب أن يكون أكبر من صفر');
+    }
+    const movRef = doc(db, 'workspaces', wsKey, 'savingsMovements', String(id));
+    const snap = await getDoc(movRef);
+    if (!snap.exists()) throw new BusinessError('حركة التوفير غير موجودة', 404);
+    const existing = snap.data() as SavingsMovement;
+
+    const nextBoxId = body.boxId ?? existing.boxId;
+    const boxSnap = await getDoc(doc(db, 'workspaces', wsKey, 'savingsBoxes', String(nextBoxId)));
+    if (!boxSnap.exists()) throw new BusinessError('صندوق التوفير المختار غير موجود', 404);
+    const box = boxSnap.data() as SavingsBox;
+
+    const nextType: SavingsMovementType =
+      body.type !== undefined ? (body.type === 'withdrawal' ? 'withdrawal' : 'deposit') : existing.type;
+    const nextSourceType: SavingsSourceType =
+      body.sourceType !== undefined && VALID_SAVINGS_SOURCES.includes(body.sourceType)
+        ? body.sourceType
+        : existing.sourceType;
+
+    let walletId: number | null = null;
+    let walletName = '';
+    if (nextSourceType === 'wallet') {
+      const targetWalletId = body.walletId !== undefined ? body.walletId : existing.walletId;
+      if (targetWalletId) {
+        const wSnap = await getDoc(doc(db, 'workspaces', wsKey, 'wallets', String(targetWalletId)));
+        if (!wSnap.exists()) throw new BusinessError('المحفظة المختارة غير موجودة');
+        walletId = targetWalletId;
+        walletName = String((wSnap.data() as any)?.name || '').slice(0, 120);
+      }
+    }
+
+    const patch: Partial<SavingsMovement> = {
+      boxId: box.id,
+      boxName: String(box.name || '').slice(0, 120),
+      type: nextType,
+      sourceType: nextSourceType,
+      walletId,
+      walletName,
+      amountPiasters: body.amountPiasters,
+      movementDateCairo: (body.movementDateCairo || existing.movementDateCairo).trim().slice(0, 32),
+      notes: (body.notes !== undefined ? body.notes : existing.notes).trim().slice(0, 500),
+    };
+
+    try {
+      await updateDoc(movRef, patch as DocumentData);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'savings.movement.update',
+        targetType: 'savings_movement',
+        targetRef: existing.movementCode,
+        before: { boxId: existing.boxId, type: existing.type, amountPiasters: existing.amountPiasters },
+        after: { boxId: patch.boxId, type: patch.type, amountPiasters: patch.amountPiasters },
+      });
+      return { movement: { ...existing, ...patch } };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/savingsMovements/${id}`);
+    }
+  },
+
+  async deleteSavingsMovement(
+    requestedWsId: number | null,
+    id: number
+  ): Promise<{ ok: boolean }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageSavings(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const movRef = doc(db, 'workspaces', wsKey, 'savingsMovements', String(id));
+    const snap = await getDoc(movRef);
+    if (!snap.exists()) throw new BusinessError('حركة التوفير غير موجودة', 404);
+    const existing = snap.data() as SavingsMovement;
+
+    try {
+      await deleteDoc(movRef);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'savings.movement.delete',
+        targetType: 'savings_movement',
+        targetRef: existing.movementCode,
+        before: { boxId: existing.boxId, boxName: existing.boxName, type: existing.type, amountPiasters: existing.amountPiasters },
+      });
+      return { ok: true };
+    } catch (err) {
+      throwWrapped(err, OperationType.DELETE, `workspaces/${wsKey}/savingsMovements/${id}`);
+    }
+  },
+
+  async transferBetweenSavingsBoxes(
+    requestedWsId: number | null,
+    body: {
+      fromBoxId: number;
+      toBoxId: number;
+      amountPiasters: number;
+      movementDateCairo?: string;
+      notes?: string;
+    }
+  ): Promise<{ ok: boolean }> {
+    const actor = await getCurrentActorDoc();
+    assertCanManageSavings(actor);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    if (body.fromBoxId === body.toBoxId) {
+      throw new BusinessError('يرجى اختيار صندوقين مختلفين للتحويل');
+    }
+    if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
+      throw new BusinessError('مبلغ التحويل يجب أن يكون أكبر من صفر');
+    }
+
+    const [fromSnap, toSnap, fromMovs] = await Promise.all([
+      getDoc(doc(db, 'workspaces', wsKey, 'savingsBoxes', String(body.fromBoxId))),
+      getDoc(doc(db, 'workspaces', wsKey, 'savingsBoxes', String(body.toBoxId))),
+      getDocs(query(collection(db, 'workspaces', wsKey, 'savingsMovements'), where('boxId', '==', body.fromBoxId), limit(1000))),
+    ]);
+    if (!fromSnap.exists() || !toSnap.exists()) throw new BusinessError('أحد الصناديق المختارة غير موجود', 404);
+    const fromBox = fromSnap.data() as SavingsBox;
+    const toBox = toSnap.data() as SavingsBox;
+    if (fromBox.isLocked) {
+      throw new BusinessError('الصندوق المصدر مقفل — قم بفك القفل أولاً');
+    }
+    const fromBal = fromMovs.docs.reduce((acc, d) => {
+      const m = d.data() as SavingsMovement;
+      return acc + (m.type === 'deposit' ? Number(m.amountPiasters || 0) : -Number(m.amountPiasters || 0));
+    }, 0);
+    if (body.amountPiasters > fromBal) {
+      throw new BusinessError('الرصيد المتاح في الصندوق المصدر غير كافٍ للتحويل');
+    }
+
+    const nowCairo = getCairoNow().cairoDisplay;
+    const movementDateCairo = (body.movementDateCairo || nowCairo).trim().slice(0, 32);
+    const baseNote = (body.notes || '').trim();
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const nextId = Number(wsSnap.data()?.nextSavingsMovementId || 1);
+        const outDoc: SavingsMovement = {
+          id: nextId,
+          workspaceId: wsId,
+          movementCode: padCode('SAV', nextId),
+          boxId: fromBox.id,
+          boxName: String(fromBox.name || '').slice(0, 120),
+          type: 'withdrawal',
+          sourceType: 'manual',
+          walletId: null,
+          walletName: '',
+          amountPiasters: body.amountPiasters,
+          movementDateCairo,
+          notes: (baseNote ? `تحويل إلى ${toBox.name} — ${baseNote}` : `تحويل إلى ${toBox.name}`).slice(0, 500),
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+        };
+        const inDoc: SavingsMovement = {
+          id: nextId + 1,
+          workspaceId: wsId,
+          movementCode: padCode('SAV', nextId + 1),
+          boxId: toBox.id,
+          boxName: String(toBox.name || '').slice(0, 120),
+          type: 'deposit',
+          sourceType: 'manual',
+          walletId: null,
+          walletName: '',
+          amountPiasters: body.amountPiasters,
+          movementDateCairo,
+          notes: (baseNote ? `تحويل من ${fromBox.name} — ${baseNote}` : `تحويل من ${fromBox.name}`).slice(0, 500),
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'savingsMovements', String(nextId)), outDoc);
+        tx.set(doc(db, 'workspaces', wsKey, 'savingsMovements', String(nextId + 1)), inDoc);
+        tx.update(wsRef, { nextSavingsMovementId: nextId + 2 });
+      });
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'savings.transfer',
+        targetType: 'savings_movement',
+        targetRef: `${fromBox.name} → ${toBox.name}`.slice(0, 120),
+        after: { fromBoxId: fromBox.id, toBoxId: toBox.id, amountPiasters: body.amountPiasters },
+      });
+      return { ok: true };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/savingsMovements`);
+    }
+  },
+
   async listWallets(requestedWsId: number | null): Promise<{ wallets: WalletRecord[] }> {
     const actor = await getCurrentActorDoc();
     assertPerm(actor, [
@@ -3404,6 +4135,8 @@ export const firestoreApi = {
             'incomingTransactions',
             'outgoingTransactions',
             'profitCollections',
+            'savingsBoxes',
+            'savingsMovements',
             'reconciliationAdjustments',
             'auditLogs',
             'loginLogs',
@@ -3476,17 +4209,29 @@ export const firestoreApi = {
     }
     assertPerm(actor, ['admin.backups']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
-    const [settings, wallets, recipients, incomingTransactions, outgoingTransactions, profitCollections, reconciliationAdjustments, auditRes] =
-      await Promise.all([
-        fetchGlobalSettings(),
-        fetchRawWallets(wsId),
-        fetchRawRecipients(wsId),
-        fetchRawIncoming(wsId),
-        fetchRawOutgoing(wsId),
-        fetchRawCollections(wsId),
-        fetchRawAdjustments(wsId),
-        firestoreApi.listAuditLogs(wsId),
-      ]);
+    const [
+      settings,
+      wallets,
+      recipients,
+      incomingTransactions,
+      outgoingTransactions,
+      profitCollections,
+      reconciliationAdjustments,
+      savingsBoxes,
+      savingsMovements,
+      auditRes,
+    ] = await Promise.all([
+      fetchGlobalSettings(),
+      fetchRawWallets(wsId),
+      fetchRawRecipients(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawCollections(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawSavingsBoxes(wsId),
+      fetchRawSavingsMovements(wsId),
+      firestoreApi.listAuditLogs(wsId),
+    ]);
 
     const data = {
       workspaceId: wsId,
@@ -3497,6 +4242,8 @@ export const firestoreApi = {
       outgoingTransactions,
       profitCollections,
       reconciliationAdjustments,
+      savingsBoxes,
+      savingsMovements,
       auditLogs: auditRes.logs,
     };
 
@@ -3549,6 +4296,8 @@ export const firestoreApi = {
       outgoingTransactions: Array.isArray(d.outgoingTransactions) ? d.outgoingTransactions.length : 0,
       profitCollections: Array.isArray(d.profitCollections) ? d.profitCollections.length : 0,
       reconciliationAdjustments: Array.isArray(d.reconciliationAdjustments) ? d.reconciliationAdjustments.length : 0,
+      savingsBoxes: Array.isArray(d.savingsBoxes) ? d.savingsBoxes.length : 0,
+      savingsMovements: Array.isArray(d.savingsMovements) ? d.savingsMovements.length : 0,
     };
     return { valid: checksumMatch, checksumMatch, counts };
   },
@@ -3576,6 +4325,8 @@ export const firestoreApi = {
       'incomingTransactions',
       'outgoingTransactions',
       'profitCollections',
+      'savingsBoxes',
+      'savingsMovements',
       'reconciliationAdjustments',
       'auditLogs',
     ] as const;
@@ -3607,6 +4358,8 @@ export const firestoreApi = {
     await writeCollectionDocs('incomingTransactions', d.incomingTransactions || []);
     await writeCollectionDocs('outgoingTransactions', d.outgoingTransactions || []);
     await writeCollectionDocs('profitCollections', d.profitCollections || []);
+    await writeCollectionDocs('savingsBoxes', d.savingsBoxes || []);
+    await writeCollectionDocs('savingsMovements', d.savingsMovements || []);
     await writeCollectionDocs('reconciliationAdjustments', d.reconciliationAdjustments || []);
 
     const maxId = (arr: any[]) => (Array.isArray(arr) ? arr.reduce((m, x) => Math.max(m, Number(x.id || 0)), 0) : 0);
@@ -3616,6 +4369,8 @@ export const firestoreApi = {
       nextIncomingId: maxId(d.incomingTransactions) + 1,
       nextOutgoingId: maxId(d.outgoingTransactions) + 1,
       nextCollectionId: maxId(d.profitCollections) + 1,
+      nextSavingsBoxId: maxId(d.savingsBoxes) + 1,
+      nextSavingsMovementId: maxId(d.savingsMovements) + 1,
       nextAdjustmentId: maxId(d.reconciliationAdjustments) + 1,
       nextAuditLogId: 1,
     });

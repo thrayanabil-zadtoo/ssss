@@ -1,7 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Coins, Download, Landmark, Pencil, Plus, Printer } from 'lucide-react';
+import { AlertTriangle, Coins, Download, Landmark, Pencil, Plus, Printer, Trash2, X } from 'lucide-react';
+import { api } from '../lib/api.ts';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
-import { formatPercentFromThousandths, formatPiasters, parsePercentToThousandths } from '../shared/money.ts';
+import {
+  formatPercentFromThousandths,
+  formatPiasters,
+  parseEgpToPiasters,
+  parsePercentToThousandths,
+} from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
   BANK_FEE_SOURCE_LABELS,
@@ -55,12 +61,19 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
   const [selectedTx, setSelectedTx] = useState<IncomingTransaction | null>(null);
   const [selectedOutgoingTx, setSelectedOutgoingTx] = useState<OutgoingTransaction | null>(null);
   const [selectedOutgoingMode, setSelectedOutgoingMode] = useState<'view' | 'editBankFee'>('view');
+  const [editingCollection, setEditingCollection] = useState<ProfitCollection | null>(null);
+  const [deletingCollection, setDeletingCollection] = useState<ProfitCollection | null>(null);
 
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
 
   const canCollect = userHasPermission(user, 'op.profit.collect');
+  const canManageCollections =
+    user.isSuperAdmin ||
+    Boolean(user.isBranchOwner) ||
+    userHasPermission(user, 'op.profit.collect') ||
+    userHasPermission(user, 'fin.tx.correct');
   const canEditApprovedOutgoing =
     userHasPermission(user, 'op.outgoing.approve') || userHasPermission(user, 'fin.tx.correct');
   const canEditOutgoingRow = (t: OutgoingTransaction) =>
@@ -757,26 +770,53 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                   <th className="text-right font-medium px-4 py-3">الرقم المرجعي</th>
                   <th className="text-right font-medium px-4 py-3">الملاحظات</th>
                   <th className="text-right font-medium px-4 py-3">المستخدم</th>
+                  {canManageCollections && <th className="text-right font-medium px-4 py-3">إجراءات</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {collections.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-12 text-center text-slate-500">
+                    <td colSpan={canManageCollections ? 9 : 8} className="px-4 py-12 text-center text-slate-500">
                       لم يتم تسجيل أي عمليات تحصيل أرباح حتى الآن.
                     </td>
                   </tr>
                 ) : (
                   collections.map((c) => (
                     <tr key={c.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-mono-num font-semibold text-slate-900">{c.collectionCode}</td>
-                      <td className="px-4 py-3 font-mono-num text-xs text-slate-600">{c.collectedAtCairo}</td>
-                      <td className="px-4 py-3 font-mono-num font-bold text-indigo-700">{formatPiasters(c.amountPiasters)}</td>
-                      <td className="px-4 py-3 text-slate-800">{c.walletName}</td>
-                      <td className="px-4 py-3 text-slate-700">{c.collectionMethod || '—'}</td>
-                      <td className="px-4 py-3 font-mono-num text-xs text-slate-600">{c.referenceNumber || '—'}</td>
+                      <td className="px-4 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">{c.collectionCode}</td>
+                      <td className="px-4 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{c.collectedAtCairo}</td>
+                      <td className="px-4 py-3 font-mono-num font-bold text-indigo-700 whitespace-nowrap">{formatPiasters(c.amountPiasters)}</td>
+                      <td className="px-4 py-3 text-slate-800 whitespace-nowrap">{c.walletName}</td>
+                      <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{c.collectionMethod || '—'}</td>
+                      <td className="px-4 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{c.referenceNumber || '—'}</td>
                       <td className="px-4 py-3 text-xs text-slate-600">{c.notes || '—'}</td>
-                      <td className="px-4 py-3 text-xs text-slate-700">{c.createdByUsername}</td>
+                      <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">{c.createdByUsername}</td>
+                      {canManageCollections && (
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setEditingCollection(c)}
+                              title="تعديل سند التحصيل"
+                              aria-label={`تعديل سند التحصيل ${c.collectionCode}`}
+                              className="px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 border border-transparent hover:border-indigo-200 rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>تعديل</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingCollection(c)}
+                              title="حذف سند التحصيل"
+                              aria-label={`حذف سند التحصيل ${c.collectionCode}`}
+                              className="px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>حذف</span>
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   ))
                 )}
@@ -810,6 +850,338 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
           onUpdated={onRefresh}
         />
       )}
+
+      {editingCollection && (
+        <EditProfitCollectionModal
+          collection={editingCollection}
+          wallets={wallets}
+          onClose={() => setEditingCollection(null)}
+          onSaved={() => {
+            setEditingCollection(null);
+            onRefresh();
+          }}
+        />
+      )}
+
+      {deletingCollection && (
+        <DeleteProfitCollectionModal
+          collection={deletingCollection}
+          onClose={() => setDeletingCollection(null)}
+          onDeleted={() => {
+            setDeletingCollection(null);
+            onRefresh();
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+interface EditProfitCollectionModalProps {
+  collection: ProfitCollection;
+  wallets: WalletRecord[];
+  onClose: () => void;
+  onSaved: () => void;
+}
+
+const EditProfitCollectionModal: React.FC<EditProfitCollectionModalProps> = ({
+  collection,
+  wallets,
+  onClose,
+  onSaved,
+}) => {
+  const initialAmount =
+    collection.amountPiasters % 100 === 0
+      ? String(collection.amountPiasters / 100)
+      : (collection.amountPiasters / 100).toFixed(2);
+  const [amountStr, setAmountStr] = useState(initialAmount);
+  const [walletId, setWalletId] = useState(String(collection.walletId));
+  const [collectionMethod, setCollectionMethod] = useState(collection.collectionMethod || '');
+  const [referenceNumber, setReferenceNumber] = useState(collection.referenceNumber || '');
+  const [collectedAtCairo, setCollectedAtCairo] = useState(collection.collectedAtCairo || '');
+  const [notes, setNotes] = useState(collection.notes || '');
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const selectableWallets = useMemo(
+    () => wallets.filter((w) => w.isActive || w.id === collection.walletId),
+    [wallets, collection.walletId]
+  );
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const amountPiasters = parseEgpToPiasters(amountStr);
+    if (!Number.isFinite(amountPiasters) || amountPiasters <= 0) {
+      setError('يرجى إدخال مبلغ تحصيل صحيح أكبر من صفر.');
+      return;
+    }
+    const parsedWalletId = Number(walletId);
+    if (!Number.isInteger(parsedWalletId) || parsedWalletId <= 0) {
+      setError('يرجى اختيار الحساب المستقبل.');
+      return;
+    }
+    if (!collectedAtCairo.trim()) {
+      setError('يرجى إدخال تاريخ ووقت التحصيل.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.updateProfitCollection(collection.id, {
+        amountPiasters,
+        walletId: parsedWalletId,
+        collectionMethod: collectionMethod.trim(),
+        referenceNumber: referenceNumber.trim(),
+        notes: notes.trim(),
+        collectedAtCairo: collectedAtCairo.trim(),
+        reason: reason.trim() || undefined,
+      });
+      onSaved();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تحديث سند تحصيل الربح.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" dir="rtl">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">تعديل سند تحصيل ربح</h3>
+            <p className="text-xs text-slate-500 font-mono-num mt-0.5">{collection.collectionCode}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="إغلاق"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {error && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">المبلغ المحصل (ج.م) *</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={amountStr}
+                onChange={(e) => setAmountStr(e.target.value)}
+                required
+                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">الحساب المستقبل *</label>
+              <select
+                value={walletId}
+                onChange={(e) => setWalletId(e.target.value)}
+                required
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              >
+                {selectableWallets.map((w) => (
+                  <option key={w.id} value={String(w.id)}>
+                    {w.name}
+                    {!w.isActive ? ' (موقوف)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">طريقة التحصيل</label>
+              <input
+                type="text"
+                value={collectionMethod}
+                onChange={(e) => setCollectionMethod(e.target.value)}
+                placeholder="مثال: نقدي / تحويل محفظة"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">الرقم المرجعي</label>
+              <input
+                type="text"
+                value={referenceNumber}
+                onChange={(e) => setReferenceNumber(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">تاريخ ووقت التحصيل (توقيت القاهرة) *</label>
+            <input
+              type="text"
+              value={collectedAtCairo}
+              onChange={(e) => setCollectedAtCairo(e.target.value)}
+              placeholder="YYYY-MM-DD HH:MM:SS"
+              required
+              className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">الملاحظات</label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">سبب التعديل (اختياري — يُحفظ في سجل التدقيق)</label>
+            <input
+              type="text"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="مثال: تصحيح المبلغ أو الحساب"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+            >
+              إلغاء
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-lg cursor-pointer"
+            >
+              {saving ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+interface DeleteProfitCollectionModalProps {
+  collection: ProfitCollection;
+  onClose: () => void;
+  onDeleted: () => void;
+}
+
+const DeleteProfitCollectionModal: React.FC<DeleteProfitCollectionModalProps> = ({
+  collection,
+  onClose,
+  onDeleted,
+}) => {
+  const [reason, setReason] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleDelete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setDeleting(true);
+    try {
+      await api.deleteProfitCollection(collection.id, reason.trim() || undefined);
+      onDeleted();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حذف سند تحصيل الربح.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" dir="rtl">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-rose-700">
+            <Trash2 className="w-4 h-4 shrink-0" />
+            <h3 className="text-base font-bold">تأكيد حذف الربح المحصل</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="إغلاق"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleDelete} className="p-5 space-y-4">
+          {error && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
+          )}
+
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+            سيؤدي حذف هذا السند إلى تقليل إجمالي <strong>الربح المحصل فعلياً</strong> وزيادة{' '}
+            <strong>الربح غير المحصل</strong> بنفس المبلغ تلقائياً في جميع الإحصائيات والتقارير.
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">رقم السند:</span>
+              <span className="font-mono-num font-bold text-slate-900">{collection.collectionCode}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">المبلغ:</span>
+              <span className="font-mono-num font-bold text-indigo-700">{formatPiasters(collection.amountPiasters)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">الحساب المستقبل:</span>
+              <span className="text-slate-800 font-medium">{collection.walletName}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">التاريخ:</span>
+              <span className="font-mono-num text-slate-600">{collection.collectedAtCairo}</span>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">سبب الحذف (اختياري — يُحفظ في سجل التدقيق)</label>
+            <input
+              type="text"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="مثال: تسجيل مكرر بالخطأ"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500/30 focus:border-rose-500"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={deleting}
+              className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+            >
+              تراجع
+            </button>
+            <button
+              type="submit"
+              disabled={deleting}
+              className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 rounded-lg cursor-pointer"
+            >
+              {deleting ? 'جارٍ الحذف...' : 'تأكيد الحذف النهائي'}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 };

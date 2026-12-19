@@ -12,6 +12,7 @@ import {
   LogOut,
   Menu,
   Pencil,
+  PiggyBank,
   Plus,
   Scale,
   Settings,
@@ -30,6 +31,7 @@ import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ProfitsView } from './components/ProfitsView.tsx';
 import { ReconciliationView } from './components/ReconciliationView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
+import { SavingsView } from './components/SavingsView.tsx';
 import { SupervisorsView } from './components/SupervisorsView.tsx';
 import { CollectProfitModal, NewIncomingModal, NewOutgoingModal } from './components/TransactionModals.tsx';
 import { LoginLogsModal, ProfileEditModal } from './components/UserAccountModals.tsx';
@@ -50,6 +52,8 @@ import type {
   ProfitCollection,
   RecipientRecord,
   ReconciliationAdjustment,
+  SavingsBox,
+  SavingsMovement,
   WalletRecord,
 } from './shared/types.ts';
 
@@ -91,6 +95,7 @@ const PAGE_ORDER: NavTarget['page'][] = [
   'incoming',
   'outgoing',
   'profits',
+  'savings',
   'wallets',
   'limits',
   'reconciliation',
@@ -112,6 +117,14 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
       return userHasPermission(u, 'view.outgoing');
     case 'profits':
       return userHasPermission(u, 'view.profits');
+    case 'savings':
+      return (
+        u.isSuperAdmin ||
+        Boolean(u.isBranchOwner) ||
+        userHasPermission(u, 'view.profits') ||
+        userHasPermission(u, 'view.dashboard') ||
+        userHasPermission(u, 'view.wallets')
+      );
     case 'wallets':
       return userHasPermission(u, 'view.wallets');
     case 'limits':
@@ -162,6 +175,8 @@ export default function App() {
   const [collections, setCollections] = useState<ProfitCollection[]>([]);
   const [recipients, setRecipients] = useState<RecipientRecord[]>([]);
   const [adjustments, setAdjustments] = useState<ReconciliationAdjustment[]>([]);
+  const [savingsBoxes, setSavingsBoxes] = useState<SavingsBox[]>([]);
+  const [savingsMovements, setSavingsMovements] = useState<SavingsMovement[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
 
@@ -379,6 +394,18 @@ export default function App() {
         setAdjustments([]);
       }
 
+      if (isPageVisibleForUser(activeUser, 'savings')) {
+        tasks.push(
+          api.listSavings().then((r) => {
+            setSavingsBoxes(r.boxes);
+            setSavingsMovements(r.movements);
+          })
+        );
+      } else {
+        setSavingsBoxes([]);
+        setSavingsMovements([]);
+      }
+
       await Promise.all(tasks);
     } catch (err: any) {
       setDataError(err?.message || 'تعذر تحميل البيانات المحاسبية، يرجى إعادة المحاولة.');
@@ -449,6 +476,8 @@ export default function App() {
     setCollections([]);
     setRecipients([]);
     setAdjustments([]);
+    setSavingsBoxes([]);
+    setSavingsMovements([]);
   };
 
   const handlePrintReport = (report: PrintableReportData) => {
@@ -519,6 +548,7 @@ export default function App() {
     { page: 'incoming', label: 'تفاصيل الوارد', icon: ArrowDownLeft, visible: isPageVisibleForUser(user, 'incoming') },
     { page: 'outgoing', label: 'تفاصيل الصادر', icon: ArrowUpRight, visible: isPageVisibleForUser(user, 'outgoing') },
     { page: 'profits', label: 'الأرباح والتحصيل', icon: Coins, visible: isPageVisibleForUser(user, 'profits') },
+    { page: 'savings', label: 'صندوق التوفير', icon: PiggyBank, visible: isPageVisibleForUser(user, 'savings') },
     { page: 'wallets', label: 'المحافظ والحسابات', icon: Wallet, visible: isPageVisibleForUser(user, 'wallets') },
     { page: 'limits', label: 'الحدود', icon: Gauge, visible: isPageVisibleForUser(user, 'limits') },
     { page: 'reconciliation', label: 'المطابقة والتسويات', icon: Scale, visible: isPageVisibleForUser(user, 'reconciliation') },
@@ -857,6 +887,19 @@ export default function App() {
                     canViewTotals={canViewProfitTotals}
                     initialTab={nav.tab}
                     onOpenCollectProfit={() => setShowCollectProfit(true)}
+                    onRefresh={() => loadWorkspaceData(user)}
+                    onPrintReport={handlePrintReport}
+                  />
+                )}
+
+                {nav.page === 'savings' && (
+                  <SavingsView
+                    user={user}
+                    boxes={savingsBoxes}
+                    movements={savingsMovements}
+                    wallets={wallets}
+                    summary={summary}
+                    canViewProfitTotals={canViewProfitTotals}
                     onRefresh={() => loadWorkspaceData(user)}
                     onPrintReport={handlePrintReport}
                   />

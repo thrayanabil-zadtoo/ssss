@@ -1,0 +1,2013 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  Calendar,
+  Download,
+  Lock,
+  Pencil,
+  PiggyBank,
+  Plus,
+  Printer,
+  Search,
+  Sparkles,
+  Target,
+  Trash2,
+  TrendingUp,
+  Unlock,
+  X,
+} from 'lucide-react';
+import { api } from '../lib/api.ts';
+import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
+import {
+  formatPercentFromThousandths,
+  formatPiasters,
+  getCairoNow,
+  parseEgpToPiasters,
+  parsePercentToThousandths,
+} from '../shared/money.ts';
+import { userHasPermission } from '../shared/permissions_client.ts';
+import {
+  SAVINGS_CATEGORY_LABELS,
+  SAVINGS_SOURCE_LABELS,
+  type AuthUser,
+  type DashboardSummary,
+  type SavingsBox,
+  type SavingsBoxCategory,
+  type SavingsMovement,
+  type SavingsMovementType,
+  type SavingsSourceType,
+  type WalletRecord,
+} from '../shared/types.ts';
+
+interface SavingsViewProps {
+  user: AuthUser;
+  boxes: SavingsBox[];
+  movements: SavingsMovement[];
+  wallets: WalletRecord[];
+  summary: DashboardSummary;
+  canViewProfitTotals: boolean;
+  onRefresh: () => void;
+  onPrintReport: (report: PrintableReportData) => void;
+}
+
+function piastersToInput(piasters: number): string {
+  if (!piasters) return '';
+  return piasters % 100 === 0 ? String(piasters / 100) : (piasters / 100).toFixed(2);
+}
+
+function percentThousandthsToInput(thousandths: number): string {
+  if (!thousandths) return '';
+  const whole = Math.floor(thousandths / 1000);
+  const rem = thousandths % 1000;
+  if (rem === 0) return String(whole);
+  return `${whole}.${String(rem).padStart(3, '0').replace(/0+$/, '')}`;
+}
+
+function daysBetweenDates(fromYmd: string, toYmd: string): number {
+  const [fy, fm, fd] = fromYmd.slice(0, 10).split('-').map(Number);
+  const [ty, tm, td] = toYmd.slice(0, 10).split('-').map(Number);
+  if (!fy || !fm || !fd || !ty || !tm || !td) return 0;
+  const start = Date.UTC(fy, fm - 1, fd);
+  const end = Date.UTC(ty, tm - 1, td);
+  return Math.round((end - start) / 86400000);
+}
+
+function addMonthsLabel(monthsAhead: number): string {
+  const now = new Date();
+  const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + monthsAhead, 1));
+  const y = target.getUTCFullYear();
+  const m = String(target.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export const SavingsView: React.FC<SavingsViewProps> = ({
+  user,
+  boxes,
+  movements,
+  wallets,
+  summary,
+  canViewProfitTotals,
+  onRefresh,
+  onPrintReport,
+}) => {
+  const [showArchived, setShowArchived] = useState(false);
+  const [filterBoxId, setFilterBoxId] = useState('all');
+  const [filterType, setFilterType] = useState<'all' | SavingsMovementType>('all');
+  const [filterSource, setFilterSource] = useState<'all' | SavingsSourceType>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [busyLockId, setBusyLockId] = useState<number | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [boxModal, setBoxModal] = useState<{ mode: 'create' | 'edit'; box?: SavingsBox } | null>(null);
+  const [movementModal, setMovementModal] = useState<{
+    mode: 'create' | 'edit';
+    defaultBoxId?: number;
+    defaultType?: SavingsMovementType;
+    defaultSourceType?: SavingsSourceType;
+    defaultAmountPiasters?: number;
+    defaultNotes?: string;
+    movement?: SavingsMovement;
+  } | null>(null);
+  const [showTransferModal, setShowTransferModal] = useState(false);
+  const [deletingBox, setDeletingBox] = useState<SavingsBox | null>(null);
+  const [deletingMovement, setDeletingMovement] = useState<SavingsMovement | null>(null);
+
+  const canManageSavings =
+    user.isSuperAdmin ||
+    Boolean(user.isBranchOwner) ||
+    userHasPermission(user, 'op.profit.collect') ||
+    userHasPermission(user, 'fin.tx.correct') ||
+    userHasPermission(user, 'fin.wallets.manage');
+
+  const todayCairo = getCairoNow().cairoDate;
+  const currentMonthKey = todayCairo.slice(0, 7);
+
+  const boxStatsMap = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        balance: number;
+        totalDeposits: number;
+        totalWithdrawals: number;
+        monthDeposits: number;
+        monthWithdrawals: number;
+        profitDeposits: number;
+        movementCount: number;
+        distinctDepositMonths: number;
+        avgMonthlyDeposit: number;
+      }
+    >();
+
+    const depositMonthsMap = new Map<number, Set<string>>();
+
+    for (const b of boxes) {
+      map.set(b.id, {
+        balance: 0,
+        totalDeposits: 0,
+        totalWithdrawals: 0,
+        monthDeposits: 0,
+        monthWithdrawals: 0,
+        profitDeposits: 0,
+        movementCount: 0,
+        distinctDepositMonths: 0,
+        avgMonthlyDeposit: 0,
+      });
+      depositMonthsMap.set(b.id, new Set());
+    }
+
+    for (const m of movements) {
+      let entry = map.get(m.boxId);
+      if (!entry) {
+        entry = {
+          balance: 0,
+          totalDeposits: 0,
+          totalWithdrawals: 0,
+          monthDeposits: 0,
+          monthWithdrawals: 0,
+          profitDeposits: 0,
+          movementCount: 0,
+          distinctDepositMonths: 0,
+          avgMonthlyDeposit: 0,
+        };
+        map.set(m.boxId, entry);
+        depositMonthsMap.set(m.boxId, new Set());
+      }
+      entry.movementCount += 1;
+      const monthKey = (m.movementDateCairo || '').slice(0, 7);
+      if (m.type === 'deposit') {
+        entry.balance += m.amountPiasters;
+        entry.totalDeposits += m.amountPiasters;
+        if (monthKey === currentMonthKey) entry.monthDeposits += m.amountPiasters;
+        if (m.sourceType === 'profit') entry.profitDeposits += m.amountPiasters;
+        if (monthKey) depositMonthsMap.get(m.boxId)?.add(monthKey);
+      } else {
+        entry.balance -= m.amountPiasters;
+        entry.totalWithdrawals += m.amountPiasters;
+        if (monthKey === currentMonthKey) entry.monthWithdrawals += m.amountPiasters;
+      }
+    }
+
+    for (const [boxId, entry] of map.entries()) {
+      const monthCount = depositMonthsMap.get(boxId)?.size || 0;
+      entry.distinctDepositMonths = monthCount;
+      entry.avgMonthlyDeposit = monthCount > 0 ? Math.round(entry.totalDeposits / monthCount) : 0;
+    }
+
+    return map;
+  }, [boxes, movements, currentMonthKey]);
+
+  const activeBoxes = useMemo(() => boxes.filter((b) => b.isActive), [boxes]);
+  const archivedCount = useMemo(() => boxes.filter((b) => !b.isActive).length, [boxes]);
+  const visibleBoxes = useMemo(
+    () => (showArchived ? boxes : activeBoxes),
+    [showArchived, boxes, activeBoxes]
+  );
+
+  const totals = useMemo(() => {
+    let totalBalance = 0;
+    let totalMonthDeposits = 0;
+    let totalMonthlyPlan = 0;
+    let totalTargets = 0;
+    let totalProgressTowardsTargets = 0;
+
+    for (const b of boxes) {
+      const st = boxStatsMap.get(b.id);
+      const bal = st?.balance || 0;
+      totalBalance += bal;
+      if (b.isActive) {
+        totalMonthDeposits += st?.monthDeposits || 0;
+        totalMonthlyPlan += b.monthlyPlanPiasters || 0;
+        if (b.targetAmountPiasters > 0) {
+          totalTargets += b.targetAmountPiasters;
+          totalProgressTowardsTargets += Math.min(Math.max(bal, 0), b.targetAmountPiasters);
+        }
+      }
+    }
+
+    const overallTargetPercent =
+      totalTargets > 0 ? Math.min(100, Math.round((totalProgressTowardsTargets / totalTargets) * 100)) : 0;
+    const monthlyPlanPercent =
+      totalMonthlyPlan > 0 ? Math.min(100, Math.round((totalMonthDeposits / totalMonthlyPlan) * 100)) : 0;
+
+    return {
+      totalBalance,
+      totalMonthDeposits,
+      totalMonthlyPlan,
+      monthlyPlanPercent,
+      totalTargets,
+      overallTargetPercent,
+    };
+  }, [boxes, boxStatsMap]);
+
+  const profitSuggestions = useMemo(() => {
+    if (!canViewProfitTotals) return [];
+    const collected = Math.max(0, summary.totalProfitCollectedPiasters);
+    return activeBoxes
+      .filter((b) => b.autoPercentThousandths > 0)
+      .map((b) => {
+        const expected = Math.round((collected * b.autoPercentThousandths) / 100000);
+        const alreadySaved = boxStatsMap.get(b.id)?.profitDeposits || 0;
+        const remaining = Math.max(0, expected - alreadySaved);
+        return { box: b, expected, alreadySaved, remaining };
+      });
+  }, [activeBoxes, boxStatsMap, canViewProfitTotals, summary.totalProfitCollectedPiasters]);
+
+  const totalSuggestedRemaining = useMemo(
+    () => profitSuggestions.reduce((acc, s) => acc + s.remaining, 0),
+    [profitSuggestions]
+  );
+
+  const filteredMovements = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return movements.filter((m) => {
+      if (filterBoxId !== 'all' && String(m.boxId) !== filterBoxId) return false;
+      if (filterType !== 'all' && m.type !== filterType) return false;
+      if (filterSource !== 'all' && m.sourceType !== filterSource) return false;
+      if (q) {
+        const hay = `${m.movementCode} ${m.boxName} ${m.walletName} ${m.notes} ${m.createdByUsername}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [movements, filterBoxId, filterType, filterSource, searchQuery]);
+
+  const handleToggleLock = async (box: SavingsBox) => {
+    setActionError(null);
+    setBusyLockId(box.id);
+    try {
+      await api.updateSavingsBox(box.id, { isLocked: !box.isLocked });
+      onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'تعذر تحديث حالة قفل الصندوق.');
+    } finally {
+      setBusyLockId(null);
+    }
+  };
+
+  const exportHeaders = ['رقم الحركة', 'التاريخ', 'الصندوق', 'النوع', 'المصدر', 'المحفظة', 'المبلغ (ج.م)', 'الملاحظات', 'بواسطة'];
+  const buildExportRows = () =>
+    filteredMovements.map((m) => [
+      m.movementCode,
+      m.movementDateCairo,
+      m.boxName,
+      m.type === 'deposit' ? 'إيداع' : 'سحب',
+      SAVINGS_SOURCE_LABELS[m.sourceType],
+      m.walletName || '—',
+      formatPiasters(m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters, false),
+      m.notes || '—',
+      m.createdByUsername,
+    ]);
+
+  return (
+    <div className="space-y-5">
+      {actionError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm text-rose-800 flex items-center justify-between gap-3">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="p-1 hover:bg-rose-100 rounded cursor-pointer"
+            aria-label="إغلاق الرسالة"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Top KPIs */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">إجمالي رصيد التوفير</span>
+            <PiggyBank className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="text-2xl font-bold font-mono-num text-emerald-700 mt-2">
+            {formatPiasters(totals.totalBalance)}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-2">
+            موزّع على <strong className="font-mono-num text-slate-700">{activeBoxes.length}</strong> صناديق نشطة
+            {archivedCount > 0 ? ` · ${archivedCount} مؤرشف` : ''}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">المودَع هذا الشهر</span>
+            <TrendingUp className="w-4 h-4 text-indigo-600" />
+          </div>
+          <div className="text-2xl font-bold font-mono-num text-indigo-700 mt-2">
+            {formatPiasters(totals.totalMonthDeposits)}
+          </div>
+          {totals.totalMonthlyPlan > 0 ? (
+            <div className="mt-2 space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span>من خطة {formatPiasters(totals.totalMonthlyPlan)}</span>
+                <span className="font-mono-num font-semibold text-indigo-700">{totals.monthlyPlanPercent}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className="h-full bg-indigo-600 rounded-full transition-all"
+                  style={{ width: `${totals.monthlyPlanPercent}%` }}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="text-[11px] text-slate-500 mt-2">شهر {currentMonthKey} (بتوقيت القاهرة)</div>
+          )}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">
+              {canViewProfitTotals ? 'المقترح ادخاره من الأرباح' : 'إجمالي الإيداعات'}
+            </span>
+            <Sparkles className="w-4 h-4 text-amber-600" />
+          </div>
+          {canViewProfitTotals ? (
+            <>
+              <div className="text-2xl font-bold font-mono-num text-amber-700 mt-2">
+                {formatPiasters(totalSuggestedRemaining)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-2">
+                {profitSuggestions.length > 0
+                  ? `وفق نسب ${profitSuggestions.length} صندوق من الأرباح المحصلة`
+                  : 'حدّد نسبة ادخار تلقائية لأي صندوق'}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-2xl font-bold font-mono-num text-slate-900 mt-2">
+                {formatPiasters(movements.filter((m) => m.type === 'deposit').reduce((a, m) => a + m.amountPiasters, 0))}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-2">دفتر مستقل عن حسابات التحويلات</div>
+            </>
+          )}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500">إجمالي الأهداف</span>
+            <Target className="w-4 h-4 text-slate-700" />
+          </div>
+          <div className="text-2xl font-bold font-mono-num text-slate-900 mt-2">
+            {totals.totalTargets > 0 ? formatPiasters(totals.totalTargets) : '—'}
+          </div>
+          {totals.totalTargets > 0 ? (
+            <div className="mt-2 space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span>نسبة الإنجاز الكلية</span>
+                <span className="font-mono-num font-semibold text-emerald-700">{totals.overallTargetPercent}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-600 rounded-full transition-all"
+                  style={{ width: `${totals.overallTargetPercent}%` }}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="text-[11px] text-slate-500 mt-2">أضف أهدافاً مالية لمتابعة نسبة الإنجاز</div>
+          )}
+        </div>
+      </div>
+
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {canManageSavings && (
+            <>
+              <button
+                type="button"
+                onClick={() => setBoxModal({ mode: 'create' })}
+                className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>صندوق جديد</span>
+              </button>
+              <button
+                type="button"
+                disabled={activeBoxes.length === 0}
+                onClick={() =>
+                  setMovementModal({
+                    mode: 'create',
+                    defaultBoxId: activeBoxes[0]?.id,
+                    defaultType: 'deposit',
+                    defaultSourceType: 'cash',
+                  })
+                }
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowDownLeft className="w-3.5 h-3.5" />
+                <span>إيداع / سحب</span>
+              </button>
+              {activeBoxes.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setShowTransferModal(true)}
+                  className="px-3.5 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  <span>تحويل بين الصناديق</span>
+                </button>
+              )}
+            </>
+          )}
+          {archivedCount > 0 && (
+            <label className="flex items-center gap-1.5 text-xs text-slate-600 px-2 py-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showArchived}
+                onChange={(e) => setShowArchived(e.target.checked)}
+              />
+              <span>إظهار المؤرشف ({archivedCount})</span>
+            </label>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => exportToExcel('صندوق التوفير', 'tahweelat_savings', exportHeaders, buildExportRows())}
+            className="px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onPrintReport({
+                title: 'تقرير صندوق التوفير والأهداف',
+                subtitle: `دفتر ادخار مستقل · إجمالي الصناديق: ${activeBoxes.length} نشط`,
+                generatedAt: new Date().toLocaleString('ar-EG'),
+                summaryPairs: [
+                  { label: 'إجمالي رصيد التوفير', value: formatPiasters(totals.totalBalance) },
+                  { label: 'المودَع هذا الشهر', value: formatPiasters(totals.totalMonthDeposits) },
+                  { label: 'إجمالي الأهداف', value: totals.totalTargets > 0 ? formatPiasters(totals.totalTargets) : '—' },
+                ],
+                headers: exportHeaders,
+                rows: buildExportRows(),
+              })
+            }
+            className="px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>طباعة / PDF</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Smart Profit Allocation Strip */}
+      {canViewProfitTotals && profitSuggestions.some((s) => s.remaining > 0) && (
+        <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-amber-950 text-sm font-bold">
+              <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>التخصيص المقترح من الأرباح المحصلة ({formatPiasters(summary.totalProfitCollectedPiasters)})</span>
+            </div>
+            <span className="text-xs text-amber-800">قيد مستقل لا يؤثر على أرصدة التحويلات</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {profitSuggestions
+              .filter((s) => s.remaining > 0)
+              .map((s) => (
+                <div
+                  key={s.box.id}
+                  className="bg-white border border-amber-200/80 rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 truncate">
+                      {s.box.name}{' '}
+                      <span className="font-mono-num text-amber-700 font-semibold">
+                        ({formatPercentFromThousandths(s.box.autoPercentThousandths)})
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
+                      المقترح: {formatPiasters(s.remaining)} (تم إدخال {formatPiasters(s.alreadySaved)})
+                    </div>
+                  </div>
+                  {canManageSavings && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMovementModal({
+                          mode: 'create',
+                          defaultBoxId: s.box.id,
+                          defaultType: 'deposit',
+                          defaultSourceType: 'profit',
+                          defaultAmountPiasters: s.remaining,
+                          defaultNotes: `تخصيص ${formatPercentFromThousandths(s.box.autoPercentThousandths)} من الأرباح المحصلة`,
+                        })
+                      }
+                      className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      تحويل المقترح
+                    </button>
+                  )}
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+
+      {/* Savings Boxes Grid */}
+      {visibleBoxes.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+          <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto">
+            <PiggyBank className="w-6 h-6" />
+          </div>
+          <h3 className="text-base font-bold text-slate-900">لا توجد صناديق توفير بعد</h3>
+          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+            أنشئ صناديق مخصصة للطوارئ أو التجهيزات أو الأهداف المالية، مع تتبع نسبة الإنجاز وخطة الادخار الشهرية وقفل
+            الحماية ضد السحب.
+          </p>
+          {canManageSavings && (
+            <button
+              type="button"
+              onClick={() => setBoxModal({ mode: 'create' })}
+              className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>إنشاء أول صندوق توفير</span>
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {visibleBoxes.map((box) => {
+            const st = boxStatsMap.get(box.id) || {
+              balance: 0,
+              totalDeposits: 0,
+              totalWithdrawals: 0,
+              monthDeposits: 0,
+              monthWithdrawals: 0,
+              profitDeposits: 0,
+              movementCount: 0,
+              distinctDepositMonths: 0,
+              avgMonthlyDeposit: 0,
+            };
+            const hasTarget = box.targetAmountPiasters > 0;
+            const progressPct = hasTarget
+              ? Math.min(100, Math.max(0, Math.round((st.balance / box.targetAmountPiasters) * 100)))
+              : 0;
+            const remainingToTarget = hasTarget ? Math.max(0, box.targetAmountPiasters - st.balance) : 0;
+            const reachedTarget = hasTarget && st.balance >= box.targetAmountPiasters;
+
+            const daysLeft = box.targetDate ? daysBetweenDates(todayCairo, box.targetDate) : null;
+            const requiredMonthlyPace =
+              remainingToTarget > 0 && daysLeft !== null && daysLeft > 0
+                ? Math.ceil(remainingToTarget / Math.max(daysLeft / 30, 1))
+                : null;
+            const estMonthsRemaining =
+              remainingToTarget > 0 && st.avgMonthlyDeposit > 0
+                ? Math.ceil(remainingToTarget / st.avgMonthlyDeposit)
+                : null;
+            const monthlyPlanPct =
+              box.monthlyPlanPiasters > 0
+                ? Math.min(100, Math.round((st.monthDeposits / box.monthlyPlanPiasters) * 100))
+                : 0;
+
+            return (
+              <div
+                key={box.id}
+                className={`bg-white border rounded-xl p-5 flex flex-col justify-between gap-4 transition-colors ${
+                  !box.isActive
+                    ? 'border-slate-200 opacity-75'
+                    : box.isLocked
+                    ? 'border-amber-300/80'
+                    : reachedTarget
+                    ? 'border-emerald-300'
+                    : 'border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <div className="space-y-3">
+                  {/* Card Header */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-slate-500">
+                        {SAVINGS_CATEGORY_LABELS[box.category]}
+                        {!box.isActive ? ' · مؤرشف' : ''}
+                      </div>
+                      <h3 className="text-base font-bold text-slate-900 truncate mt-0.5">{box.name}</h3>
+                    </div>
+                    {canManageSavings ? (
+                      <button
+                        type="button"
+                        disabled={busyLockId === box.id}
+                        onClick={() => handleToggleLock(box)}
+                        title={box.isLocked ? 'فك قفل السحب' : 'قفل الصندوق ضد السحب'}
+                        aria-label={box.isLocked ? `فك قفل ${box.name}` : `قفل ${box.name}`}
+                        className={`px-2 py-1 text-[11px] font-medium rounded-lg border flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+                          box.isLocked
+                            ? 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {box.isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                        <span>{box.isLocked ? 'مقفل' : 'مفتوح'}</span>
+                      </button>
+                    ) : box.isLocked ? (
+                      <span className="text-[11px] font-medium text-amber-700 flex items-center gap-1 shrink-0">
+                        <Lock className="w-3 h-3" />
+                        مقفل
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {/* Balance */}
+                  <div>
+                    <div className="text-xs text-slate-500">الرصيد الحالي</div>
+                    <div className="text-2xl font-bold font-mono-num text-slate-900 mt-0.5">
+                      {formatPiasters(st.balance)}
+                    </div>
+                  </div>
+
+                  {/* Target Progress */}
+                  {hasTarget && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-600">
+                          الهدف: <strong className="font-mono-num text-slate-900">{formatPiasters(box.targetAmountPiasters)}</strong>
+                        </span>
+                        <span className={`font-mono-num font-bold ${reachedTarget ? 'text-emerald-700' : 'text-indigo-700'}`}>
+                          {progressPct}%
+                        </span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            reachedTarget ? 'bg-emerald-600' : 'bg-indigo-600'
+                          }`}
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-500">
+                        {reachedTarget ? (
+                          <span className="text-emerald-700 font-semibold">تم الوصول إلى الهدف بنجاح</span>
+                        ) : (
+                          <span>
+                            المتبقي: <strong className="font-mono-num text-slate-700">{formatPiasters(remainingToTarget)}</strong>
+                          </span>
+                        )}
+                        {estMonthsRemaining !== null && !reachedTarget && (
+                          <span className="font-mono-num">
+                            متوقع: {estMonthsRemaining} شهر ({addMonthsLabel(estMonthsRemaining)})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Extra Meta: Target Date, Monthly Plan, Auto Profit % */}
+                  {(box.targetDate || box.monthlyPlanPiasters > 0 || box.autoPercentThousandths > 0) && (
+                    <div className="pt-2.5 border-t border-slate-100 space-y-2 text-[11px] text-slate-600">
+                      {box.targetDate && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1 text-slate-500">
+                            <Calendar className="w-3.5 h-3.5" />
+                            موعد الهدف: <span className="font-mono-num text-slate-700">{box.targetDate}</span>
+                          </span>
+                          {daysLeft !== null && !reachedTarget && (
+                            <span
+                              className={`font-mono-num font-medium ${
+                                daysLeft < 0 ? 'text-rose-700' : daysLeft <= 30 ? 'text-amber-700' : 'text-slate-700'
+                              }`}
+                            >
+                              {daysLeft < 0
+                                ? `تجاوز ${Math.abs(daysLeft)} يوم`
+                                : daysLeft === 0
+                                ? 'اليوم'
+                                : `${daysLeft} يوم`}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {requiredMonthlyPace !== null && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500">الوتيرة المطلوبة للوصول في الموعد:</span>
+                          <span className="font-mono-num font-semibold text-indigo-700">
+                            {formatPiasters(requiredMonthlyPace)} / شهر
+                          </span>
+                        </div>
+                      )}
+                      {box.monthlyPlanPiasters > 0 && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-500">
+                              خطة الشهر: <span className="font-mono-num text-slate-700">{formatPiasters(box.monthlyPlanPiasters)}</span>
+                            </span>
+                            <span className="font-mono-num font-semibold text-slate-700">
+                              {formatPiasters(st.monthDeposits)} ({monthlyPlanPct}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${monthlyPlanPct >= 100 ? 'bg-emerald-500' : 'bg-slate-600'}`}
+                              style={{ width: `${monthlyPlanPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                      {box.autoPercentThousandths > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500">نسبة ادخار من الأرباح المحصلة:</span>
+                          <span className="font-mono-num font-semibold text-amber-700">
+                            {formatPercentFromThousandths(box.autoPercentThousandths)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {box.notes && (
+                    <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">{box.notes}</p>
+                  )}
+                </div>
+
+                {/* Card Actions */}
+                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {canManageSavings && box.isActive && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMovementModal({
+                              mode: 'create',
+                              defaultBoxId: box.id,
+                              defaultType: 'deposit',
+                              defaultSourceType: 'cash',
+                            })
+                          }
+                          className="px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg flex items-center gap-1 cursor-pointer"
+                        >
+                          <ArrowDownLeft className="w-3.5 h-3.5" />
+                          <span>إيداع</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMovementModal({
+                              mode: 'create',
+                              defaultBoxId: box.id,
+                              defaultType: 'withdrawal',
+                              defaultSourceType: 'cash',
+                            })
+                          }
+                          className={`px-2.5 py-1.5 text-xs font-semibold border rounded-lg flex items-center gap-1 cursor-pointer ${
+                            box.isLocked
+                              ? 'text-slate-500 bg-slate-50 border-slate-200 hover:bg-amber-50 hover:text-amber-800 hover:border-amber-200'
+                              : 'text-rose-700 bg-rose-50 hover:bg-rose-100 border-rose-200'
+                          }`}
+                        >
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                          <span>سحب</span>
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setFilterBoxId(String(box.id))}
+                      className="px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                    >
+                      السجل ({st.movementCount})
+                    </button>
+                  </div>
+
+                  {canManageSavings && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setBoxModal({ mode: 'edit', box })}
+                        title="تعديل الصندوق"
+                        aria-label={`تعديل الصندوق ${box.name}`}
+                        className="p-1.5 text-slate-400 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingBox(box)}
+                        title="حذف الصندوق"
+                        aria-label={`حذف الصندوق ${box.name}`}
+                        className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Movements Ledger */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">سجل حركات صندوق التوفير</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              دفتر ادخار مستقل — الإيداع والسحب والتحويل بين الصناديق لا يغيّر أرصدة الوارد أو الصادر أو الأرباح.
+            </p>
+          </div>
+          <span className="text-xs font-mono-num text-slate-500">{filteredMovements.length} حركة</span>
+        </div>
+
+        {/* Filters */}
+        <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="بحث برقم الحركة أو الملاحظات..."
+              className="w-full pr-8 pl-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+            />
+          </div>
+          <select
+            value={filterBoxId}
+            onChange={(e) => setFilterBoxId(e.target.value)}
+            className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+          >
+            <option value="all">كل الصناديق</option>
+            {boxes.map((b) => (
+              <option key={b.id} value={String(b.id)}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={filterType}
+            onChange={(e) => setFilterType(e.target.value as 'all' | SavingsMovementType)}
+            className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+          >
+            <option value="all">إيداع وسحب</option>
+            <option value="deposit">إيداع فقط</option>
+            <option value="withdrawal">سحب فقط</option>
+          </select>
+          <select
+            value={filterSource}
+            onChange={(e) => setFilterSource(e.target.value as 'all' | SavingsSourceType)}
+            className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+          >
+            <option value="all">كل المصادر</option>
+            {(Object.keys(SAVINGS_SOURCE_LABELS) as SavingsSourceType[]).map((src) => (
+              <option key={src} value={src}>
+                {SAVINGS_SOURCE_LABELS[src]}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
+          <table className="w-full text-xs sm:text-sm">
+            <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
+              <tr>
+                <th className="text-right font-medium px-4 py-3">رقم الحركة</th>
+                <th className="text-right font-medium px-4 py-3">التاريخ</th>
+                <th className="text-right font-medium px-4 py-3">الصندوق</th>
+                <th className="text-right font-medium px-4 py-3">النوع</th>
+                <th className="text-right font-medium px-4 py-3">المصدر / المحفظة</th>
+                <th className="text-right font-medium px-4 py-3">المبلغ</th>
+                <th className="text-right font-medium px-4 py-3">الملاحظات</th>
+                <th className="text-right font-medium px-4 py-3">المستخدم</th>
+                {canManageSavings && <th className="text-right font-medium px-4 py-3">إجراءات</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredMovements.length === 0 ? (
+                <tr>
+                  <td colSpan={canManageSavings ? 9 : 8} className="px-4 py-12 text-center text-slate-500">
+                    لا توجد حركات توفير مطابقة للفلتر الحالي.
+                  </td>
+                </tr>
+              ) : (
+                filteredMovements.map((m) => (
+                  <tr key={m.id} className="hover:bg-slate-50">
+                    <td className="px-4 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
+                      {m.movementCode}
+                    </td>
+                    <td className="px-4 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">
+                      {m.movementDateCairo}
+                    </td>
+                    <td className="px-4 py-3 font-medium text-slate-800 whitespace-nowrap">{m.boxName}</td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <span
+                        className={`text-xs font-semibold ${
+                          m.type === 'deposit' ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {m.type === 'deposit' ? 'إيداع' : 'سحب'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-700">
+                      <div>{SAVINGS_SOURCE_LABELS[m.sourceType]}</div>
+                      {m.walletName && <div className="text-slate-500 mt-0.5">{m.walletName}</div>}
+                    </td>
+                    <td
+                      className={`px-4 py-3 font-mono-num font-bold whitespace-nowrap ${
+                        m.type === 'deposit' ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {m.type === 'deposit' ? '+' : '-'}
+                      {formatPiasters(m.amountPiasters)}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600 max-w-xs truncate">{m.notes || '—'}</td>
+                    <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">{m.createdByUsername}</td>
+                    {canManageSavings && (
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setMovementModal({ mode: 'edit', movement: m })}
+                            title="تعديل الحركة"
+                            aria-label={`تعديل الحركة ${m.movementCode}`}
+                            className="p-1.5 text-slate-400 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingMovement(m)}
+                            title="حذف الحركة"
+                            aria-label={`حذف الحركة ${m.movementCode}`}
+                            className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Mobile Cards */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {filteredMovements.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-slate-500">
+              لا توجد حركات توفير مطابقة للفلتر الحالي.
+            </div>
+          ) : (
+            filteredMovements.map((m) => (
+              <div key={m.id} className="p-4 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-mono-num font-bold text-slate-900">{m.movementCode}</div>
+                    <div className="text-xs font-medium text-slate-700 mt-0.5">{m.boxName}</div>
+                  </div>
+                  <div
+                    className={`text-sm font-mono-num font-bold whitespace-nowrap ${
+                      m.type === 'deposit' ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {m.type === 'deposit' ? '+' : '-'}
+                    {formatPiasters(m.amountPiasters)}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span>
+                    {m.type === 'deposit' ? 'إيداع' : 'سحب'} · {SAVINGS_SOURCE_LABELS[m.sourceType]}
+                    {m.walletName ? ` (${m.walletName})` : ''}
+                  </span>
+                  <span className="font-mono-num">{m.movementDateCairo}</span>
+                </div>
+                {m.notes && <div className="text-xs text-slate-600">{m.notes}</div>}
+                {canManageSavings && (
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setMovementModal({ mode: 'edit', movement: m })}
+                      className="px-2.5 py-1 text-xs font-medium text-indigo-700 bg-indigo-50 rounded-lg cursor-pointer"
+                    >
+                      تعديل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingMovement(m)}
+                      className="px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 rounded-lg cursor-pointer"
+                    >
+                      حذف
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      {/* Modals */}
+      {boxModal && (
+        <BoxFormModal
+          mode={boxModal.mode}
+          box={boxModal.box}
+          onClose={() => setBoxModal(null)}
+          onSaved={() => {
+            setBoxModal(null);
+            onRefresh();
+          }}
+        />
+      )}
+
+      {movementModal && (
+        <MovementFormModal
+          mode={movementModal.mode}
+          boxes={boxes}
+          wallets={wallets}
+          boxStatsMap={boxStatsMap}
+          movement={movementModal.movement}
+          defaultBoxId={movementModal.defaultBoxId}
+          defaultType={movementModal.defaultType}
+          defaultSourceType={movementModal.defaultSourceType}
+          defaultAmountPiasters={movementModal.defaultAmountPiasters}
+          defaultNotes={movementModal.defaultNotes}
+          onClose={() => setMovementModal(null)}
+          onSaved={() => {
+            setMovementModal(null);
+            onRefresh();
+          }}
+        />
+      )}
+
+      {showTransferModal && (
+        <TransferBoxesModal
+          boxes={activeBoxes}
+          boxStatsMap={boxStatsMap}
+          onClose={() => setShowTransferModal(false)}
+          onTransferred={() => {
+            setShowTransferModal(false);
+            onRefresh();
+          }}
+        />
+      )}
+
+      {deletingBox && (
+        <DeleteBoxModal
+          box={deletingBox}
+          movementCount={boxStatsMap.get(deletingBox.id)?.movementCount || 0}
+          balance={boxStatsMap.get(deletingBox.id)?.balance || 0}
+          onClose={() => setDeletingBox(null)}
+          onDeleted={() => {
+            if (filterBoxId === String(deletingBox.id)) setFilterBoxId('all');
+            setDeletingBox(null);
+            onRefresh();
+          }}
+        />
+      )}
+
+      {deletingMovement && (
+        <DeleteMovementModal
+          movement={deletingMovement}
+          onClose={() => setDeletingMovement(null)}
+          onDeleted={() => {
+            setDeletingMovement(null);
+            onRefresh();
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+/* ---------------- Box Create/Edit Modal ---------------- */
+
+interface BoxFormModalProps {
+  mode: 'create' | 'edit';
+  box?: SavingsBox;
+  onClose: () => void;
+  onSaved: () => void;
+}
+
+const BoxFormModal: React.FC<BoxFormModalProps> = ({ mode, box, onClose, onSaved }) => {
+  const [name, setName] = useState(box?.name || '');
+  const [category, setCategory] = useState<SavingsBoxCategory>(box?.category || 'goal');
+  const [targetStr, setTargetStr] = useState(box ? piastersToInput(box.targetAmountPiasters) : '');
+  const [targetDate, setTargetDate] = useState(box?.targetDate || '');
+  const [monthlyPlanStr, setMonthlyPlanStr] = useState(box ? piastersToInput(box.monthlyPlanPiasters) : '');
+  const [autoPercentStr, setAutoPercentStr] = useState(box ? percentThousandthsToInput(box.autoPercentThousandths) : '');
+  const [isLocked, setIsLocked] = useState(Boolean(box?.isLocked));
+  const [isActive, setIsActive] = useState(box ? box.isActive : true);
+  const [notes, setNotes] = useState(box?.notes || '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!name.trim()) {
+      setError('يرجى إدخال اسم صندوق التوفير.');
+      return;
+    }
+    const targetAmountPiasters = targetStr.trim() ? parseEgpToPiasters(targetStr) : 0;
+    if (!Number.isFinite(targetAmountPiasters) || targetAmountPiasters < 0) {
+      setError('يرجى إدخال قيمة هدف صحيحة.');
+      return;
+    }
+    const monthlyPlanPiasters = monthlyPlanStr.trim() ? parseEgpToPiasters(monthlyPlanStr) : 0;
+    if (!Number.isFinite(monthlyPlanPiasters) || monthlyPlanPiasters < 0) {
+      setError('يرجى إدخال قيمة خطة شهرية صحيحة.');
+      return;
+    }
+    const autoPercentThousandths = autoPercentStr.trim() ? parsePercentToThousandths(autoPercentStr) : 0;
+    if (!Number.isFinite(autoPercentThousandths) || autoPercentThousandths < 0 || autoPercentThousandths > 100000) {
+      setError('يرجى إدخال نسبة ادخار صحيحة بين 0 و 100%.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      if (mode === 'create') {
+        await api.createSavingsBox({
+          name: name.trim(),
+          category,
+          targetAmountPiasters,
+          targetDate: targetDate.trim(),
+          monthlyPlanPiasters,
+          autoPercentThousandths,
+          isLocked,
+          notes: notes.trim(),
+        });
+      } else if (box) {
+        await api.updateSavingsBox(box.id, {
+          name: name.trim(),
+          category,
+          targetAmountPiasters,
+          targetDate: targetDate.trim(),
+          monthlyPlanPiasters,
+          autoPercentThousandths,
+          isLocked,
+          isActive,
+          notes: notes.trim(),
+        });
+      }
+      onSaved();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حفظ بيانات صندوق التوفير.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" dir="rtl">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <h3 className="text-base font-bold text-slate-900">
+            {mode === 'create' ? 'إنشاء صندوق توفير جديد' : 'تعديل صندوق التوفير'}
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="إغلاق"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {error && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">اسم الصندوق *</label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="مثال: صندوق الطوارئ"
+                required
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">التصنيف</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as SavingsBoxCategory)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                {(Object.keys(SAVINGS_CATEGORY_LABELS) as SavingsBoxCategory[]).map((cat) => (
+                  <option key={cat} value={cat}>
+                    {SAVINGS_CATEGORY_LABELS[cat]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">الهدف المالي (ج.م — اختياري)</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={targetStr}
+                onChange={(e) => setTargetStr(e.target.value)}
+                placeholder="مثال: 50000"
+                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">تاريخ الهدف (اختياري)</label>
+              <input
+                type="date"
+                value={targetDate}
+                onChange={(e) => setTargetDate(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">خطة الادخار الشهرية (ج.م — اختياري)</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={monthlyPlanStr}
+                onChange={(e) => setMonthlyPlanStr(e.target.value)}
+                placeholder="مثال: 3000"
+                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">نسبة مقترحة من الأرباح المحصلة (%)</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={autoPercentStr}
+                onChange={(e) => setAutoPercentStr(e.target.value)}
+                placeholder="مثال: 10"
+                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50/70 border border-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isLocked}
+                onChange={(e) => setIsLocked(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span className="text-xs text-amber-950 leading-relaxed">
+                <strong>قفل الصندوق ضد السحب:</strong> يمنع السحب أو التحويل من هذا الصندوق لحين فك القفل يدوياً.
+              </span>
+            </label>
+
+            {mode === 'edit' && (
+              <label className="flex items-center gap-2 text-xs text-slate-700 px-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isActive}
+                  onChange={(e) => setIsActive(e.target.checked)}
+                />
+                <span>الصندوق نشط (إلغاء التحديد يؤرشف الصندوق ويحفظ سجله)</span>
+              </label>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">ملاحظات</label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+            >
+              إلغاء
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 rounded-lg cursor-pointer"
+            >
+              {saving ? 'جارٍ الحفظ...' : mode === 'create' ? 'إنشاء الصندوق' : 'حفظ التعديلات'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+/* ---------------- Movement Create/Edit Modal ---------------- */
+
+interface MovementFormModalProps {
+  mode: 'create' | 'edit';
+  boxes: SavingsBox[];
+  wallets: WalletRecord[];
+  boxStatsMap: Map<number, { balance: number }>;
+  movement?: SavingsMovement;
+  defaultBoxId?: number;
+  defaultType?: SavingsMovementType;
+  defaultSourceType?: SavingsSourceType;
+  defaultAmountPiasters?: number;
+  defaultNotes?: string;
+  onClose: () => void;
+  onSaved: () => void;
+}
+
+const MovementFormModal: React.FC<MovementFormModalProps> = ({
+  mode,
+  boxes,
+  wallets,
+  boxStatsMap,
+  movement,
+  defaultBoxId,
+  defaultType,
+  defaultSourceType,
+  defaultAmountPiasters,
+  defaultNotes,
+  onClose,
+  onSaved,
+}) => {
+  const selectableBoxes = useMemo(
+    () => boxes.filter((b) => b.isActive || b.id === movement?.boxId || b.id === defaultBoxId),
+    [boxes, movement, defaultBoxId]
+  );
+
+  const [boxId, setBoxId] = useState(
+    String(movement?.boxId ?? defaultBoxId ?? selectableBoxes[0]?.id ?? '')
+  );
+  const [type, setType] = useState<SavingsMovementType>(movement?.type ?? defaultType ?? 'deposit');
+  const [sourceType, setSourceType] = useState<SavingsSourceType>(
+    movement?.sourceType ?? defaultSourceType ?? 'cash'
+  );
+  const [walletId, setWalletId] = useState(
+    movement?.walletId ? String(movement.walletId) : wallets[0] ? String(wallets[0].id) : ''
+  );
+  const [amountStr, setAmountStr] = useState(
+    movement
+      ? piastersToInput(movement.amountPiasters)
+      : defaultAmountPiasters
+      ? piastersToInput(defaultAmountPiasters)
+      : ''
+  );
+  const [movementDateCairo, setMovementDateCairo] = useState(
+    movement?.movementDateCairo || getCairoNow().cairoDisplay
+  );
+  const [notes, setNotes] = useState(movement?.notes ?? defaultNotes ?? '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const selectedBox = boxes.find((b) => String(b.id) === boxId);
+  const selectedBalance = selectedBox ? boxStatsMap.get(selectedBox.id)?.balance || 0 : 0;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const parsedBoxId = Number(boxId);
+    if (!Number.isInteger(parsedBoxId) || parsedBoxId <= 0) {
+      setError('يرجى اختيار الصندوق.');
+      return;
+    }
+    const amountPiasters = parseEgpToPiasters(amountStr);
+    if (!Number.isFinite(amountPiasters) || amountPiasters <= 0) {
+      setError('يرجى إدخال مبلغ صحيح أكبر من صفر.');
+      return;
+    }
+    if (sourceType === 'wallet' && (!walletId || Number(walletId) <= 0)) {
+      setError('يرجى اختيار المحفظة أو الحساب.');
+      return;
+    }
+    if (mode === 'create' && type === 'withdrawal' && selectedBox?.isLocked) {
+      setError('هذا الصندوق مقفل للحماية ضد السحب. يرجى فك القفل أولاً.');
+      return;
+    }
+    if (mode === 'create' && type === 'withdrawal' && amountPiasters > selectedBalance) {
+      setError(`رصيد الصندوق غير كافٍ. المتاح حالياً: ${formatPiasters(selectedBalance)}.`);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const payload = {
+        boxId: parsedBoxId,
+        type,
+        sourceType,
+        walletId: sourceType === 'wallet' ? Number(walletId) : null,
+        amountPiasters,
+        movementDateCairo: movementDateCairo.trim() || getCairoNow().cairoDisplay,
+        notes: notes.trim(),
+      };
+      if (mode === 'create') {
+        await api.createSavingsMovement(payload);
+      } else if (movement) {
+        await api.updateSavingsMovement(movement.id, payload);
+      }
+      onSaved();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حفظ حركة التوفير.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" dir="rtl">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              {mode === 'create' ? 'تسجيل حركة توفير' : 'تعديل حركة توفير'}
+            </h3>
+            {movement && <p className="text-xs font-mono-num text-slate-500 mt-0.5">{movement.movementCode}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="إغلاق"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {error && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
+          )}
+
+          {/* Type toggle */}
+          <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setType('deposit')}
+              className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                type === 'deposit' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              إيداع في الصندوق
+            </button>
+            <button
+              type="button"
+              onClick={() => setType('withdrawal')}
+              className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                type === 'withdrawal' ? 'bg-rose-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              سحب من الصندوق
+            </button>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">الصندوق *</label>
+            <select
+              value={boxId}
+              onChange={(e) => setBoxId(e.target.value)}
+              required
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            >
+              {selectableBoxes.map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  {b.name} ({formatPiasters(boxStatsMap.get(b.id)?.balance || 0)})
+                  {b.isLocked ? ' · مقفل' : ''}
+                </option>
+              ))}
+            </select>
+            {selectedBox && type === 'withdrawal' && selectedBox.isLocked && (
+              <p className="text-[11px] text-amber-700 mt-1 flex items-center gap-1">
+                <Lock className="w-3 h-3 shrink-0" />
+                هذا الصندوق مقفل ضد السحب — فك القفل من بطاقة الصندوق أولاً.
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">المبلغ (ج.م) *</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={amountStr}
+                onChange={(e) => setAmountStr(e.target.value)}
+                placeholder="0"
+                required
+                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">المصدر / الوسيلة</label>
+              <select
+                value={sourceType}
+                onChange={(e) => setSourceType(e.target.value as SavingsSourceType)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                {(Object.keys(SAVINGS_SOURCE_LABELS) as SavingsSourceType[]).map((src) => (
+                  <option key={src} value={src}>
+                    {SAVINGS_SOURCE_LABELS[src]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {sourceType === 'wallet' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">المحفظة أو الحساب (للتوثيق فقط) *</label>
+              <select
+                value={walletId}
+                onChange={(e) => setWalletId(e.target.value)}
+                required
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                {wallets.map((w) => (
+                  <option key={w.id} value={String(w.id)}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">التاريخ والوقت (توقيت القاهرة)</label>
+            <input
+              type="text"
+              value={movementDateCairo}
+              onChange={(e) => setMovementDateCairo(e.target.value)}
+              placeholder="YYYY-MM-DD HH:MM:SS"
+              className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">ملاحظات</label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+            >
+              إلغاء
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className={`px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-60 cursor-pointer ${
+                type === 'deposit' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
+              }`}
+            >
+              {saving ? 'جارٍ الحفظ...' : mode === 'create' ? 'حفظ الحركة' : 'حفظ التعديلات'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+/* ---------------- Transfer Between Boxes Modal ---------------- */
+
+interface TransferBoxesModalProps {
+  boxes: SavingsBox[];
+  boxStatsMap: Map<number, { balance: number }>;
+  onClose: () => void;
+  onTransferred: () => void;
+}
+
+const TransferBoxesModal: React.FC<TransferBoxesModalProps> = ({
+  boxes,
+  boxStatsMap,
+  onClose,
+  onTransferred,
+}) => {
+  const [fromBoxId, setFromBoxId] = useState(String(boxes[0]?.id ?? ''));
+  const [toBoxId, setToBoxId] = useState(String(boxes[1]?.id ?? ''));
+  const [amountStr, setAmountStr] = useState('');
+  const [movementDateCairo, setMovementDateCairo] = useState(getCairoNow().cairoDisplay);
+  const [notes, setNotes] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const fromBox = boxes.find((b) => String(b.id) === fromBoxId);
+  const fromBalance = fromBox ? boxStatsMap.get(fromBox.id)?.balance || 0 : 0;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!fromBoxId || !toBoxId || fromBoxId === toBoxId) {
+      setError('يرجى اختيار صندوقين مختلفين للتحويل.');
+      return;
+    }
+    const amountPiasters = parseEgpToPiasters(amountStr);
+    if (!Number.isFinite(amountPiasters) || amountPiasters <= 0) {
+      setError('يرجى إدخال مبلغ تحويل صحيح أكبر من صفر.');
+      return;
+    }
+    if (fromBox?.isLocked) {
+      setError('الصندوق المحوَّل منه مقفل ضد السحب. يرجى فك القفل أولاً.');
+      return;
+    }
+    if (amountPiasters > fromBalance) {
+      setError(`رصيد الصندوق المحوَّل منه غير كافٍ. المتاح: ${formatPiasters(fromBalance)}.`);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await api.transferBetweenSavingsBoxes({
+        fromBoxId: Number(fromBoxId),
+        toBoxId: Number(toBoxId),
+        amountPiasters,
+        movementDateCairo: movementDateCairo.trim() || getCairoNow().cairoDisplay,
+        notes: notes.trim(),
+      });
+      onTransferred();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تنفيذ التحويل بين الصناديق.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" dir="rtl">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-indigo-700">
+            <ArrowLeftRight className="w-4 h-4 shrink-0" />
+            <h3 className="text-base font-bold text-slate-900">تحويل بين صناديق التوفير</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="إغلاق"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {error && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">من صندوق *</label>
+            <select
+              value={fromBoxId}
+              onChange={(e) => setFromBoxId(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            >
+              {boxes.map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  {b.name} ({formatPiasters(boxStatsMap.get(b.id)?.balance || 0)})
+                  {b.isLocked ? ' · مقفل' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">إلى صندوق *</label>
+            <select
+              value={toBoxId}
+              onChange={(e) => setToBoxId(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            >
+              {boxes.map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  {b.name} ({formatPiasters(boxStatsMap.get(b.id)?.balance || 0)})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">المبلغ (ج.م) *</label>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={amountStr}
+              onChange={(e) => setAmountStr(e.target.value)}
+              required
+              className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">التاريخ والوقت</label>
+            <input
+              type="text"
+              value={movementDateCairo}
+              onChange={(e) => setMovementDateCairo(e.target.value)}
+              className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">ملاحظات</label>
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="مثال: إعادة توزيع الادخار"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+            >
+              إلغاء
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-lg cursor-pointer"
+            >
+              {saving ? 'جارٍ التحويل...' : 'تنفيذ التحويل'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+/* ---------------- Delete Box Modal ---------------- */
+
+interface DeleteBoxModalProps {
+  box: SavingsBox;
+  movementCount: number;
+  balance: number;
+  onClose: () => void;
+  onDeleted: () => void;
+}
+
+const DeleteBoxModal: React.FC<DeleteBoxModalProps> = ({
+  box,
+  movementCount,
+  balance,
+  onClose,
+  onDeleted,
+}) => {
+  const [deleteMovements, setDeleteMovements] = useState(movementCount > 0);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleDelete = async () => {
+    setError(null);
+    setDeleting(true);
+    try {
+      await api.deleteSavingsBox(box.id, deleteMovements);
+      onDeleted();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حذف الصندوق.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" dir="rtl">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-rose-700">
+            <Trash2 className="w-4 h-4 shrink-0" />
+            <h3 className="text-base font-bold">تأكيد حذف صندوق التوفير</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="إغلاق"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {error && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
+          )}
+
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">اسم الصندوق:</span>
+              <span className="font-bold text-slate-900">{box.name}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">الرصيد الحالي:</span>
+              <span className="font-mono-num font-bold text-emerald-700">{formatPiasters(balance)}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">عدد الحركات:</span>
+              <span className="font-mono-num text-slate-800">{movementCount}</span>
+            </div>
+          </div>
+
+          {movementCount > 0 && (
+            <label className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50 border border-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deleteMovements}
+                onChange={(e) => setDeleteMovements(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span className="text-xs text-amber-950 leading-relaxed">
+                حذف جميع الحركات المرتبطة بهذا الصندوق ({movementCount} حركة) نهائياً.
+              </span>
+            </label>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={deleting}
+              className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+            >
+              تراجع
+            </button>
+            <button
+              type="button"
+              onClick={handleDelete}
+              disabled={deleting}
+              className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 rounded-lg cursor-pointer"
+            >
+              {deleting ? 'جارٍ الحذف...' : 'تأكيد الحذف'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------------- Delete Movement Modal ---------------- */
+
+interface DeleteMovementModalProps {
+  movement: SavingsMovement;
+  onClose: () => void;
+  onDeleted: () => void;
+}
+
+const DeleteMovementModal: React.FC<DeleteMovementModalProps> = ({ movement, onClose, onDeleted }) => {
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleDelete = async () => {
+    setError(null);
+    setDeleting(true);
+    try {
+      await api.deleteSavingsMovement(movement.id);
+      onDeleted();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حذف حركة التوفير.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50" dir="rtl">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-rose-700">
+            <Trash2 className="w-4 h-4 shrink-0" />
+            <h3 className="text-base font-bold">تأكيد حذف حركة التوفير</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="إغلاق"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {error && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
+          )}
+
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">رقم الحركة:</span>
+              <span className="font-mono-num font-bold text-slate-900">{movement.movementCode}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">الصندوق:</span>
+              <span className="font-medium text-slate-800">{movement.boxName}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">النوع والمبلغ:</span>
+              <span
+                className={`font-mono-num font-bold ${
+                  movement.type === 'deposit' ? 'text-emerald-700' : 'text-rose-700'
+                }`}
+              >
+                {movement.type === 'deposit' ? 'إيداع +' : 'سحب -'}
+                {formatPiasters(movement.amountPiasters)}
+              </span>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-600 leading-relaxed">
+            سيُعاد احتساب رصيد صندوق التوفير ونسب الإنجاز تلقائياً بعد حذف هذه الحركة.
+          </p>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={deleting}
+              className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+            >
+              تراجع
+            </button>
+            <button
+              type="button"
+              onClick={handleDelete}
+              disabled={deleting}
+              className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 rounded-lg cursor-pointer"
+            >
+              {deleting ? 'جارٍ الحذف...' : 'تأكيد الحذف'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

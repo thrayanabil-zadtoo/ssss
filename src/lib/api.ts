@@ -12,6 +12,11 @@ import type {
   ProfitMethod,
   RecipientRecord,
   ReconciliationAdjustment,
+  SavingsBox,
+  SavingsBoxCategory,
+  SavingsMovement,
+  SavingsMovementType,
+  SavingsSourceType,
   TransferChannel,
   WalletRecord,
   WalletType,
@@ -168,6 +173,79 @@ export const api = {
     notes?: string;
     collectedAtCairo?: string;
   }) => firestoreApi.collectProfit(activeWorkspaceId, body),
+  updateProfitCollection: (
+    id: number,
+    body: {
+      amountPiasters: number;
+      walletId: number;
+      collectionMethod: string;
+      referenceNumber?: string;
+      notes?: string;
+      collectedAtCairo: string;
+      reason?: string;
+    }
+  ) => firestoreApi.updateProfitCollection(activeWorkspaceId, id, body),
+  deleteProfitCollection: (id: number, reason?: string) =>
+    firestoreApi.deleteProfitCollection(activeWorkspaceId, id, reason),
+
+  listSavings: (): Promise<{ boxes: SavingsBox[]; movements: SavingsMovement[] }> =>
+    firestoreApi.listSavings(activeWorkspaceId),
+  createSavingsBox: (body: {
+    name: string;
+    category: SavingsBoxCategory;
+    targetAmountPiasters: number;
+    targetDate?: string;
+    monthlyPlanPiasters?: number;
+    autoPercentThousandths?: number;
+    isLocked?: boolean;
+    notes?: string;
+  }) => firestoreApi.createSavingsBox(activeWorkspaceId, body),
+  updateSavingsBox: (
+    id: number,
+    body: {
+      name?: string;
+      category?: SavingsBoxCategory;
+      targetAmountPiasters?: number;
+      targetDate?: string;
+      monthlyPlanPiasters?: number;
+      autoPercentThousandths?: number;
+      isLocked?: boolean;
+      notes?: string;
+      isActive?: boolean;
+    }
+  ) => firestoreApi.updateSavingsBox(activeWorkspaceId, id, body),
+  deleteSavingsBox: (id: number, deleteMovements = false) =>
+    firestoreApi.deleteSavingsBox(activeWorkspaceId, id, deleteMovements),
+  createSavingsMovement: (body: {
+    boxId: number;
+    type: SavingsMovementType;
+    sourceType: SavingsSourceType;
+    walletId?: number | null;
+    amountPiasters: number;
+    movementDateCairo?: string;
+    notes?: string;
+  }) => firestoreApi.createSavingsMovement(activeWorkspaceId, body),
+  updateSavingsMovement: (
+    id: number,
+    body: {
+      boxId?: number;
+      type?: SavingsMovementType;
+      sourceType?: SavingsSourceType;
+      walletId?: number | null;
+      amountPiasters: number;
+      movementDateCairo: string;
+      notes?: string;
+    }
+  ) => firestoreApi.updateSavingsMovement(activeWorkspaceId, id, body),
+  deleteSavingsMovement: (id: number) =>
+    firestoreApi.deleteSavingsMovement(activeWorkspaceId, id),
+  transferBetweenSavingsBoxes: (body: {
+    fromBoxId: number;
+    toBoxId: number;
+    amountPiasters: number;
+    movementDateCairo?: string;
+    notes?: string;
+  }) => firestoreApi.transferBetweenSavingsBoxes(activeWorkspaceId, body),
 
   listWallets: (): Promise<{ wallets: WalletRecord[] }> => firestoreApi.listWallets(activeWorkspaceId),
   createWallet: (body: {
