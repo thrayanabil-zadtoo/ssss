@@ -4,7 +4,6 @@ import type { PrintableReportData } from '../lib/exportUtils.ts';
 import {
   computeDirectionLimitReport,
   computeWalletNumberNetBalances,
-  type DirectionLimitReport,
   type LimitChannel,
   type LimitDirection,
   type LimitStatus,
@@ -30,96 +29,6 @@ interface LimitsViewProps {
   initialDirection?: LimitDirection;
   onRefresh: () => void;
   onPrintReport: (report: PrintableReportData) => void;
-}
-
-interface UsedDirectionStats {
-  usedWallets: WalletLimitSummary[];
-  cappedCount: number;
-  unlimitedCount: number;
-  vodafoneCount: number;
-  instapayCount: number;
-  warningCount: number;
-  exceededCount: number;
-  todayTxCount: number;
-  cappedDailyLimit: number;
-  cappedDailyUsed: number;
-  cappedDailyRemaining: number;
-  cappedDailyPercent: number;
-  unlimitedDailyUsed: number;
-  cappedMonthlyLimit: number;
-  cappedMonthlyUsed: number;
-  cappedMonthlyRemaining: number;
-  cappedMonthlyPercent: number;
-  unlimitedMonthlyUsed: number;
-}
-
-function summarizeUsedWallets(report: DirectionLimitReport): UsedDirectionStats {
-  const usedWallets = report.wallets.filter((w) => w.monthCount > 0);
-  let cappedCount = 0;
-  let unlimitedCount = 0;
-  let vodafoneCount = 0;
-  let instapayCount = 0;
-  let warningCount = 0;
-  let exceededCount = 0;
-  let todayTxCount = 0;
-  let cappedDailyLimit = 0;
-  let cappedDailyUsed = 0;
-  let cappedDailyRemaining = 0;
-  let unlimitedDailyUsed = 0;
-  let cappedMonthlyLimit = 0;
-  let cappedMonthlyUsed = 0;
-  let cappedMonthlyRemaining = 0;
-  let unlimitedMonthlyUsed = 0;
-
-  for (const w of usedWallets) {
-    if (w.channel === 'vodafone_cash') vodafoneCount += 1;
-    else instapayCount += 1;
-    if (w.status === 'warning') warningCount += 1;
-    if (w.status === 'exceeded') exceededCount += 1;
-    todayTxCount += w.todayCount;
-
-    if (w.isUnlimited) {
-      unlimitedCount += 1;
-      unlimitedDailyUsed += w.dailyUsedPiasters;
-      unlimitedMonthlyUsed += w.monthlyUsedPiasters;
-    } else {
-      cappedCount += 1;
-      if (w.dailyLimitPiasters !== null && w.dailyRemainingPiasters !== null) {
-        cappedDailyLimit += w.dailyLimitPiasters;
-        cappedDailyUsed += w.dailyUsedPiasters;
-        cappedDailyRemaining += w.dailyRemainingPiasters;
-      }
-      if (w.monthlyLimitPiasters !== null && w.monthlyRemainingPiasters !== null) {
-        cappedMonthlyLimit += w.monthlyLimitPiasters;
-        cappedMonthlyUsed += w.monthlyUsedPiasters;
-        cappedMonthlyRemaining += w.monthlyRemainingPiasters;
-      }
-    }
-  }
-
-  const pct = (used: number, limit: number) =>
-    limit > 0 ? Math.max(0, Math.round((used / limit) * 1000) / 10) : 0;
-
-  return {
-    usedWallets,
-    cappedCount,
-    unlimitedCount,
-    vodafoneCount,
-    instapayCount,
-    warningCount,
-    exceededCount,
-    todayTxCount,
-    cappedDailyLimit,
-    cappedDailyUsed,
-    cappedDailyRemaining,
-    cappedDailyPercent: pct(cappedDailyUsed, cappedDailyLimit),
-    unlimitedDailyUsed,
-    cappedMonthlyLimit,
-    cappedMonthlyUsed,
-    cappedMonthlyRemaining,
-    cappedMonthlyPercent: pct(cappedMonthlyUsed, cappedMonthlyLimit),
-    unlimitedMonthlyUsed,
-  };
 }
 
 function barFillClass(percent: number): string {
@@ -176,47 +85,43 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
   const effectiveDate = targetDate || todayCairo;
   const isToday = effectiveDate === todayCairo;
 
-  const sendStats = useMemo(
+  const sendWallets = useMemo(
     () =>
       canViewOutgoing
-        ? summarizeUsedWallets(
-            computeDirectionLimitReport({
-              direction: 'send',
-              incoming: [],
-              outgoing,
-              wallets,
-              targetDateCairo: effectiveDate,
-              channelFilter: 'all',
-            })
-          )
+        ? computeDirectionLimitReport({
+            direction: 'send',
+            incoming: [],
+            outgoing,
+            wallets,
+            targetDateCairo: effectiveDate,
+            channelFilter: 'all',
+          }).wallets.filter((w) => w.monthCount > 0)
         : null,
     [canViewOutgoing, outgoing, wallets, effectiveDate]
   );
 
-  const receiveStats = useMemo(
+  const receiveWallets = useMemo(
     () =>
       canViewIncoming
-        ? summarizeUsedWallets(
-            computeDirectionLimitReport({
-              direction: 'receive',
-              incoming,
-              outgoing: [],
-              wallets,
-              targetDateCairo: effectiveDate,
-              channelFilter: 'all',
-            })
-          )
+        ? computeDirectionLimitReport({
+            direction: 'receive',
+            incoming,
+            outgoing: [],
+            wallets,
+            targetDateCairo: effectiveDate,
+            channelFilter: 'all',
+          }).wallets.filter((w) => w.monthCount > 0)
         : null,
     [canViewIncoming, incoming, wallets, effectiveDate]
   );
 
-  const activeStats = direction === 'send' ? sendStats : receiveStats;
+  const activeWallets = direction === 'send' ? sendWallets : receiveWallets;
 
   const normalizedQuery = search.trim().toLowerCase();
 
   const visibleWallets = useMemo(() => {
-    if (!activeStats) return [];
-    return activeStats.usedWallets.filter((w) => {
+    if (!activeWallets) return [];
+    return activeWallets.filter((w) => {
       if (channelFilter !== 'all' && w.channel !== channelFilter) return false;
       if (!normalizedQuery) return true;
       const hay = [
@@ -229,7 +134,7 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
         .toLowerCase();
       return hay.includes(normalizedQuery);
     });
-  }, [activeStats, channelFilter, normalizedQuery]);
+  }, [activeWallets, channelFilter, normalizedQuery]);
 
   const netBalances = useMemo(
     () =>
@@ -273,150 +178,6 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
 
   const isSend = direction === 'send';
   const usedLabel = isSend ? 'أُرسل' : 'استُقبل';
-
-  const renderDirectionBox = (dir: LimitDirection, stats: UsedDirectionStats) => {
-    const active = direction === dir;
-    const isSendBox = dir === 'send';
-    const Icon = isSendBox ? ArrowUpRight : ArrowDownLeft;
-    const activeBorder = isSendBox
-      ? 'border-rose-600 ring-1 ring-rose-600/15'
-      : 'border-emerald-600 ring-1 ring-emerald-600/15';
-    const iconBg = active
-      ? isSendBox
-        ? 'bg-rose-600 text-white'
-        : 'bg-emerald-600 text-white'
-      : 'bg-slate-100 text-slate-700';
-    const accentText = isSendBox ? 'text-rose-700' : 'text-emerald-700';
-
-    const hasCapped = stats.cappedCount > 0;
-    const hasUnlimited = stats.unlimitedCount > 0;
-    const onlyUnlimited = !hasCapped && hasUnlimited;
-    const totalUsedCount = stats.usedWallets.length;
-
-    const metaParts: string[] = [];
-    if (totalUsedCount === 0) {
-      metaParts.push('لا توجد أرقام مستخدمة');
-    } else {
-      if (stats.vodafoneCount > 0) metaParts.push(`${stats.vodafoneCount} فودافون كاش`);
-      if (stats.instapayCount > 0) {
-        metaParts.push(isSendBox ? `${stats.instapayCount} إنستاباي` : `${stats.instapayCount} إنستاباي (مفتوح)`);
-      }
-      metaParts.push(`${stats.todayTxCount} ${isToday ? 'اليوم' : 'في التاريخ'}`);
-    }
-
-    return (
-      <button
-        type="button"
-        onClick={() => setDirection(dir)}
-        aria-pressed={active}
-        className={`w-full text-right rounded-xl border bg-white p-5 sm:p-6 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/30 ${
-          active ? activeBorder : 'border-slate-200 hover:border-slate-300'
-        }`}
-      >
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className={`w-11 h-11 rounded-lg flex items-center justify-center shrink-0 transition-colors ${iconBg}`}>
-              <Icon className="w-5 h-5" />
-            </div>
-            <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 leading-tight">
-              {isSendBox ? 'حد الإرسال' : 'حد الاستقبال'}
-            </h2>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0" aria-hidden="true">
-            <ChannelBrandIcon channel="vodafone_cash" size="sm" framed />
-            <ChannelBrandIcon channel="instapay" size="sm" framed />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-5 pt-4 border-t border-slate-100">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-500">{isToday ? 'اليومي' : effectiveDate}</span>
-              {hasCapped && <span className="font-mono-num text-slate-500">{stats.cappedDailyPercent}%</span>}
-              {onlyUnlimited && <span className="text-teal-700 font-medium">مفتوح</span>}
-            </div>
-            <div
-              className={`font-mono-num text-lg sm:text-xl font-bold ${
-                onlyUnlimited
-                  ? 'text-teal-700'
-                  : !hasCapped
-                  ? 'text-slate-400'
-                  : stats.cappedDailyRemaining < 0
-                  ? 'text-rose-700'
-                  : accentText
-              }`}
-            >
-              {onlyUnlimited ? 'مفتوح' : hasCapped ? formatPiasters(stats.cappedDailyRemaining) : '—'}
-            </div>
-            <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-              {onlyUnlimited ? (
-                <div className="h-full w-full rounded-full bg-teal-100" />
-              ) : (
-                <div
-                  className={`h-full rounded-full transition-all ${barFillClass(stats.cappedDailyPercent)}`}
-                  style={{ width: clampBarWidth(hasCapped ? stats.cappedDailyPercent : 0) }}
-                />
-              )}
-            </div>
-            <div className="text-[11px] text-slate-500 font-mono-num">
-              {onlyUnlimited
-                ? `${isSendBox ? 'أُرسل' : 'استُقبل'}: ${formatPiasters(stats.unlimitedDailyUsed)}`
-                : hasCapped
-                ? `${isSendBox ? 'أُرسل' : 'استُقبل'}: ${formatPiasters(stats.cappedDailyUsed)} / ${formatPiasters(stats.cappedDailyLimit)}`
-                : '—'}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-500">الشهري</span>
-              {hasCapped && <span className="font-mono-num text-slate-500">{stats.cappedMonthlyPercent}%</span>}
-              {onlyUnlimited && <span className="text-teal-700 font-medium">مفتوح</span>}
-            </div>
-            <div
-              className={`font-mono-num text-lg sm:text-xl font-bold ${
-                onlyUnlimited
-                  ? 'text-teal-700'
-                  : !hasCapped
-                  ? 'text-slate-400'
-                  : stats.cappedMonthlyRemaining < 0
-                  ? 'text-rose-700'
-                  : 'text-slate-900'
-              }`}
-            >
-              {onlyUnlimited ? 'مفتوح' : hasCapped ? formatPiasters(stats.cappedMonthlyRemaining) : '—'}
-            </div>
-            <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-              {onlyUnlimited ? (
-                <div className="h-full w-full rounded-full bg-teal-100" />
-              ) : (
-                <div
-                  className={`h-full rounded-full transition-all ${barFillClass(stats.cappedMonthlyPercent)}`}
-                  style={{ width: clampBarWidth(hasCapped ? stats.cappedMonthlyPercent : 0) }}
-                />
-              )}
-            </div>
-            <div className="text-[11px] text-slate-500 font-mono-num">
-              {onlyUnlimited
-                ? `${isSendBox ? 'أُرسل' : 'استُقبل'}: ${formatPiasters(stats.unlimitedMonthlyUsed)}`
-                : hasCapped
-                ? `${isSendBox ? 'أُرسل' : 'استُقبل'}: ${formatPiasters(stats.cappedMonthlyUsed)} / ${formatPiasters(stats.cappedMonthlyLimit)}`
-                : '—'}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 mt-4 pt-3 border-t border-slate-100 text-xs text-slate-500">
-          <span>{metaParts.join(' · ')}</span>
-          {stats.exceededCount > 0 ? (
-            <span className="text-rose-700 font-semibold">{stats.exceededCount} تجاوزت الحد</span>
-          ) : stats.warningCount > 0 ? (
-            <span className="text-amber-700 font-semibold">{stats.warningCount} قريبة من الحد</span>
-          ) : null}
-        </div>
-      </button>
-    );
-  };
 
   const renderWalletCard = (w: WalletLimitSummary) => {
     const statusInfo = statusTextInfo(w.status);
@@ -617,11 +378,45 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Top Two Boxes: Sending & Receiving Limits */}
-      <div className={`grid grid-cols-1 ${sendStats && receiveStats ? 'md:grid-cols-2' : ''} gap-4`}>
-        {sendStats && renderDirectionBox('send', sendStats)}
-        {receiveStats && renderDirectionBox('receive', receiveStats)}
-      </div>
+      {/* Direction Switcher (per-number view, no aggregated totals) */}
+      {sendWallets && receiveWallets && (
+        <div className="grid grid-cols-2 gap-2 p-1.5 bg-white border border-slate-200 rounded-xl" role="tablist" aria-label="اتجاه الحدود">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={direction === 'send'}
+            onClick={() => setDirection('send')}
+            className={`py-2.5 px-4 text-xs sm:text-sm font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 ${
+              direction === 'send'
+                ? 'bg-rose-600 text-white shadow-sm'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <ArrowUpRight className="w-4 h-4 shrink-0" />
+            <span>حد الإرسال لكل رقم</span>
+            <span className={`font-mono-num text-xs ${direction === 'send' ? 'text-rose-100' : 'text-slate-500'}`}>
+              ({sendWallets.length})
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={direction === 'receive'}
+            onClick={() => setDirection('receive')}
+            className={`py-2.5 px-4 text-xs sm:text-sm font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 ${
+              direction === 'receive'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <ArrowDownLeft className="w-4 h-4 shrink-0" />
+            <span>حد الاستقبال لكل رقم</span>
+            <span className={`font-mono-num text-xs ${direction === 'receive' ? 'text-emerald-100' : 'text-slate-500'}`}>
+              ({receiveWallets.length})
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Compact Filters */}
       <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center gap-3">
