@@ -305,18 +305,32 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
     ? Number(summary.totalSavingsDeductedFromProfitPiasters ?? totals.totalDeductedFromMovements)
     : totals.totalDeductedFromMovements;
 
-  const grossProfitSuggestions = useMemo(() => {
+  const originalProfitAfterBankFeesPiasters = useMemo(
+    () =>
+      Math.max(
+        0,
+        summary.grossProfitDuePiasters -
+          summary.totalIncomingBankFeesPiasters -
+          summary.totalOutgoingBankFeesFromProfitPiasters
+      ),
+    [
+      summary.grossProfitDuePiasters,
+      summary.totalIncomingBankFeesPiasters,
+      summary.totalOutgoingBankFeesFromProfitPiasters,
+    ]
+  );
+
+  const netProfitSuggestions = useMemo(() => {
     if (!canViewProfitTotals) return [];
-    const grossOriginal = Math.max(0, summary.grossProfitDuePiasters);
     return activeBoxes
       .filter((b) => resolveAutoMode(b) === 'percent' && b.autoPercentThousandths > 0)
       .map((b) => {
-        const expected = Math.round((grossOriginal * b.autoPercentThousandths) / 100000);
+        const expected = Math.round((originalProfitAfterBankFeesPiasters * b.autoPercentThousandths) / 100000);
         const alreadyAuto = Math.max(0, boxStatsMap.get(b.id)?.autoAllocatedFromProfit || 0);
         const remainingDelta = Math.max(0, expected - alreadyAuto);
         return { box: b, expected, alreadyAuto, remainingDelta };
       });
-  }, [activeBoxes, boxStatsMap, canViewProfitTotals, summary.grossProfitDuePiasters]);
+  }, [activeBoxes, boxStatsMap, canViewProfitTotals, originalProfitAfterBankFeesPiasters]);
 
   const filteredMovements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -497,7 +511,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
           </div>
           <div className="text-[11px] text-slate-500 mt-2 font-mono-num">
             {canViewProfitTotals
-              ? `من إجمالي الربح الأصلي: ${formatPiasters(summary.grossProfitDuePiasters)}`
+              ? `من الربح بعد عمولات البنك وقبل السحب: ${formatPiasters(originalProfitAfterBankFeesPiasters)}`
               : 'مجموع الحركات المخصومة من الأرباح'}
           </div>
         </div>
@@ -646,20 +660,20 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
         </div>
       </div>
 
-      {/* Retroactive Gross Profit Allocation Strip */}
-      {canViewProfitTotals && grossProfitSuggestions.some((s) => s.remainingDelta > 0) && (
+      {/* Retroactive Profit After Bank Fees Allocation Strip */}
+      {canViewProfitTotals && netProfitSuggestions.some((s) => s.remainingDelta > 0) && (
         <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-amber-950 text-sm font-bold">
               <History className="w-4 h-4 text-amber-600 shrink-0" />
               <span>
-                فروق مستحقة بأثر رجعي من الأرباح الأصلية قبل السحب ({formatPiasters(summary.grossProfitDuePiasters)})
+                فروق مستحقة بأثر رجعي من الربح بعد عمولات البنك وقبل السحب ({formatPiasters(originalProfitAfterBankFeesPiasters)})
               </span>
             </div>
-            <span className="text-xs text-amber-800">تُخصم مباشرة من الأرباح وتُضاف للتوفير</span>
+            <span className="text-xs text-amber-800">لا يُحتسب أي سحب أرباح ضمن الأساس</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {grossProfitSuggestions
+            {netProfitSuggestions
               .filter((s) => s.remainingDelta > 0)
               .map((s) => (
                 <div
@@ -904,7 +918,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                               <span>
                                 {busyRetroId === box.id
                                   ? 'جارٍ الحساب والتطبيق...'
-                                  : 'تطبيق النسبة بأثر رجعي من الربح الأصلي'}
+                                  : 'تطبيق النسبة بأثر رجعي من الربح بعد العمولات'}
                               </span>
                             </button>
                           )}
@@ -1297,7 +1311,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
         <BoxFormModal
           mode={boxModal.mode}
           box={boxModal.box}
-          grossProfitDuePiasters={summary.grossProfitDuePiasters}
+          grossProfitDuePiasters={originalProfitAfterBankFeesPiasters}
           canViewProfitTotals={canViewProfitTotals}
           onClose={() => setBoxModal(null)}
           onSaved={(msg) => {
@@ -1685,11 +1699,11 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({
                       className="mt-0.5"
                     />
                     <span className="text-[11px] text-slate-800 leading-relaxed">
-                      <strong>تطبيق النسبة بأثر رجعي على الأرباح السابقة</strong> (تُحتسب من الربح الأصلي قبل أي سحب أو
-                      تحصيل أرباح وتُضاف مباشرة إلى هذا الصندوق).
+                      <strong>تطبيق النسبة بأثر رجعي على الأرباح السابقة</strong> (تُحتسب من صندوق الربح بعد خصم
+                      عمولات البنك ودون النظر إلى عمليات السحب أو التحصيل).
                       {previewRetroAmount > 0 && (
                         <span className="block font-mono-num text-amber-700 font-semibold mt-0.5">
-                          إجمالي النسبة من الأصل الحالي ({formatPiasters(grossProfitDuePiasters)}):{' '}
+                          إجمالي النسبة من الربح بعد العمولات ({formatPiasters(grossProfitDuePiasters)}):{' '}
                           {formatPiasters(previewRetroAmount)}
                         </span>
                       )}
@@ -2006,7 +2020,7 @@ const MovementFormModal: React.FC<MovementFormModalProps> = ({
               <strong>{type === 'deposit' ? 'خصم هذا المبلغ من الأرباح' : 'إرجاع هذا المبلغ إلى الأرباح'}</strong>
               <span className="block text-[11px] text-amber-900/90 mt-0.5">
                 {type === 'deposit'
-                  ? 'سيُخصم هذا المبلغ من صافي الربح المستحق وغير المحصل تلقائياً (يمكن إضافته أكثر من مرة يومياً وتعديله أو حذفه لاحقاً).'
+                  ? 'سيُخصم هذا المبلغ من صندوق الربح بعد خصم عمولات البنك ودون النظر لعمليات السحب (يمكن إضافته أكثر من مرة يومياً وتعديله أو حذفه لاحقاً).'
                   : 'سيُعاد هذا المبلغ إلى الأرباح المستحقة عند سحبه من الصندوق.'}
               </span>
             </span>

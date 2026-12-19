@@ -694,7 +694,8 @@ async function applyAutoSavingsForApprovedIncoming(
     const eligible = boxes.filter((b) => {
       if (!b.isActive || !b.autoEnabled || b.autoSchedule !== 'per_deposit') return false;
       if (b.autoMode === 'percent') {
-        return b.autoPercentThousandths > 0 && txDoc.profitPiasters > 0;
+        const netTxProfitAfterFee = txDoc.profitPiasters - Number(txDoc.bankFeePiasters || 0);
+        return b.autoPercentThousandths > 0 && netTxProfitAfterFee > 0;
       }
       if (b.autoMode === 'fixed') {
         return (b.autoFixedPiasters || 0) > 0 && txDoc.entryKind === 'normal';
@@ -705,6 +706,7 @@ async function applyAutoSavingsForApprovedIncoming(
 
     const existingKeys = new Set(existingMovs.map((m) => m.autoKey).filter(Boolean) as string[]);
     const nowCairo = getCairoNow().cairoDisplay;
+    const netTxProfitAfterFee = Math.max(0, txDoc.profitPiasters - Number(txDoc.bankFeePiasters || 0));
     let createdCount = 0;
 
     for (const box of eligible) {
@@ -712,7 +714,7 @@ async function applyAutoSavingsForApprovedIncoming(
       if (existingKeys.has(autoKey)) continue;
       const amountPiasters =
         box.autoMode === 'percent'
-          ? computeRoundHalfUpShare(txDoc.profitPiasters, box.autoPercentThousandths)
+          ? computeRoundHalfUpShare(netTxProfitAfterFee, box.autoPercentThousandths)
           : Math.round(box.autoFixedPiasters || 0);
       if (amountPiasters <= 0) continue;
 
@@ -722,8 +724,8 @@ async function applyAutoSavingsForApprovedIncoming(
           : `${(amountPiasters / 100).toLocaleString('en-US')} ج.م`;
       const note =
         box.autoMode === 'percent'
-          ? `استقطاع تلقائي (${pctLabel}) من ربح الوارد ${txDoc.txCode}`
-          : `استقطاع ثابت تلقائي (${pctLabel}) مع الوارد ${txDoc.txCode}`;
+          ? `استقطاع تلقائي (${pctLabel}) من ربح الوارد ${txDoc.txCode} بعد عمولة البنك`
+          : `استقطاع ثابت تلقائي (${pctLabel}) من الأرباح بعد العمولات مع الوارد ${txDoc.txCode}`;
 
       await runTransaction(db, async (tx) => {
         const wsSnap = await tx.get(wsRef);
@@ -818,7 +820,8 @@ async function reverseLinkedSavingsForIncoming(
 async function syncLinkedSavingsForEditedIncoming(
   wsId: number,
   incomingTxId: number,
-  newProfitPiasters: number
+  newProfitPiasters: number,
+  bankFeePiasters = 0
 ): Promise<void> {
   const wsKey = wsDocId(wsId);
   try {
@@ -830,10 +833,11 @@ async function syncLinkedSavingsForEditedIncoming(
     const linked = movs.filter(
       (m) => m.linkedIncomingTxId === incomingTxId && m.type === 'deposit' && m.entryKind === 'auto_deposit'
     );
+    const netAfterBankFee = Math.max(0, newProfitPiasters - Number(bankFeePiasters || 0));
     for (const m of linked) {
       const box = boxMap.get(m.boxId);
       if (!box || box.autoMode !== 'percent' || box.autoPercentThousandths <= 0) continue;
-      const nextAmount = computeRoundHalfUpShare(newProfitPiasters, box.autoPercentThousandths);
+      const nextAmount = computeRoundHalfUpShare(netAfterBankFee, box.autoPercentThousandths);
       const movRef = doc(db, 'workspaces', wsKey, 'savingsMovements', String(m.id));
       if (nextAmount <= 0) {
         await deleteDoc(movRef);
@@ -853,9 +857,10 @@ async function applyRetroactiveSavingsInternal(
 ): Promise<{ applied: boolean; amountPiasters: number; baseGrossProfitPiasters: number; txCount: number; message: string }> {
   const wsKey = wsDocId(wsId);
   const wsRef = doc(db, 'workspaces', wsKey);
-  const [boxes, inc, movs] = await Promise.all([
+  const [boxes, inc, out, movs] = await Promise.all([
     fetchRawSavingsBoxes(wsId),
     fetchRawIncoming(wsId),
+    fetchRawOutgoing(wsId),
     fetchRawSavingsMovements(wsId),
   ]);
   const box = boxes.find((b) => b.id === boxId);
@@ -864,11 +869,22 @@ async function applyRetroactiveSavingsInternal(
     throw new BusinessError('التطبيق بأثر رجعي متاح للصناديق المفعَّل عليها نسبة من الأرباح فقط');
   }
 
-  // Original gross profit from approved normal un-reversed incoming transactions BEFORE any profit collection/withdrawal or bank fees
-  const eligibleInc = inc.filter(
-    (t) => t.status === 'approved' && t.entryKind === 'normal' && !t.hasReversal && t.profitPiasters > 0
+  // Canonical original profit base: AFTER bank fees (incoming + outgoing charged to profit)
+  // and STRICTLY BEFORE any profitCollections withdrawals or savings deductions
+  const approvedInc = inc.filter((t) => t.status === 'approved');
+  const approvedOut = out.filter((t) => t.status === 'approved');
+  const eligibleInc = approvedInc.filter(
+    (t) => t.entryKind === 'normal' && !t.hasReversal && t.profitPiasters > 0
   );
-  const baseGrossProfitPiasters = eligibleInc.reduce((acc, t) => acc + t.profitPiasters, 0);
+  const grossProfitPiasters = approvedInc.reduce((acc, t) => acc + t.profitPiasters, 0);
+  const incomingBankFeesPiasters = approvedInc.reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
+  const outgoingProfitBankFeesPiasters = approvedOut
+    .filter((t) => t.bankFeeSource === 'profit')
+    .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
+  const baseGrossProfitPiasters = Math.max(
+    0,
+    grossProfitPiasters - incomingBankFeesPiasters - outgoingProfitBankFeesPiasters
+  );
   const expectedTotal = computeRoundHalfUpShare(baseGrossProfitPiasters, box.autoPercentThousandths);
 
   const alreadyAllocated = movs
@@ -895,14 +911,14 @@ async function applyRetroactiveSavingsInternal(
       txCount: eligibleInc.length,
       message:
         baseGrossProfitPiasters === 0
-          ? 'لا توجد أرباح سابقة معتمدة لتطبيق النسبة عليها بأثر رجعي.'
-          : 'تم تطبيق النسبة المستحقة على الأرباح السابقة بالفعل دون فروق إضافية.',
+          ? 'لا توجد أرباح صافية بعد عمولات البنك لتطبيق النسبة عليها بأثر رجعي.'
+          : 'تم تطبيق النسبة المستحقة على الربح بعد عمولات البنك بالفعل دون فروق إضافية.',
     };
   }
 
   const pctStr = `${(box.autoPercentThousandths / 1000).toString()}%`;
-  const grossStr = `${(baseGrossProfitPiasters / 100).toLocaleString('en-US')} ج.م`;
-  const note = `خصم بأثر رجعي (${pctStr}) من إجمالي الأرباح الأصلية قبل السحب (${grossStr} من ${eligibleInc.length} عملية وارد)`;
+  const netStr = `${(baseGrossProfitPiasters / 100).toLocaleString('en-US')} ج.م`;
+  const note = `خصم بأثر رجعي (${pctStr}) من صندوق الربح بعد عمولات البنك وقبل السحب (${netStr} من ${eligibleInc.length} عملية وارد)`;
 
   const created = await runTransaction(db, async (tx) => {
     const wsSnap = await tx.get(wsRef);
@@ -973,10 +989,11 @@ async function syncScheduledSavingsInternal(
   const { cairoDate, cairoDisplay } = getCairoNow();
   const weekKey = getCairoIsoWeekKey(cairoDate);
 
-  const [boxes, movs, inc] = await Promise.all([
+  const [boxes, movs, inc, out] = await Promise.all([
     fetchRawSavingsBoxes(wsId),
     fetchRawSavingsMovements(wsId),
     fetchRawIncoming(wsId),
+    fetchRawOutgoing(wsId),
   ]);
 
   const scheduledBoxes = boxes.filter(
@@ -985,9 +1002,8 @@ async function syncScheduledSavingsInternal(
   if (scheduledBoxes.length === 0) return { createdCount: 0, totalAddedPiasters: 0 };
 
   const existingKeys = new Set(movs.map((m) => m.autoKey).filter(Boolean) as string[]);
-  const normalApprovedInc = inc.filter(
-    (t) => t.status === 'approved' && t.entryKind === 'normal' && !t.hasReversal && t.profitPiasters > 0
-  );
+  const approvedInc = inc.filter((t) => t.status === 'approved');
+  const approvedOutProfitFees = out.filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit');
 
   let createdCount = 0;
   let totalAddedPiasters = 0;
@@ -1011,20 +1027,27 @@ async function syncScheduledSavingsInternal(
     if (box.autoMode === 'fixed' && (box.autoFixedPiasters || 0) > 0) {
       amountPiasters = Math.round(box.autoFixedPiasters || 0);
       note = isDaily
-        ? `استقطاع يومي ثابت من الأرباح (${cairoDate})`
-        : `استقطاع أسبوعي ثابت من الأرباح (${weekKey})`;
+        ? `استقطاع يومي ثابت من الربح بعد العمولات (${cairoDate})`
+        : `استقطاع أسبوعي ثابت من الربح بعد العمولات (${weekKey})`;
     } else if (box.autoMode === 'percent' && box.autoPercentThousandths > 0) {
-      const periodProfit = normalApprovedInc
+      const periodInc = approvedInc.filter((t) => {
+        const d = (t.txDateCairo || '').slice(0, 10);
+        return isDaily ? d === cairoDate : getCairoIsoWeekKey(d) === weekKey;
+      });
+      const periodGross = periodInc.reduce((acc, t) => acc + t.profitPiasters, 0);
+      const periodIncFees = periodInc.reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
+      const periodOutFees = approvedOutProfitFees
         .filter((t) => {
           const d = (t.txDateCairo || '').slice(0, 10);
           return isDaily ? d === cairoDate : getCairoIsoWeekKey(d) === weekKey;
         })
-        .reduce((acc, t) => acc + t.profitPiasters, 0);
-      amountPiasters = computeRoundHalfUpShare(periodProfit, box.autoPercentThousandths);
+        .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
+      const periodNetProfitAfterBankFees = Math.max(0, periodGross - periodIncFees - periodOutFees);
+      amountPiasters = computeRoundHalfUpShare(periodNetProfitAfterBankFees, box.autoPercentThousandths);
       const pctStr = `${(box.autoPercentThousandths / 1000).toString()}%`;
       note = isDaily
-        ? `استقطاع يومي تلقائي (${pctStr}) من أرباح ${cairoDate}`
-        : `استقطاع أسبوعي تلقائي (${pctStr}) من أرباح ${weekKey}`;
+        ? `استقطاع يومي تلقائي (${pctStr}) من أرباح ${cairoDate} بعد عمولات البنك`
+        : `استقطاع أسبوعي تلقائي (${pctStr}) من أرباح ${weekKey} بعد عمولات البنك`;
     }
 
     if (amountPiasters <= 0) continue;
@@ -2113,7 +2136,12 @@ export const firestoreApi = {
         after: { profitMethod: profitInfo.profitMethod, profitPiasters: profitInfo.profitPiasters },
         reason,
       });
-      await syncLinkedSavingsForEditedIncoming(wsId, id, profitInfo.profitPiasters);
+      await syncLinkedSavingsForEditedIncoming(
+        wsId,
+        id,
+        profitInfo.profitPiasters,
+        Number(existing.bankFeePiasters || 0)
+      );
       return {
         transaction: {
           ...existing,
