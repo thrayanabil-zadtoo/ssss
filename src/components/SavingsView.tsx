@@ -1018,7 +1018,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                         <div className="p-2.5 rounded-lg bg-amber-50/60 border border-amber-200/70 space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-semibold text-amber-950">
-                              استقطاع تلقائي:{' '}
+                              استقطاع تلقائي من الربح:{' '}
                               <span className="font-mono-num text-amber-700">
                                 {hasPercentRule
                                   ? formatPercentFromThousandths(box.autoPercentThousandths)
