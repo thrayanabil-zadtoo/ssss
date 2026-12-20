@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Archive,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
-  History,
   Lock,
   Pencil,
   PiggyBank,
@@ -129,11 +131,13 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
   const [filterDeduct, setFilterDeduct] = useState<'all' | 'deducted' | 'not_deducted'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [busyLockId, setBusyLockId] = useState<number | null>(null);
-  const [busyRetroId, setBusyRetroId] = useState<number | null>(null);
   const [busyReclassifyId, setBusyReclassifyId] = useState<number | null>(null);
   const [busySync, setBusySync] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [expandedEndedBoxIds, setExpandedEndedBoxIds] = useState<Record<number, boolean>>({});
+  const [showEndedArchive, setShowEndedArchive] = useState(false);
+  const [endedStatusFilter, setEndedStatusFilter] = useState<'all' | 'completed' | 'incomplete' | 'no_plan'>('all');
 
   const [boxModal, setBoxModal] = useState<{ mode: 'create' | 'edit'; box?: SavingsBox } | null>(null);
   const [movementModal, setMovementModal] = useState<{
@@ -257,6 +261,138 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
     return map;
   }, [boxes, movements, currentMonthKey]);
 
+  // Dynamic monthly rollover classification for ended months (monthKey < currentMonthKey).
+  // Strictly derived from existing movements so totals are NEVER double-counted and always stay
+  // inside each box's overall balance & total target progress.
+  const endedMonthlyRollovers = useMemo(() => {
+    const boxMap = new Map<number, SavingsBox>();
+    for (const b of boxes) boxMap.set(b.id, b);
+
+    const bucket = new Map<
+      string,
+      {
+        boxId: number;
+        boxName: string;
+        monthKey: string;
+        deposits: number;
+        withdrawals: number;
+        appDeposits: number;
+        cashDeposits: number;
+        movementCount: number;
+        monthlyPlanPiasters: number;
+        targetAmountPiasters: number;
+        status: 'completed' | 'incomplete' | 'no_plan';
+        planPercent: number;
+        shortfallPiasters: number;
+        netSaved: number;
+        shareOfTargetPercent: number | null;
+      }
+    >();
+
+    for (const m of movements) {
+      const mk = (m.movementDateCairo || '').slice(0, 7);
+      if (!mk || mk.length !== 7 || mk >= currentMonthKey) continue;
+      const key = `${m.boxId}__${mk}`;
+      let row = bucket.get(key);
+      if (!row) {
+        const box = boxMap.get(m.boxId);
+        row = {
+          boxId: m.boxId,
+          boxName: box?.name || m.boxName,
+          monthKey: mk,
+          deposits: 0,
+          withdrawals: 0,
+          appDeposits: 0,
+          cashDeposits: 0,
+          movementCount: 0,
+          monthlyPlanPiasters: box?.monthlyPlanPiasters || 0,
+          targetAmountPiasters: box?.targetAmountPiasters || 0,
+          status: 'no_plan',
+          planPercent: 0,
+          shortfallPiasters: 0,
+          netSaved: 0,
+          shareOfTargetPercent: null,
+        };
+        bucket.set(key, row);
+      }
+      row.movementCount += 1;
+      if (m.type === 'deposit') {
+        row.deposits += m.amountPiasters;
+        if (m.sourceType === 'cash' && !m.deductFromProfit) {
+          row.cashDeposits += m.amountPiasters;
+        } else {
+          row.appDeposits += m.amountPiasters;
+        }
+      } else {
+        row.withdrawals += m.amountPiasters;
+      }
+    }
+
+    const list = Array.from(bucket.values()).map((row) => {
+      row.netSaved = row.deposits - row.withdrawals;
+      if (row.monthlyPlanPiasters > 0) {
+        row.planPercent = Math.round((row.deposits / row.monthlyPlanPiasters) * 100);
+        if (row.deposits >= row.monthlyPlanPiasters) {
+          row.status = 'completed';
+          row.shortfallPiasters = 0;
+        } else {
+          row.status = 'incomplete';
+          row.shortfallPiasters = row.monthlyPlanPiasters - row.deposits;
+        }
+      } else {
+        row.status = 'no_plan';
+        row.planPercent = 0;
+        row.shortfallPiasters = 0;
+      }
+      row.shareOfTargetPercent =
+        row.targetAmountPiasters > 0
+          ? Math.min(100, Math.max(0, Math.round((Math.max(row.netSaved, 0) / row.targetAmountPiasters) * 100)))
+          : null;
+      return row;
+    });
+
+    list.sort((a, b) => (b.monthKey !== a.monthKey ? b.monthKey.localeCompare(a.monthKey) : a.boxName.localeCompare(b.boxName, 'ar')));
+    return list;
+  }, [boxes, movements, currentMonthKey]);
+
+  const endedByBoxMap = useMemo(() => {
+    const m = new Map<number, typeof endedMonthlyRollovers>();
+    for (const r of endedMonthlyRollovers) {
+      const arr = m.get(r.boxId) || [];
+      arr.push(r);
+      m.set(r.boxId, arr);
+    }
+    return m;
+  }, [endedMonthlyRollovers]);
+
+  const filteredEndedRollovers = useMemo(() => {
+    return endedMonthlyRollovers.filter((r) => {
+      if (filterBoxId !== 'all' && String(r.boxId) !== filterBoxId) return false;
+      if (endedStatusFilter !== 'all' && r.status !== endedStatusFilter) return false;
+      return true;
+    });
+  }, [endedMonthlyRollovers, filterBoxId, endedStatusFilter]);
+
+  const endedArchiveTotals = useMemo(() => {
+    let totalNet = 0;
+    let totalDeposits = 0;
+    let completedCount = 0;
+    let incompleteCount = 0;
+    for (const r of endedMonthlyRollovers) {
+      totalNet += r.netSaved;
+      totalDeposits += r.deposits;
+      if (r.status === 'completed') completedCount += 1;
+      else if (r.status === 'incomplete') incompleteCount += 1;
+    }
+    return {
+      totalNet,
+      totalDeposits,
+      completedCount,
+      incompleteCount,
+      count: endedMonthlyRollovers.length,
+    };
+  }, [endedMonthlyRollovers]);
+
   const activeBoxes = useMemo(() => boxes.filter((b) => b.isActive), [boxes]);
   const archivedCount = useMemo(() => boxes.filter((b) => !b.isActive).length, [boxes]);
   const visibleBoxes = useMemo(
@@ -338,18 +474,6 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
     ]
   );
 
-  const netProfitSuggestions = useMemo(() => {
-    if (!canViewProfitTotals) return [];
-    return activeBoxes
-      .filter((b) => resolveAutoMode(b) === 'percent' && b.autoPercentThousandths > 0)
-      .map((b) => {
-        const expected = Math.round((originalProfitAfterBankFeesPiasters * b.autoPercentThousandths) / 100000);
-        const alreadyAuto = Math.max(0, boxStatsMap.get(b.id)?.autoAllocatedFromProfit || 0);
-        const remainingDelta = Math.max(0, expected - alreadyAuto);
-        return { box: b, expected, alreadyAuto, remainingDelta };
-      });
-  }, [activeBoxes, boxStatsMap, canViewProfitTotals, originalProfitAfterBankFeesPiasters]);
-
   const filteredMovements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return movements.filter((m) => {
@@ -377,21 +501,6 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
       setActionError(err?.message || 'تعذر تحديث حالة قفل الصندوق.');
     } finally {
       setBusyLockId(null);
-    }
-  };
-
-  const handleApplyRetroactive = async (box: SavingsBox) => {
-    setActionError(null);
-    setActionSuccess(null);
-    setBusyRetroId(box.id);
-    try {
-      const res = await api.applyRetroactiveSavings(box.id);
-      setActionSuccess(res.message);
-      onRefresh();
-    } catch (err: any) {
-      setActionError(err?.message || 'تعذر تطبيق النسبة بأثر رجعي.');
-    } finally {
-      setBusyRetroId(null);
     }
   };
 
@@ -714,53 +823,6 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
         </div>
       </div>
 
-      {/* Retroactive Profit After Bank Fees Allocation Strip */}
-      {canViewProfitTotals && netProfitSuggestions.some((s) => s.remainingDelta > 0) && (
-        <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-amber-950 text-sm font-bold">
-              <History className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>
-                فروق مستحقة بأثر رجعي من الربح بعد عمولات البنك وقبل السحب ({formatPiasters(originalProfitAfterBankFeesPiasters)})
-              </span>
-            </div>
-            <span className="text-xs text-amber-800">لا يُحتسب أي سحب أرباح ضمن الأساس</span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {netProfitSuggestions
-              .filter((s) => s.remainingDelta > 0)
-              .map((s) => (
-                <div
-                  key={s.box.id}
-                  className="bg-white border border-amber-200/80 rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-900 truncate">
-                      {s.box.name}{' '}
-                      <span className="font-mono-num text-amber-700 font-semibold">
-                        ({formatPercentFromThousandths(s.box.autoPercentThousandths)})
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
-                      الفرق المستحق: {formatPiasters(s.remainingDelta)} (مخصوم تلقائياً: {formatPiasters(s.alreadyAuto)})
-                    </div>
-                  </div>
-                  {canManageSavings && (
-                    <button
-                      type="button"
-                      disabled={busyRetroId === s.box.id}
-                      onClick={() => handleApplyRetroactive(s.box)}
-                      className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {busyRetroId === s.box.id ? 'جارٍ التطبيق...' : 'تطبيق بأثر رجعي'}
-                    </button>
-                  )}
-                </div>
-              ))}
-          </div>
-        </div>
-      )}
-
       {/* Savings Boxes Grid */}
       {visibleBoxes.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
@@ -770,7 +832,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
           <h3 className="text-base font-bold text-slate-900">لا توجد صناديق توفير بعد</h3>
           <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
             أنشئ صناديق مخصصة مع استقطاع تلقائي من الأرباح (نسبة مئوية أو مبلغ ثابت)، يومياً أو أسبوعياً أو مع كل
-            إيداع وارد، وإمكانية التطبيق بأثر رجعي من الأرباح الأصلية قبل السحب.
+            إيداع وارد.
           </p>
           {canManageSavings && (
             <button
@@ -979,21 +1041,6 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                               </span>
                             )}
                           </div>
-                          {hasPercentRule && canManageSavings && box.isActive && (
-                            <button
-                              type="button"
-                              disabled={busyRetroId === box.id}
-                              onClick={() => handleApplyRetroactive(box)}
-                              className="mt-1 w-full py-1.5 px-2.5 text-[11px] font-semibold text-amber-900 bg-white hover:bg-amber-100/70 border border-amber-300/80 disabled:opacity-60 rounded-md flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <History className="w-3.5 h-3.5" />
-                              <span>
-                                {busyRetroId === box.id
-                                  ? 'جارٍ الحساب والتطبيق...'
-                                  : 'تطبيق النسبة بأثر رجعي من الربح بعد العمولات'}
-                              </span>
-                            </button>
-                          )}
                         </div>
                       )}
 
@@ -1051,6 +1098,83 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                   )}
 
                   {box.notes && <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">{box.notes}</p>}
+
+                  {/* Ended Monthly Rollovers (توفير شهري منتهي) */}
+                  {(() => {
+                    const endedList = endedByBoxMap.get(box.id) || [];
+                    if (endedList.length === 0) return null;
+                    const endedTotalNet = endedList.reduce((acc, r) => acc + r.netSaved, 0);
+                    const isExpanded = Boolean(expandedEndedBoxIds[box.id]);
+                    return (
+                      <div className="pt-2.5 border-t border-slate-100">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedEndedBoxIds((prev) => ({ ...prev, [box.id]: !prev[box.id] }))
+                          }
+                          className="w-full flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-700 hover:text-indigo-700 bg-slate-50 hover:bg-indigo-50/60 border border-slate-200/80 rounded-lg px-2.5 py-2 cursor-pointer transition-colors"
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <Archive className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                            <span className="truncate">
+                              توفير شهري منتهي ({endedList.length})
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-1 font-mono-num shrink-0">
+                            <span>{formatPiasters(endedTotalNet)}</span>
+                            {isExpanded ? (
+                              <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                            )}
+                          </span>
+                        </button>
+                        {isExpanded && (
+                          <div className="mt-2 space-y-1.5">
+                            {endedList.map((r) => (
+                              <div
+                                key={`${r.boxId}_${r.monthKey}`}
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[11px] space-y-1"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono-num font-bold text-slate-800">{r.monthKey}</span>
+                                  <span
+                                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                                      r.status === 'completed'
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : r.status === 'incomplete'
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-slate-100 text-slate-600 border-slate-200'
+                                    }`}
+                                  >
+                                    {r.status === 'completed'
+                                      ? 'توفير شهري منتهي · مكتمل'
+                                      : r.status === 'incomplete'
+                                      ? 'توفير شهري منتهي · غير مكتمل'
+                                      : 'توفير شهري منتهي'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 font-mono-num">
+                                  <span className="text-slate-600">
+                                    الصافي المُرحّل:{' '}
+                                    <strong className="text-slate-900">{formatPiasters(r.netSaved)}</strong>
+                                  </span>
+                                  {r.monthlyPlanPiasters > 0 && (
+                                    <span className="text-slate-500">
+                                      من {formatPiasters(r.monthlyPlanPiasters)} ({Math.min(999, r.planPercent)}%)
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-emerald-700">
+                                  مُحتسب بالكامل ضمن إجمالي التوفير والهدف الكلي
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Card Actions */}
@@ -1148,6 +1272,219 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Ended Monthly Rollovers Summary Panel */}
+      {endedMonthlyRollovers.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowEndedArchive((v) => !v)}
+            className="w-full px-5 py-4 flex flex-wrap items-center justify-between gap-3 text-right hover:bg-slate-50/80 cursor-pointer transition-colors"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                <Archive className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                  التوفير الشهري المنتهي المُرحّل ({endedArchiveTotals.count})
+                </h2>
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
+                  المبالغ المُرحّلة بعد نهاية كل شهر (مكتملة أو غير مكتملة) — محتسبة بالكامل ضمن إجمالي التوفير والهدف الكلي دون تكرار.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="text-left">
+                <div className="text-sm font-bold font-mono-num text-indigo-700">
+                  {formatPiasters(endedArchiveTotals.totalNet)}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  {endedArchiveTotals.completedCount > 0 ? `${endedArchiveTotals.completedCount} مكتمل` : ''}
+                  {endedArchiveTotals.completedCount > 0 && endedArchiveTotals.incompleteCount > 0 ? ' · ' : ''}
+                  {endedArchiveTotals.incompleteCount > 0 ? `${endedArchiveTotals.incompleteCount} غير مكتمل` : ''}
+                  {endedArchiveTotals.completedCount === 0 && endedArchiveTotals.incompleteCount === 0
+                    ? `${endedArchiveTotals.count} شهر مُرحّل`
+                    : ''}
+                </div>
+              </div>
+              {showEndedArchive ? (
+                <ChevronUp className="w-4 h-4 text-slate-500" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-500" />
+              )}
+            </div>
+          </button>
+
+          {showEndedArchive && (
+            <div className="border-t border-slate-200">
+              <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ['all', 'الكل'],
+                      ['completed', 'مكتمل'],
+                      ['incomplete', 'غير مكتمل'],
+                      ['no_plan', 'بدون خطة شهرية'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setEndedStatusFilter(val)}
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-lg border cursor-pointer ${
+                        endedStatusFilter === val
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] font-medium text-emerald-700">
+                  ضمن إجمالي التوفير الحالي ({formatPiasters(totals.totalBalance)})
+                </span>
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="text-right font-medium px-4 py-2.5">الشهر المنتهي</th>
+                      <th className="text-right font-medium px-4 py-2.5">الصندوق</th>
+                      <th className="text-right font-medium px-4 py-2.5">التصنيف والحالة</th>
+                      <th className="text-right font-medium px-4 py-2.5">المودَع (برنامج / نقدي)</th>
+                      <th className="text-right font-medium px-4 py-2.5">الخطة الشهرية</th>
+                      <th className="text-right font-medium px-4 py-2.5">الصافي المُرحّل</th>
+                      <th className="text-right font-medium px-4 py-2.5">ضمن الهدف الكلي</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredEndedRollovers.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                          لا توجد أشهر منتهية مطابقة للفلتر.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredEndedRollovers.map((r) => (
+                        <tr key={`${r.boxId}_${r.monthKey}`} className="hover:bg-slate-50">
+                          <td className="px-4 py-2.5 font-mono-num font-bold text-slate-900 whitespace-nowrap">
+                            {r.monthKey}
+                          </td>
+                          <td className="px-4 py-2.5 font-medium text-slate-800 whitespace-nowrap">
+                            {r.boxName}
+                          </td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            <span
+                              className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
+                                r.status === 'completed'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : r.status === 'incomplete'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-slate-100 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {r.status === 'completed'
+                                ? 'توفير شهري منتهي · مكتمل'
+                                : r.status === 'incomplete'
+                                ? 'توفير شهري منتهي · غير مكتمل'
+                                : 'توفير شهري منتهي'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono-num text-slate-700 whitespace-nowrap">
+                            <div>{formatPiasters(r.deposits)}</div>
+                            <div className="text-[10px] text-slate-500">
+                              برنامج: {formatPiasters(r.appDeposits)} · نقدي: {formatPiasters(r.cashDeposits)}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono-num text-slate-700 whitespace-nowrap">
+                            {r.monthlyPlanPiasters > 0 ? (
+                              <div>
+                                <div>{formatPiasters(r.monthlyPlanPiasters)}</div>
+                                <div
+                                  className={`text-[10px] font-semibold ${
+                                    r.status === 'completed' ? 'text-emerald-700' : 'text-amber-700'
+                                  }`}
+                                >
+                                  {r.status === 'completed'
+                                    ? `إنجاز ${r.planPercent}%`
+                                    : `متبقٍ ${formatPiasters(r.shortfallPiasters)} (${r.planPercent}%)`}
+                                </div>
+                              </div>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono-num font-bold text-indigo-800 whitespace-nowrap">
+                            {formatPiasters(r.netSaved)}
+                          </td>
+                          <td className="px-4 py-2.5 text-[11px] text-emerald-700 whitespace-nowrap">
+                            {r.shareOfTargetPercent !== null
+                              ? `${r.shareOfTargetPercent}% من الهدف الكلي`
+                              : 'محتسب في الإجمالي الكلي'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Cards */}
+              <div className="md:hidden divide-y divide-slate-100">
+                {filteredEndedRollovers.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-xs text-slate-500">
+                    لا توجد أشهر منتهية مطابقة للفلتر.
+                  </div>
+                ) : (
+                  filteredEndedRollovers.map((r) => (
+                    <div key={`${r.boxId}_${r.monthKey}`} className="p-4 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-bold text-slate-900">
+                          {r.boxName} <span className="font-mono-num text-slate-500">({r.monthKey})</span>
+                        </div>
+                        <span className="font-mono-num font-bold text-indigo-800">
+                          {formatPiasters(r.netSaved)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                            r.status === 'completed'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : r.status === 'incomplete'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-slate-100 text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {r.status === 'completed'
+                            ? 'توفير شهري منتهي · مكتمل'
+                            : r.status === 'incomplete'
+                            ? 'توفير شهري منتهي · غير مكتمل'
+                            : 'توفير شهري منتهي'}
+                        </span>
+                        {r.monthlyPlanPiasters > 0 && (
+                          <span className="font-mono-num text-[11px] text-slate-600">
+                            {formatPiasters(r.deposits)} / {formatPiasters(r.monthlyPlanPiasters)} ({r.planPercent}%)
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-emerald-700">
+                        {r.shareOfTargetPercent !== null
+                          ? `يمثّل ${r.shareOfTargetPercent}% ومحتسب بالكامل ضمن الهدف الكلي`
+                          : 'محتسب بالكامل ضمن إجمالي التوفير والهدف الكلي'}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1254,7 +1591,12 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                         {m.movementCode}
                       </td>
                       <td className="px-4 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">
-                        {m.movementDateCairo}
+                        <div>{m.movementDateCairo}</div>
+                        {(m.movementDateCairo || '').slice(0, 7) < currentMonthKey && (
+                          <div dir="rtl" className="text-[10px] font-medium text-indigo-700 mt-0.5">
+                            توفير شهري منتهي
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 font-medium text-slate-800 whitespace-nowrap">{m.boxName}</td>
                       <td className="px-4 py-3 whitespace-nowrap">
@@ -1382,7 +1724,12 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                     {m.deductFromProfit ? ' · خصم من الربح' : ''}
                     {m.walletName ? ` (${m.walletName})` : ''}
                   </span>
-                  <span className="font-mono-num">{m.movementDateCairo}</span>
+                  <span className="font-mono-num">
+                    {m.movementDateCairo}
+                    {(m.movementDateCairo || '').slice(0, 7) < currentMonthKey && (
+                      <span className="mr-1.5 text-[10px] font-semibold text-indigo-700">· توفير شهري منتهي</span>
+                    )}
+                  </span>
                 </div>
                 {m.notes && <div className="text-xs text-slate-600">{m.notes}</div>}
                 {canManageSavings && (
@@ -1539,23 +1886,11 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({
   const [autoFixedStr, setAutoFixedStr] = useState(box ? piastersToInput(Number(box.autoFixedPiasters || 0)) : '');
   const [autoSchedule, setAutoSchedule] = useState<SavingsAutoSchedule>(box ? resolveAutoSchedule(box) : 'per_deposit');
   const [autoEnabled, setAutoEnabled] = useState(box ? isBoxAutoEnabled(box) : true);
-  const [applyRetroactively, setApplyRetroactively] = useState(mode === 'create');
   const [isLocked, setIsLocked] = useState(Boolean(box?.isLocked));
   const [isActive, setIsActive] = useState(box ? box.isActive : true);
   const [notes, setNotes] = useState(box?.notes || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const parsedPreviewPercent = useMemo(() => {
-    if (autoMode !== 'percent' || !autoPercentStr.trim()) return 0;
-    const val = parsePercentToThousandths(autoPercentStr);
-    return Number.isFinite(val) && val > 0 && val <= 100000 ? val : 0;
-  }, [autoMode, autoPercentStr]);
-
-  const previewRetroAmount = useMemo(() => {
-    if (!canViewProfitTotals || parsedPreviewPercent <= 0 || grossProfitDuePiasters <= 0) return 0;
-    return Math.round((grossProfitDuePiasters * parsedPreviewPercent) / 100000);
-  }, [canViewProfitTotals, parsedPreviewPercent, grossProfitDuePiasters]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1591,13 +1926,10 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({
       }
     }
 
-    const shouldApplyRetro =
-      autoMode === 'percent' && autoPercentThousandths > 0 && applyRetroactively;
-
     setSaving(true);
     try {
       if (mode === 'create') {
-        const res = await api.createSavingsBox({
+        await api.createSavingsBox({
           name: name.trim(),
           category,
           targetAmountPiasters,
@@ -1608,13 +1940,13 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({
           autoFixedPiasters,
           autoSchedule,
           autoEnabled: autoMode !== 'none' ? autoEnabled : false,
-          applyRetroactively: shouldApplyRetro,
+          applyRetroactively: false,
           isLocked,
           notes: notes.trim(),
         });
-        onSaved(res?.retroactiveResult?.message);
+        onSaved();
       } else if (box) {
-        const res = await api.updateSavingsBox(box.id, {
+        await api.updateSavingsBox(box.id, {
           name: name.trim(),
           category,
           targetAmountPiasters,
@@ -1625,12 +1957,12 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({
           autoFixedPiasters,
           autoSchedule,
           autoEnabled: autoMode !== 'none' ? autoEnabled : false,
-          applyRetroactively: shouldApplyRetro,
+          applyRetroactively: false,
           isLocked,
           isActive,
           notes: notes.trim(),
         });
-        onSaved(res?.retroactiveResult?.message);
+        onSaved();
       }
     } catch (err: any) {
       setError(err?.message || 'تعذر حفظ بيانات صندوق التوفير.');
@@ -1691,7 +2023,7 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">الهدف المالي (ج.م — اختياري)</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">المبلغ الإجمالي الكلي / الهدف (ج.م — اختياري)</label>
               <input
                 type="text"
                 inputMode="decimal"
@@ -1713,7 +2045,7 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">خطة الادخار الشهرية (ج.م — اختياري)</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">المبلغ الشهري المستهدف (ج.م — اختياري)</label>
             <input
               type="text"
               inputMode="decimal"
@@ -1722,6 +2054,9 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({
               placeholder="مثال: 3000"
               className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg"
             />
+            <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+              عند اكتمال المبلغ الشهري أو الهدف الكلي يظهر احتفال داخل البرنامج، وبعد انتهاء الشهر يُرحّل المبلغ كتصنيف «توفير شهري منتهي» (مكتمل أو غير مكتمل) ويظل ضمن المبلغ الإجمالي الكلي.
+            </p>
           </div>
 
           {/* Automatic Profit Deduction Rules */}
@@ -1811,27 +2146,6 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({
                     عند تفعيل هذا الخيار، يُخصم {autoMode === 'percent' ? 'تلك النسبة' : 'هذا المبلغ'} تلقائياً من ربح كل
                     عملية وارد معتمدة حتى لو تكررت عدة مرات في اليوم نفسه.
                   </p>
-                )}
-
-                {autoMode === 'percent' && parsedPreviewPercent > 0 && (
-                  <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-amber-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={applyRetroactively}
-                      onChange={(e) => setApplyRetroactively(e.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span className="text-[11px] text-slate-800 leading-relaxed">
-                      <strong>تطبيق النسبة بأثر رجعي على الأرباح السابقة</strong> (تُحتسب من صندوق الربح بعد خصم
-                      عمولات البنك ودون النظر إلى عمليات السحب أو التحصيل).
-                      {previewRetroAmount > 0 && (
-                        <span className="block font-mono-num text-amber-700 font-semibold mt-0.5">
-                          إجمالي النسبة من الربح بعد العمولات ({formatPiasters(grossProfitDuePiasters)}):{' '}
-                          {formatPiasters(previewRetroAmount)}
-                        </span>
-                      )}
-                    </span>
-                  </label>
                 )}
               </div>
             )}

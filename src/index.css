@@ -34,3 +34,55 @@
     color: #0f172a !important;
   }
 }
+
+@keyframes savings-celebration-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.86);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes savings-celebration-drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes savings-confetti-float {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) rotate(0deg) scale(0.7);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(85px) rotate(220deg) scale(1);
+  }
+}
+
+.animate-celebration-pop {
+  animation: savings-celebration-pop 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-celebration-drain {
+  transform-origin: right center;
+  animation: savings-celebration-drain 6500ms linear forwards;
+}
+
+.animate-confetti-float {
+  animation: savings-confetti-float 2400ms ease-out both;
+}
+

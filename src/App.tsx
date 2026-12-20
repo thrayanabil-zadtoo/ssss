@@ -33,6 +33,7 @@ import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ProfitsView } from './components/ProfitsView.tsx';
 import { ReconciliationView } from './components/ReconciliationView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
+import { SavingsCelebrationOverlay, detectNewSavingsCelebrations, markCelebratedKeys, type SavingsCelebrationEvent } from './components/SavingsCelebrationOverlay.tsx';
 import { SavingsView } from './components/SavingsView.tsx';
 import { SupervisorsView } from './components/SupervisorsView.tsx';
 import { CollectProfitModal, NewIncomingModal, NewOutgoingModal } from './components/TransactionModals.tsx';
@@ -194,6 +195,7 @@ export default function App() {
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [printReport, setPrintReport] = useState<PrintableReportData | null>(null);
   const [inspectedBranch, setInspectedBranch] = useState<AuthUser | null>(null);
+  const [celebrationQueue, setCelebrationQueue] = useState<SavingsCelebrationEvent[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -476,6 +478,31 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [canRunAutoDailyBackup, activeWsIdForBackup]);
+
+  // Detect newly completed monthly or overall savings goals across the app
+  const activeWsIdForSavings = inspectedBranch ? inspectedBranch.workspaceId : user?.workspaceId ?? null;
+  useEffect(() => {
+    if (!user || user.mustChangePassword || loadingData || activeWsIdForSavings === null) return;
+    if (savingsBoxes.length === 0) return;
+    const currentMonthKey = getCairoNow().cairoDate.slice(0, 7);
+    const newlyAchieved = detectNewSavingsCelebrations(
+      activeWsIdForSavings,
+      savingsBoxes,
+      savingsMovements,
+      currentMonthKey
+    );
+    if (newlyAchieved.length > 0) {
+      markCelebratedKeys(
+        activeWsIdForSavings,
+        newlyAchieved.map((e) => e.key)
+      );
+      setCelebrationQueue((prev) => {
+        const existing = new Set(prev.map((p) => p.key));
+        const additions = newlyAchieved.filter((e) => !existing.has(e.key));
+        return additions.length > 0 ? [...prev, ...additions] : prev;
+      });
+    }
+  }, [user, loadingData, activeWsIdForSavings, savingsBoxes, savingsMovements]);
 
   const handleAuthenticated = (loggedUser: AuthUser) => {
     setActiveWorkspaceId(null);
@@ -1303,6 +1330,11 @@ export default function App() {
           </table>
         </div>
       )}
+
+      <SavingsCelebrationOverlay
+        event={celebrationQueue[0] ?? null}
+        onDismiss={() => setCelebrationQueue((q) => q.slice(1))}
+      />
     </div>
   );
 }
