@@ -850,6 +850,270 @@ async function syncLinkedSavingsForEditedIncoming(
   }
 }
 
+/**
+ * Triggers automatic per-transaction savings deposits ONLY after an approved outgoing transaction,
+ * using the weighted effective profit rate from approved incoming minus bank fees deducted from profit.
+ * Caps against (net profit before savings * box%) minus already-saved auto/retroactive amounts so
+ * historical incoming-based or retroactive savings are NEVER double-counted or modified.
+ */
+async function applyAutoSavingsForApprovedOutgoing(
+  actor: RawUserDoc,
+  wsId: number,
+  outTx: OutgoingTransaction
+): Promise<number> {
+  if (outTx.status !== 'approved' || outTx.entryKind !== 'normal' || outTx.amountPiasters <= 0) {
+    return 0;
+  }
+  const wsKey = wsDocId(wsId);
+  const wsRef = doc(db, 'workspaces', wsKey);
+  try {
+    const [boxes, existingMovs, inc, out] = await Promise.all([
+      fetchRawSavingsBoxes(wsId),
+      fetchRawSavingsMovements(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+    ]);
+    const eligible = boxes.filter((b) => {
+      if (!b.isActive || !b.autoEnabled || b.autoSchedule !== 'per_deposit') return false;
+      if (b.autoMode === 'percent') return b.autoPercentThousandths > 0;
+      if (b.autoMode === 'fixed') return (b.autoFixedPiasters || 0) > 0;
+      return false;
+    });
+    if (eligible.length === 0) return 0;
+
+    const approvedInc = inc.filter((t) => t.status === 'approved');
+    const approvedOut = out.filter((t) => t.status === 'approved');
+    const totalIncAmount = approvedInc.reduce((a, t) => a + t.amountPiasters, 0);
+    const totalIncProfit = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
+    const totalIncBankFees = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+    const totalOutBankFeesFromProfit = approvedOut
+      .filter((t) => t.bankFeeSource === 'profit')
+      .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+
+    const hasPercentEligible = eligible.some((b) => b.autoMode === 'percent');
+    if (hasPercentEligible && (totalIncAmount <= 0 || totalIncProfit <= 0)) {
+      if (!eligible.some((b) => b.autoMode === 'fixed')) return 0;
+    }
+
+    const expectedGrossProfitForOut =
+      totalIncAmount > 0 && totalIncProfit > 0
+        ? Math.round((outTx.amountPiasters * totalIncProfit) / totalIncAmount)
+        : 0;
+    const outBankFeeFromProfit =
+      outTx.bankFeeSource === 'profit' ? Math.max(0, Number(outTx.bankFeePiasters || 0)) : 0;
+    const netOutProfitAfterFee = Math.max(0, expectedGrossProfitForOut - outBankFeeFromProfit);
+
+    const totalNetProfitBeforeSavings = Math.max(
+      0,
+      totalIncProfit - totalIncBankFees - totalOutBankFeesFromProfit
+    );
+
+    const existingKeys = new Set(existingMovs.map((m) => m.autoKey).filter(Boolean) as string[]);
+    const nowCairo = getCairoNow().cairoDisplay;
+    let createdCount = 0;
+
+    for (const box of eligible) {
+      const autoKey = `out:${outTx.id}:box:${box.id}`;
+      if (existingKeys.has(autoKey)) continue;
+
+      let amountPiasters = 0;
+      if (box.autoMode === 'percent') {
+        if (netOutProfitAfterFee <= 0 || totalNetProfitBeforeSavings <= 0) continue;
+        const alreadyAutoForBox = Math.max(
+          0,
+          existingMovs
+            .filter(
+              (m) =>
+                m.boxId === box.id &&
+                (m.entryKind === 'auto_deposit' || m.entryKind === 'retroactive' || m.entryKind === 'reversal')
+            )
+            .reduce((a, m) => a + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters), 0)
+        );
+        const maxTotalForBox = computeRoundHalfUpShare(totalNetProfitBeforeSavings, box.autoPercentThousandths);
+        const remainingAllowed = Math.max(0, maxTotalForBox - alreadyAutoForBox);
+        const desired = computeRoundHalfUpShare(netOutProfitAfterFee, box.autoPercentThousandths);
+        amountPiasters = Math.min(desired, remainingAllowed);
+      } else {
+        amountPiasters = Math.round(box.autoFixedPiasters || 0);
+      }
+      if (amountPiasters <= 0) continue;
+
+      const pctLabel =
+        box.autoMode === 'percent'
+          ? `${(box.autoPercentThousandths / 1000).toString()}%`
+          : `${(amountPiasters / 100).toLocaleString('en-US')} ج.م`;
+      const feeNote =
+        outBankFeeFromProfit > 0
+          ? ` (بعد خصم عمولة البنك ${(outBankFeeFromProfit / 100).toLocaleString('en-US')} ج.م)`
+          : '';
+      const note =
+        box.autoMode === 'percent'
+          ? `استقطاع تلقائي (${pctLabel}) من صافي ربح الصادر ${outTx.txCode}${feeNote}`
+          : `استقطاع ثابت تلقائي (${pctLabel}) من الأرباح مع الصادر ${outTx.txCode}`;
+
+      await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) return;
+        const nextId = Number(wsSnap.data()?.nextSavingsMovementId || 1);
+        const movDoc: SavingsMovement = {
+          id: nextId,
+          workspaceId: wsId,
+          movementCode: padCode('SAV', nextId),
+          boxId: box.id,
+          boxName: String(box.name || '').slice(0, 120),
+          type: 'deposit',
+          sourceType: 'profit',
+          walletId: null,
+          walletName: '',
+          amountPiasters,
+          movementDateCairo: (outTx.txDateCairo || nowCairo).slice(0, 32),
+          notes: note.slice(0, 500),
+          deductFromProfit: true,
+          autoKey,
+          linkedIncomingTxId: null,
+          entryKind: 'auto_deposit',
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'savingsMovements', String(nextId)), movDoc);
+        tx.update(wsRef, { nextSavingsMovementId: nextId + 1 });
+      });
+      createdCount += 1;
+    }
+    return createdCount;
+  } catch {
+    return 0;
+  }
+}
+
+async function reverseLinkedSavingsForOutgoing(
+  actor: RawUserDoc,
+  wsId: number,
+  origTx: OutgoingTransaction,
+  reason: string
+): Promise<void> {
+  const wsKey = wsDocId(wsId);
+  const wsRef = doc(db, 'workspaces', wsKey);
+  try {
+    const movs = await fetchRawSavingsMovements(wsId);
+    const prefix = `out:${origTx.id}:box:`;
+    const linkedDeposits = movs.filter(
+      (m) => Boolean(m.autoKey?.startsWith(prefix)) && m.type === 'deposit' && m.entryKind === 'auto_deposit'
+    );
+    if (linkedDeposits.length === 0) return;
+    const existingKeys = new Set(movs.map((m) => m.autoKey).filter(Boolean) as string[]);
+    const nowCairo = getCairoNow().cairoDisplay;
+
+    for (const m of linkedDeposits) {
+      const revKey = `rev_out:${origTx.id}:box:${m.boxId}:mov:${m.id}`;
+      if (existingKeys.has(revKey)) continue;
+      await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) return;
+        const nextId = Number(wsSnap.data()?.nextSavingsMovementId || 1);
+        const revDoc: SavingsMovement = {
+          id: nextId,
+          workspaceId: wsId,
+          movementCode: padCode('SAV', nextId),
+          boxId: m.boxId,
+          boxName: String(m.boxName || '').slice(0, 120),
+          type: 'withdrawal',
+          sourceType: 'profit',
+          walletId: null,
+          walletName: '',
+          amountPiasters: m.amountPiasters,
+          movementDateCairo: nowCairo,
+          notes: `عكس استقطاع تلقائي للصادر ${origTx.txCode} — ${reason}`.slice(0, 500),
+          deductFromProfit: Boolean(m.deductFromProfit),
+          autoKey: revKey,
+          linkedIncomingTxId: null,
+          entryKind: 'reversal',
+          createdByUserId: actor.id,
+          createdByUsername: actor.username,
+          createdAtCairo: nowCairo,
+        };
+        tx.set(doc(db, 'workspaces', wsKey, 'savingsMovements', String(nextId)), revDoc);
+        tx.update(wsRef, { nextSavingsMovementId: nextId + 1 });
+      });
+    }
+  } catch {
+    // Non-fatal auxiliary sync
+  }
+}
+
+async function syncLinkedSavingsForEditedOutgoing(
+  wsId: number,
+  outTx: OutgoingTransaction
+): Promise<void> {
+  const wsKey = wsDocId(wsId);
+  try {
+    const [boxes, movs, inc, out] = await Promise.all([
+      fetchRawSavingsBoxes(wsId),
+      fetchRawSavingsMovements(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+    ]);
+    const prefix = `out:${outTx.id}:box:`;
+    const linked = movs.filter(
+      (m) => Boolean(m.autoKey?.startsWith(prefix)) && m.type === 'deposit' && m.entryKind === 'auto_deposit'
+    );
+    if (linked.length === 0) return;
+
+    const approvedInc = inc.filter((t) => t.status === 'approved');
+    const approvedOut = out.filter((t) => t.status === 'approved');
+    const totalIncAmount = approvedInc.reduce((a, t) => a + t.amountPiasters, 0);
+    const totalIncProfit = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
+    const totalIncBankFees = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+    const totalOutBankFeesFromProfit = approvedOut
+      .filter((t) => t.bankFeeSource === 'profit')
+      .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+
+    const expectedGrossProfitForOut =
+      totalIncAmount > 0 && totalIncProfit > 0
+        ? Math.round((outTx.amountPiasters * totalIncProfit) / totalIncAmount)
+        : 0;
+    const outBankFeeFromProfit =
+      outTx.bankFeeSource === 'profit' ? Math.max(0, Number(outTx.bankFeePiasters || 0)) : 0;
+    const netOutProfitAfterFee = Math.max(0, expectedGrossProfitForOut - outBankFeeFromProfit);
+    const totalNetProfitBeforeSavings = Math.max(
+      0,
+      totalIncProfit - totalIncBankFees - totalOutBankFeesFromProfit
+    );
+
+    const boxMap = new Map(boxes.map((b) => [b.id, b]));
+    for (const m of linked) {
+      const box = boxMap.get(m.boxId);
+      if (!box || box.autoMode !== 'percent' || box.autoPercentThousandths <= 0) continue;
+      const otherAutoForBox = Math.max(
+        0,
+        movs
+          .filter(
+            (om) =>
+              om.id !== m.id &&
+              om.boxId === box.id &&
+              (om.entryKind === 'auto_deposit' || om.entryKind === 'retroactive' || om.entryKind === 'reversal')
+          )
+          .reduce((a, om) => a + (om.type === 'deposit' ? om.amountPiasters : -om.amountPiasters), 0)
+      );
+      const maxTotalForBox = computeRoundHalfUpShare(totalNetProfitBeforeSavings, box.autoPercentThousandths);
+      const remainingAllowed = Math.max(0, maxTotalForBox - otherAutoForBox);
+      const nextAmount = Math.min(
+        computeRoundHalfUpShare(netOutProfitAfterFee, box.autoPercentThousandths),
+        remainingAllowed
+      );
+      const movRef = doc(db, 'workspaces', wsKey, 'savingsMovements', String(m.id));
+      if (nextAmount <= 0) {
+        await deleteDoc(movRef);
+      } else if (nextAmount !== m.amountPiasters) {
+        await updateDoc(movRef, { amountPiasters: nextAmount });
+      }
+    }
+  } catch {
+    // Non-fatal auxiliary sync
+  }
+}
+
 async function applyRetroactiveSavingsInternal(
   actor: RawUserDoc,
   wsId: number,
@@ -1902,9 +2166,6 @@ export const firestoreApi = {
           status: created.status,
         },
       });
-      if (status === 'approved') {
-        await applyAutoSavingsForApprovedIncoming(actor, wsId, created);
-      }
       return { transaction: created };
     } catch (err) {
       throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/incomingTransactions`);
@@ -2074,7 +2335,6 @@ export const firestoreApi = {
         before: { status: 'pending' },
         after: { status: 'approved', walletBalanceAfterPiasters: walletAfter },
       });
-      await applyAutoSavingsForApprovedIncoming(actor, wsId, updated);
       return { transaction: updated };
     } catch (err) {
       throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/incomingTransactions/${id}`);
@@ -2475,6 +2735,9 @@ export const firestoreApi = {
           status,
         },
       });
+      if (status === 'approved') {
+        await applyAutoSavingsForApprovedOutgoing(actor, wsId, created);
+      }
       return { transaction: created };
     } catch (err) {
       throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/outgoingTransactions`);
@@ -2545,6 +2808,7 @@ export const firestoreApi = {
         before: { status: 'pending' },
         after: { status: 'approved', bankFeePiasters: bankFee, walletBalanceAfterPiasters: walletAfter },
       });
+      await applyAutoSavingsForApprovedOutgoing(actor, wsId, updated);
       return { transaction: updated };
     } catch (err) {
       throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/outgoingTransactions/${id}`);
@@ -2636,14 +2900,16 @@ export const firestoreApi = {
         after: { bankFeePiasters: newBankFee, bankFeeSource: newSource },
         reason: cleanReason,
       });
-      return {
-        transaction: {
-          ...existing,
-          ...patch,
-          bankFeePiasters: newBankFee,
-          bankFeeSource: newSource,
-        },
+      const updatedTx: OutgoingTransaction = {
+        ...existing,
+        ...patch,
+        bankFeePiasters: newBankFee,
+        bankFeeSource: newSource,
       };
+      if (updatedTx.status === 'approved' && updatedTx.entryKind === 'normal') {
+        await syncLinkedSavingsForEditedOutgoing(wsId, updatedTx);
+      }
+      return { transaction: updatedTx };
     } catch (err) {
       throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/outgoingTransactions/${id}`);
     }
@@ -2817,6 +3083,7 @@ export const firestoreApi = {
         },
         reason: cleanReason,
       });
+      await reverseLinkedSavingsForOutgoing(actor, wsId, orig, cleanReason);
       return { transaction: created };
     } catch (err) {
       throwWrapped(err, OperationType.WRITE, `workspaces/${wsKey}/outgoingTransactions`);

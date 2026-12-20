@@ -296,6 +296,11 @@ interface NewIncomingModalProps {
   onRecipientsUpdated?: () => void;
 }
 
+const PRESET_LIMIT_WALLET_NUMBERS: Partial<Record<TransferChannel, string[]>> = {
+  vodafone_cash: ['01044393769', '01026399194'],
+  instapay: ['01044393769', '01080177445'],
+};
+
 export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
   user,
   wallets,
@@ -319,14 +324,13 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
   const [idempotencyKey] = useState(() => crypto.randomUUID());
 
   const [amountStr, setAmountStr] = useState('');
-  const [bankFeeStr, setBankFeeStr] = useState('');
   const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
   const [channel, setChannel] = useState<TransferChannel>('instapay');
   const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
-  const [limitWalletNumber, setLimitWalletNumber] = useState<string>(() => {
-    const first = activeWallets[0];
-    return first && first.walletType === 'instapay' ? cleanWalletNumberInput(first.accountIdentifier) : '';
-  });
+  const [limitWalletNumber, setLimitWalletNumber] = useState<string>(
+    () => PRESET_LIMIT_WALLET_NUMBERS.instapay?.[0] ?? ''
+  );
+  const [useCustomWalletNumber, setUseCustomWalletNumber] = useState(false);
   const walletNumberTouchedRef = useRef(false);
   const [senderName, setSenderName] = useState('');
   const [senderPhone, setSenderPhone] = useState('');
@@ -347,7 +351,6 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
   const [savedClientSuccess, setSavedClientSuccess] = useState(false);
 
   const amountPiasters = parseEgpToPiasters(amountStr);
-  const bankFeePiasters = bankFeeStr.trim() ? parseEgpToPiasters(bankFeeStr) : 0;
   const percentThousandths = parsePercentToThousandths(percentStr);
   const fixedProfitPiasters = parseEgpToPiasters(fixedProfitStr);
 
@@ -381,20 +384,25 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
     [wallets, existingIncoming, existingOutgoing, channel]
   );
 
+  const presetNumbersForChannel = PRESET_LIMIT_WALLET_NUMBERS[channel] ?? [];
+
   const handleIncomingChannelChange = (nextChannel: TransferChannel) => {
     setChannel(nextChannel);
-    if (!walletNumberTouchedRef.current) {
-      if (isLimitChannel(nextChannel) && selectedWallet && selectedWallet.walletType === nextChannel) {
-        setLimitWalletNumber(cleanWalletNumberInput(selectedWallet.accountIdentifier));
-      } else {
-        setLimitWalletNumber('');
+    const nextPresets = PRESET_LIMIT_WALLET_NUMBERS[nextChannel] ?? [];
+    if (nextPresets.length > 0) {
+      if (!nextPresets.includes(cleanWalletNumberInput(limitWalletNumber))) {
+        setLimitWalletNumber(nextPresets[0]);
       }
+      setUseCustomWalletNumber(false);
+    } else if (!walletNumberTouchedRef.current) {
+      setLimitWalletNumber('');
+      setUseCustomWalletNumber(false);
     }
   };
 
   const handleIncomingWalletChange = (nextWalletId: number) => {
     setWalletId(nextWalletId);
-    if (!walletNumberTouchedRef.current) {
+    if (!walletNumberTouchedRef.current && presetNumbersForChannel.length === 0) {
       const nextW = wallets.find((w) => w.id === nextWalletId);
       if (nextW && isLimitChannel(channel) && nextW.walletType === channel) {
         setLimitWalletNumber(cleanWalletNumberInput(nextW.accountIdentifier));
@@ -541,10 +549,6 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
       setError('يرجى إدخال مبلغ ربح ثابت صحيح');
       return;
     }
-    if (!Number.isInteger(bankFeePiasters) || bankFeePiasters < 0) {
-      setError('يرجى إدخال عمولة البنك كرقم صحيح');
-      return;
-    }
     if (duplicateMatches.length > 0 && !duplicateConfirmed) {
       setError('تم رصد عملية مشابهة في نفس اليوم — يرجى تأكيد أنها عملية جديدة قبل المتابعة.');
       return;
@@ -571,7 +575,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
         profitMethod,
         profitPercentThousandths: profitMethod === 'percentage' ? percentThousandths : null,
         profitFixedPiasters: profitMethod === 'fixed' ? fixedProfitPiasters : null,
-        bankFeePiasters,
+        bankFeePiasters: 0,
         noProfitReason: profitMethod === 'none' ? noProfitReason : null,
         approveImmediately,
       });
@@ -600,62 +604,6 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
         {step === 'form' ? (
           <form onSubmit={goToReview} className="p-6 space-y-5">
             {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
-
-            {clientSuggestions.length > 0 && (
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
-                  اختيار سريع من العملاء / المرسلين (مع تعبئة نسبة الربح الافتراضية)
-                </label>
-                <select
-                  value=""
-                  onChange={(e) => {
-                    const picked = clientSuggestions.find((c) => c.key === e.target.value);
-                    if (!picked) return;
-                    setSenderName(picked.name);
-                    setSenderPhone(picked.phone);
-                    handleIncomingChannelChange(picked.preferredChannel);
-                    setSavedClientSuccess(picked.source === 'saved');
-                    if (canSetProfit && picked.defaultProfitMethod) {
-                      setProfitMethod(picked.defaultProfitMethod);
-                      if (
-                        picked.defaultProfitMethod === 'percentage' &&
-                        picked.defaultProfitPercentThousandths != null
-                      ) {
-                        setPercentStr(
-                          formatPercentFromThousandths(picked.defaultProfitPercentThousandths).replace('%', '')
-                        );
-                      } else if (
-                        picked.defaultProfitMethod === 'fixed' &&
-                        picked.defaultProfitFixedPiasters != null
-                      ) {
-                        setFixedProfitStr(formatPiasters(picked.defaultProfitFixedPiasters, false));
-                      }
-                    }
-                  }}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50"
-                >
-                  <option value="">-- اختر عميلاً سابقاً أو أدخل البيانات بالأسفل --</option>
-                  {clientSuggestions.map((c) => {
-                    const profitHint =
-                      c.defaultProfitMethod === 'percentage' && c.defaultProfitPercentThousandths != null
-                        ? ` · ربح ${formatPercentFromThousandths(c.defaultProfitPercentThousandths)}`
-                        : c.defaultProfitMethod === 'fixed' && c.defaultProfitFixedPiasters != null
-                        ? ` · ثابت ${formatPiasters(c.defaultProfitFixedPiasters)}`
-                        : c.defaultProfitMethod === 'none'
-                        ? ' · بدون ربح'
-                        : '';
-                    return (
-                      <option key={c.key} value={c.key}>
-                        {c.source === 'saved' ? '★ ' : ''}
-                        {c.name}
-                        {c.phone ? ` (${c.phone})` : ''}
-                        {profitHint}
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
-            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -735,33 +683,81 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                       <span className="text-xs font-normal text-slate-500 mr-1.5">— اختياري</span>
                     )}
                   </label>
-                  <input
-                    type="text"
-                    maxLength={64}
-                    list="incoming-limit-wallet-suggestions"
-                    dir="ltr"
-                    value={limitWalletNumber}
-                    onChange={(e) => {
-                      walletNumberTouchedRef.current = true;
-                      setLimitWalletNumber(e.target.value);
-                    }}
-                    placeholder={
-                      channel === 'vodafone_cash'
-                        ? 'مثال: 01012345678'
-                        : channel === 'instapay'
-                        ? 'مثال: name@instapay أو 010xxxxxxxx'
-                        : 'يُستخدم لحدود فودافون كاش وإنستاباي'
-                    }
-                    className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                  />
-                  {walletSuggestions.length > 0 && (
-                    <datalist id="incoming-limit-wallet-suggestions">
-                      {walletSuggestions.map((s) => (
-                        <option key={`${s.channel}-${s.normalized}`} value={s.number}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </datalist>
+                  {presetNumbersForChannel.length > 0 ? (
+                    <div className="space-y-2">
+                      <select
+                        dir="ltr"
+                        value={
+                          useCustomWalletNumber
+                            ? '__custom__'
+                            : presetNumbersForChannel.includes(cleanWalletNumberInput(limitWalletNumber))
+                            ? cleanWalletNumberInput(limitWalletNumber)
+                            : presetNumbersForChannel[0]
+                        }
+                        onChange={(e) => {
+                          walletNumberTouchedRef.current = true;
+                          const val = e.target.value;
+                          if (val === '__custom__') {
+                            setUseCustomWalletNumber(true);
+                            setLimitWalletNumber('');
+                          } else {
+                            setUseCustomWalletNumber(false);
+                            setLimitWalletNumber(val);
+                          }
+                        }}
+                        className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                      >
+                        {presetNumbersForChannel.map((num) => (
+                          <option key={num} value={num}>
+                            {num}
+                          </option>
+                        ))}
+                        <option value="__custom__">رقم آخر (إدخال يدوي)</option>
+                      </select>
+                      {useCustomWalletNumber && (
+                        <input
+                          type="text"
+                          maxLength={64}
+                          dir="ltr"
+                          value={limitWalletNumber}
+                          onChange={(e) => {
+                            walletNumberTouchedRef.current = true;
+                            setLimitWalletNumber(e.target.value);
+                          }}
+                          placeholder={
+                            channel === 'vodafone_cash'
+                              ? 'مثال: 01012345678'
+                              : 'مثال: name@instapay أو 010xxxxxxxx'
+                          }
+                          className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <input
+                        type="text"
+                        maxLength={64}
+                        list="incoming-limit-wallet-suggestions"
+                        dir="ltr"
+                        value={limitWalletNumber}
+                        onChange={(e) => {
+                          walletNumberTouchedRef.current = true;
+                          setLimitWalletNumber(e.target.value);
+                        }}
+                        placeholder="يُستخدم لحدود فودافون كاش وإنستاباي"
+                        className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                      />
+                      {walletSuggestions.length > 0 && (
+                        <datalist id="incoming-limit-wallet-suggestions">
+                          {walletSuggestions.map((s) => (
+                            <option key={`${s.channel}-${s.normalized}`} value={s.number}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </datalist>
+                      )}
+                    </>
                   )}
                 </div>
                 <LimitImpactStrip
@@ -776,7 +772,11 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                   direction="receive"
                   onSelect={(alt) => {
                     walletNumberTouchedRef.current = true;
-                    setLimitWalletNumber(alt.walletNumberDisplay);
+                    const picked = cleanWalletNumberInput(alt.walletNumberDisplay);
+                    setUseCustomWalletNumber(
+                      presetNumbersForChannel.length > 0 && !presetNumbersForChannel.includes(picked)
+                    );
+                    setLimitWalletNumber(picked);
                     if (alt.walletId) setWalletId(alt.walletId);
                   }}
                 />
@@ -826,27 +826,6 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                 options={referenceOptions}
                 label="الرقم المرجعي (اختر محفظتك أو يدوي)"
               />
-
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">عمولة البنك (رقم فقط — للعرض)</label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={bankFeeStr}
-                  onChange={(e) => {
-                    const normalized = e.target.value
-                      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-                      .replace(/[,٫]/g, '.')
-                      .replace(/[^0-9.]/g, '')
-                      .replace(/(\..*)\./g, '$1');
-                    setBankFeeStr(normalized);
-                  }}
-                  placeholder="0"
-                  dir="ltr"
-                  className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-                />
-                <p className="text-[11px] text-slate-500 mt-1">للعرض والإحصاء فقط — لا تُخصم من مبلغ الوارد أو الرصيد</p>
-              </div>
 
               {canUpload && (
                 <ReceiptDropzone
@@ -1039,18 +1018,15 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                     {cleanWalletNumberInput(limitWalletNumber) || effectiveLimitWalletNumber || 'غير محدد'}
                   </span>
                 </div>
-                <div className="col-span-2">
-                  <span className="text-slate-500 block text-xs">عمولة البنك (للعرض فقط — لا تُخصم)</span>
-                  <span className="font-bold text-amber-700 font-mono-num text-sm">
-                    {formatPiasters(bankFeePiasters)}
-                  </span>
-                </div>
               </div>
               {computedProfit && (
                 <div className="text-xs text-slate-600 border-t border-slate-200 pt-2.5">
                   {computedProfit.formulaText}
                 </div>
               )}
+              <div className="text-xs text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
+                يُضاف هذا الربح ضمن صندوق <strong>«ربح متوقع (من الوارد)»</strong> فقط، ولا يُخصم منه للتوفير تلقائياً إلا بعد تنفيذ عملية الصادر.
+              </div>
             </div>
 
             {incomingLimitExceeded && (
@@ -1143,14 +1119,14 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
 
   const [amountStr, setAmountStr] = useState('');
   const [bankFeeStr, setBankFeeStr] = useState('');
-  const [bankFeeSource, setBankFeeSource] = useState<BankFeeSource>('balance');
+  const [bankFeeSource, setBankFeeSource] = useState<BankFeeSource>('profit');
   const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
   const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
   const [channel, setChannel] = useState<TransferChannel>('instapay');
-  const [limitWalletNumber, setLimitWalletNumber] = useState<string>(() => {
-    const first = activeWallets[0];
-    return first && first.walletType === 'instapay' ? cleanWalletNumberInput(first.accountIdentifier) : '';
-  });
+  const [limitWalletNumber, setLimitWalletNumber] = useState<string>(
+    () => PRESET_LIMIT_WALLET_NUMBERS.instapay?.[0] ?? ''
+  );
+  const [useCustomWalletNumber, setUseCustomWalletNumber] = useState(false);
   const walletNumberTouchedRef = useRef(false);
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
@@ -1171,6 +1147,28 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
   const totalWalletDeduction = validAmount + validBankFee;
   const mainBalanceDeduction = validAmount + (bankFeeSource === 'balance' ? validBankFee : 0);
 
+  const outgoingProfitPreview = useMemo(() => {
+    if (!canViewProfitTotals) return null;
+    const approvedInc = existingIncoming.filter((t) => t.status === 'approved');
+    const totalIncAmount = approvedInc.reduce((acc, t) => acc + t.amountPiasters, 0);
+    const totalIncProfit = approvedInc.reduce((acc, t) => acc + t.profitPiasters, 0);
+    if (totalIncAmount <= 0 || totalIncProfit <= 0) return null;
+
+    const effectiveRatePct = (totalIncProfit / totalIncAmount) * 100;
+    const rateLabel = `${Number(effectiveRatePct.toFixed(2))}%`;
+    const expectedProfitPiasters =
+      validAmount > 0 ? Math.round((validAmount * totalIncProfit) / totalIncAmount) : 0;
+    const feeFromProfitPiasters = bankFeeSource === 'profit' ? validBankFee : 0;
+    const netProfitAfterFeePiasters = expectedProfitPiasters - feeFromProfitPiasters;
+
+    return {
+      rateLabel,
+      expectedProfitPiasters,
+      feeFromProfitPiasters,
+      netProfitAfterFeePiasters,
+    };
+  }, [canViewProfitTotals, existingIncoming, validAmount, validBankFee, bankFeeSource]);
+
   const selectedWallet = wallets.find((w) => w.id === walletId);
   const canViewOutgoingHistory = userHasPermission(user, 'view.outgoing');
   const walletSuggestions = useMemo(
@@ -1178,20 +1176,25 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
     [wallets, existingIncoming, existingOutgoing, channel]
   );
 
+  const presetNumbersForChannel = PRESET_LIMIT_WALLET_NUMBERS[channel] ?? [];
+
   const handleOutgoingChannelChange = (nextChannel: TransferChannel) => {
     setChannel(nextChannel);
-    if (!walletNumberTouchedRef.current) {
-      if (isLimitChannel(nextChannel) && selectedWallet && selectedWallet.walletType === nextChannel) {
-        setLimitWalletNumber(cleanWalletNumberInput(selectedWallet.accountIdentifier));
-      } else {
-        setLimitWalletNumber('');
+    const nextPresets = PRESET_LIMIT_WALLET_NUMBERS[nextChannel] ?? [];
+    if (nextPresets.length > 0) {
+      if (!nextPresets.includes(cleanWalletNumberInput(limitWalletNumber))) {
+        setLimitWalletNumber(nextPresets[0]);
       }
+      setUseCustomWalletNumber(false);
+    } else if (!walletNumberTouchedRef.current) {
+      setLimitWalletNumber('');
+      setUseCustomWalletNumber(false);
     }
   };
 
   const handleOutgoingWalletChange = (nextWalletId: number) => {
     setWalletId(nextWalletId);
-    if (!walletNumberTouchedRef.current) {
+    if (!walletNumberTouchedRef.current && presetNumbersForChannel.length === 0) {
       const nextW = wallets.find((w) => w.id === nextWalletId);
       if (nextW && isLimitChannel(channel) && nextW.walletType === channel) {
         setLimitWalletNumber(cleanWalletNumberInput(nextW.accountIdentifier));
@@ -1420,35 +1423,6 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
           <form onSubmit={goToReview} className="p-6 space-y-5">
             {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
 
-            {clientSuggestions.length > 0 && (
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
-                  اختيار سريع من المستلمين المسجلين والسابقين
-                </label>
-                <select
-                  value=""
-                  onChange={(e) => {
-                    const picked = clientSuggestions.find((c) => c.key === e.target.value);
-                    if (picked) {
-                      setRecipientName(picked.name);
-                      setRecipientPhone(picked.phone);
-                      handleOutgoingChannelChange(picked.preferredChannel);
-                      setSavedClientSuccess(picked.source === 'saved');
-                    }
-                  }}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50"
-                >
-                  <option value="">-- اختر مستلماً مسجلاً أو أدخل مستلماً جديداً بالأسفل --</option>
-                  {clientSuggestions.map((c) => (
-                    <option key={c.key} value={c.key}>
-                      {c.source === 'saved' ? '★ ' : ''}
-                      {c.name} {c.phone ? `(${c.phone})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">المبلغ المحول (جنيه مصري) *</label>
@@ -1619,33 +1593,81 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                       <span className="text-xs font-normal text-slate-500 mr-1.5">— اختياري</span>
                     )}
                   </label>
-                  <input
-                    type="text"
-                    maxLength={64}
-                    list="outgoing-limit-wallet-suggestions"
-                    dir="ltr"
-                    value={limitWalletNumber}
-                    onChange={(e) => {
-                      walletNumberTouchedRef.current = true;
-                      setLimitWalletNumber(e.target.value);
-                    }}
-                    placeholder={
-                      channel === 'vodafone_cash'
-                        ? 'مثال: 01012345678'
-                        : channel === 'instapay'
-                        ? 'مثال: name@instapay أو 010xxxxxxxx'
-                        : 'يُستخدم لحدود فودافون كاش وإنستاباي'
-                    }
-                    className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-600/20 focus:border-rose-600"
-                  />
-                  {walletSuggestions.length > 0 && (
-                    <datalist id="outgoing-limit-wallet-suggestions">
-                      {walletSuggestions.map((s) => (
-                        <option key={`${s.channel}-${s.normalized}`} value={s.number}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </datalist>
+                  {presetNumbersForChannel.length > 0 ? (
+                    <div className="space-y-2">
+                      <select
+                        dir="ltr"
+                        value={
+                          useCustomWalletNumber
+                            ? '__custom__'
+                            : presetNumbersForChannel.includes(cleanWalletNumberInput(limitWalletNumber))
+                            ? cleanWalletNumberInput(limitWalletNumber)
+                            : presetNumbersForChannel[0]
+                        }
+                        onChange={(e) => {
+                          walletNumberTouchedRef.current = true;
+                          const val = e.target.value;
+                          if (val === '__custom__') {
+                            setUseCustomWalletNumber(true);
+                            setLimitWalletNumber('');
+                          } else {
+                            setUseCustomWalletNumber(false);
+                            setLimitWalletNumber(val);
+                          }
+                        }}
+                        className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-rose-600/20 focus:border-rose-600"
+                      >
+                        {presetNumbersForChannel.map((num) => (
+                          <option key={num} value={num}>
+                            {num}
+                          </option>
+                        ))}
+                        <option value="__custom__">رقم آخر (إدخال يدوي)</option>
+                      </select>
+                      {useCustomWalletNumber && (
+                        <input
+                          type="text"
+                          maxLength={64}
+                          dir="ltr"
+                          value={limitWalletNumber}
+                          onChange={(e) => {
+                            walletNumberTouchedRef.current = true;
+                            setLimitWalletNumber(e.target.value);
+                          }}
+                          placeholder={
+                            channel === 'vodafone_cash'
+                              ? 'مثال: 01012345678'
+                              : 'مثال: name@instapay أو 010xxxxxxxx'
+                          }
+                          className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-600/20 focus:border-rose-600"
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <input
+                        type="text"
+                        maxLength={64}
+                        list="outgoing-limit-wallet-suggestions"
+                        dir="ltr"
+                        value={limitWalletNumber}
+                        onChange={(e) => {
+                          walletNumberTouchedRef.current = true;
+                          setLimitWalletNumber(e.target.value);
+                        }}
+                        placeholder="يُستخدم لحدود فودافون كاش وإنستاباي"
+                        className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-600/20 focus:border-rose-600"
+                      />
+                      {walletSuggestions.length > 0 && (
+                        <datalist id="outgoing-limit-wallet-suggestions">
+                          {walletSuggestions.map((s) => (
+                            <option key={`${s.channel}-${s.normalized}`} value={s.number}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </datalist>
+                      )}
+                    </>
                   )}
                 </div>
                 <LimitImpactStrip
@@ -1660,7 +1682,11 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   direction="send"
                   onSelect={(alt) => {
                     walletNumberTouchedRef.current = true;
-                    setLimitWalletNumber(alt.walletNumberDisplay);
+                    const picked = cleanWalletNumberInput(alt.walletNumberDisplay);
+                    setUseCustomWalletNumber(
+                      presetNumbersForChannel.length > 0 && !presetNumbersForChannel.includes(picked)
+                    );
+                    setLimitWalletNumber(picked);
                     if (alt.walletId) setWalletId(alt.walletId);
                   }}
                 />
@@ -1712,17 +1738,6 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() => setBankFeeSource('balance')}
-                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                        bankFeeSource === 'balance'
-                          ? 'bg-amber-600 text-white border-amber-600'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      {BANK_FEE_SOURCE_LABELS.balance}
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => setBankFeeSource('profit')}
                       className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                         bankFeeSource === 'profit'
@@ -1731,6 +1746,17 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                       }`}
                     >
                       {BANK_FEE_SOURCE_LABELS.profit}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBankFeeSource('balance')}
+                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        bankFeeSource === 'balance'
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {BANK_FEE_SOURCE_LABELS.balance}
                     </button>
                   </div>
                 </div>
@@ -1824,6 +1850,52 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   </strong>
                 </span>
               </div>
+
+              {outgoingProfitPreview && validAmount > 0 && (
+                <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-emerald-900">معاينة الربح لهذا الصادر</span>
+                    <span className="text-[11px] font-medium text-emerald-800">
+                      مبني على نسبة الوارد المعتمدة ({outgoingProfitPreview.rateLabel})
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div className="bg-white border border-emerald-200/80 rounded-lg px-2.5 py-2">
+                      <div className="text-slate-500 text-[11px]">نسبة الربح (من الوارد)</div>
+                      <div className="text-sm font-bold font-mono-num text-emerald-700 mt-0.5">
+                        {outgoingProfitPreview.rateLabel}
+                      </div>
+                    </div>
+                    <div className="bg-white border border-emerald-200/80 rounded-lg px-2.5 py-2">
+                      <div className="text-slate-500 text-[11px]">الربح المتوقع لهذا المبلغ</div>
+                      <div className="text-sm font-bold font-mono-num text-slate-900 mt-0.5">
+                        {formatPiasters(outgoingProfitPreview.expectedProfitPiasters)}
+                      </div>
+                    </div>
+                    <div className="bg-white border border-emerald-200/80 rounded-lg px-2.5 py-2">
+                      <div className="text-slate-500 text-[11px]">عمولة البنك المخصومة من الربح</div>
+                      <div className="text-sm font-bold font-mono-num text-amber-700 mt-0.5">
+                        {formatPiasters(outgoingProfitPreview.feeFromProfitPiasters)}
+                      </div>
+                      {bankFeeSource === 'balance' && validBankFee > 0 && (
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          مخصومة من الرصيد الأساسي — لا تخفض الربح
+                        </div>
+                      )}
+                    </div>
+                    <div className="bg-white border border-emerald-300 rounded-lg px-2.5 py-2">
+                      <div className="text-slate-500 text-[11px]">صافي الربح بعد العمولات</div>
+                      <div
+                        className={`text-sm font-bold font-mono-num mt-0.5 ${
+                          outgoingProfitPreview.netProfitAfterFeePiasters < 0 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {formatPiasters(outgoingProfitPreview.netProfitAfterFeePiasters)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {canViewProfitTotals && bankFeeSource === 'profit' && (
                 <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1950,6 +2022,43 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   </span>
                 )}
               </div>
+              {outgoingProfitPreview && validAmount > 0 && (
+                <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-2.5 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-emerald-900">
+                      نسبة الربح (من الوارد):{' '}
+                      <strong className="font-mono-num text-emerald-700">{outgoingProfitPreview.rateLabel}</strong>
+                    </span>
+                    <span className="text-emerald-900">
+                      الربح المتوقع:{' '}
+                      <strong className="font-mono-num">{formatPiasters(outgoingProfitPreview.expectedProfitPiasters)}</strong>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-emerald-200/70">
+                    <span className="text-slate-700">
+                      عمولة البنك المخصومة من الربح:{' '}
+                      <strong className="font-mono-num text-amber-700">
+                        {formatPiasters(outgoingProfitPreview.feeFromProfitPiasters)}
+                      </strong>
+                      {bankFeeSource === 'balance' && validBankFee > 0 && (
+                        <span className="text-[11px] text-slate-500 mr-1">
+                          (مخصومة من الرصيد الأساسي — لا تخفض الربح)
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-emerald-900">
+                      صافي الربح بعد العمولات:{' '}
+                      <strong
+                        className={`font-mono-num ${
+                          outgoingProfitPreview.netProfitAfterFeePiasters < 0 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {formatPiasters(outgoingProfitPreview.netProfitAfterFeePiasters)}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )}
               {canViewProfitTotals && bankFeeSource === 'profit' && validBankFee > 0 && (
                 <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg px-3 py-2 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-2">
                   <span>إجمالي الربح المستحق (قبل ← بعد):</span>
@@ -1972,10 +2081,15 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   تنبيه: عمولة البنك ({formatPiasters(validBankFee)}) تتجاوز إجمالي الربح المستحق حالياً ({formatPiasters(totalWorkspaceProfit)})، وسيظهر صافي الربح بالسالب مؤقتاً.
                 </div>
               )}
-              <div className="text-xs text-slate-600 border-t border-slate-200 pt-2.5">
-                {validBankFee > 0 && bankFeeSource === 'profit'
-                  ? `تنبيه محاسبي: يُخصم المبلغ المحول (${formatPiasters(validAmount)}) من الرصيد الأساسي، بينما تُخصم عمولة البنك (${formatPiasters(validBankFee)}) من الربح المستحق (إجمالي السحب الفعلي من المحفظة ${formatPiasters(totalWalletDeduction)}) دون خفض إجمالي الوارد.`
-                  : `تنبيه محاسبي: يخفض هذا التحويل ${validBankFee > 0 ? 'مع عمولة البنك ' : ''}الرصيد الأساسي فقط ولا يخفض إجمالي الوارد أو أرباح عمليات الوارد السابقة.`}
+              <div className="text-xs text-slate-600 border-t border-slate-200 pt-2.5 space-y-1.5">
+                <div>
+                  {validBankFee > 0 && bankFeeSource === 'profit'
+                    ? `تنبيه محاسبي: يُخصم المبلغ المحول (${formatPiasters(validAmount)}) من الرصيد الأساسي، بينما تُخصم عمولة البنك (${formatPiasters(validBankFee)}) من الربح المستحق (إجمالي السحب الفعلي من المحفظة ${formatPiasters(totalWalletDeduction)}) دون خفض إجمالي الوارد.`
+                    : `تنبيه محاسبي: يخفض هذا التحويل ${validBankFee > 0 ? 'مع عمولة البنك ' : ''}الرصيد الأساسي فقط ولا يخفض إجمالي الوارد أو أرباح عمليات الوارد السابقة.`}
+                </div>
+                <div className="text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                  عند اعتماد هذا الصادر سيتم استقطاع نسبة التوفير التلقائية (إن كانت مفعّلة) من صافي الربح بعد خصم عمولات البنك.
+                </div>
               </div>
             </div>
 

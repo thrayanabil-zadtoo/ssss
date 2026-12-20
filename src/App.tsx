@@ -3,6 +3,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   BarChart3,
+  CalendarDays,
   Coins,
   FileSearch,
   Gauge,
@@ -28,6 +29,7 @@ import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
 import { IncomingView } from './components/IncomingView.tsx';
 import { LimitsView } from './components/LimitsView.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
+import { MonthlyProfitsView } from './components/MonthlyProfitsView.tsx';
 import { OutgoingView } from './components/OutgoingView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ProfitsView } from './components/ProfitsView.tsx';
@@ -102,6 +104,7 @@ const PAGE_ORDER: NavTarget['page'][] = [
   'incoming',
   'outgoing',
   'profits',
+  'monthly_profits',
   'savings',
   'wallets',
   'limits',
@@ -124,6 +127,8 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
       return userHasPermission(u, 'view.outgoing');
     case 'profits':
       return userHasPermission(u, 'view.profits');
+    case 'monthly_profits':
+      return userHasPermission(u, 'view.profits') && userHasPermission(u, 'fin.profits.view_totals');
     case 'savings':
       return (
         u.isSuperAdmin ||
@@ -683,6 +688,7 @@ export default function App() {
       badgeCount: summary.overCollectedWarning ? 1 : 0,
       badgeTone: 'amber',
     },
+    { page: 'monthly_profits', label: 'الأرباح الشهرية', icon: CalendarDays, visible: isPageVisibleForUser(user, 'monthly_profits') },
     { page: 'savings', label: 'صندوق التوفير', icon: PiggyBank, visible: isPageVisibleForUser(user, 'savings') },
     { page: 'wallets', label: 'المحافظ والحسابات', icon: Wallet, visible: isPageVisibleForUser(user, 'wallets') },
     {
@@ -1106,6 +1112,18 @@ export default function App() {
                     initialTab={nav.tab}
                     onOpenCollectProfit={() => setShowCollectProfit(true)}
                     onRefresh={() => loadWorkspaceData(user)}
+                    onPrintReport={handlePrintReport}
+                  />
+                )}
+
+                {nav.page === 'monthly_profits' && (
+                  <MonthlyProfitsView
+                    incoming={incoming}
+                    outgoing={outgoing}
+                    collections={collections}
+                    savingsMovements={savingsMovements}
+                    wallets={wallets}
+                    canViewTotals={canViewProfitTotals}
                     onPrintReport={handlePrintReport}
                   />
                 )}

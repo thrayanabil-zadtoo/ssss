@@ -831,8 +831,8 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
           </div>
           <h3 className="text-base font-bold text-slate-900">لا توجد صناديق توفير بعد</h3>
           <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-            أنشئ صناديق مخصصة مع استقطاع تلقائي من الأرباح (نسبة مئوية أو مبلغ ثابت)، يومياً أو أسبوعياً أو مع كل
-            إيداع وارد.
+            أنشئ صناديق مخصصة مع استقطاع تلقائي من الأرباح (نسبة مئوية أو مبلغ ثابت)، يومياً أو أسبوعياً أو بعد كل
+            عملية صادر معتمدة (بعد خصم عمولات البنك).
           </p>
           {canManageSavings && (
             <button
@@ -2143,8 +2143,8 @@ const BoxFormModal: React.FC<BoxFormModalProps> = ({
 
                 {autoSchedule === 'per_deposit' && (
                   <p className="text-[11px] text-amber-900/90 leading-relaxed">
-                    عند تفعيل هذا الخيار، يُخصم {autoMode === 'percent' ? 'تلك النسبة' : 'هذا المبلغ'} تلقائياً من ربح كل
-                    عملية وارد معتمدة حتى لو تكررت عدة مرات في اليوم نفسه.
+                    عند تفعيل هذا الخيار، يُخصم {autoMode === 'percent' ? 'تلك النسبة' : 'هذا المبلغ'} تلقائياً من صافي
+                    ربح كل عملية صادر معتمدة بعد خصم عمولات البنك (ولا يُخصم عند إضافة الوارد حيث يظهر في «ربح متوقع»).
                   </p>
                 )}
               </div>

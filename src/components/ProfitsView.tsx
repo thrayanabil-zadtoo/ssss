@@ -225,10 +225,15 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
       )}
 
       {/* Primary KPIs */}
-      <div className={`grid grid-cols-1 sm:grid-cols-2 ${canViewTotals ? 'lg:grid-cols-5' : 'lg:grid-cols-2'} gap-4`}>
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${canViewTotals ? 'lg:grid-cols-6' : 'lg:grid-cols-3'} gap-4`}>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">إجمالي الوارد المعتمد</div>
           <div className="text-xl font-bold text-emerald-700 font-mono-num mt-1">{formatPiasters(summary.totalIncomingPiasters)}</div>
+        </div>
+        <div className="bg-sky-50/60 border border-sky-200 rounded-xl p-4">
+          <div className="text-xs font-medium text-sky-800">ربح متوقع (من الوارد)</div>
+          <div className="text-xl font-bold text-sky-700 font-mono-num mt-1">{formatPiasters(summary.grossProfitDuePiasters)}</div>
+          <div className="text-[11px] text-sky-700/80 mt-1">مستقل عن الخصومات والتوفير</div>
         </div>
         <button
           type="button"
@@ -241,7 +246,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
           <div className="text-xl font-bold text-indigo-700 font-mono-num mt-1">{formatPiasters(summary.totalProfitDuePiasters)}</div>
           {canViewTotals && (summary.totalOutgoingBankFeesFromProfitPiasters !== 0 || Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0) && (
             <div className="text-[11px] text-slate-500 mt-1 font-mono-num leading-relaxed">
-              الأصل {formatPiasters(summary.grossProfitDuePiasters)}
+              المتوقع {formatPiasters(summary.grossProfitDuePiasters)}
               {summary.totalOutgoingBankFeesFromProfitPiasters !== 0
                 ? ` · خصم بنك: -${formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters)}`
                 : ''}

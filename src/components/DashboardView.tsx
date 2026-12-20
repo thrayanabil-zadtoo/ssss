@@ -47,6 +47,7 @@ export type NavTarget =
   | { page: 'incoming'; statusFilter?: 'all' | 'approved' | 'pending' }
   | { page: 'outgoing'; statusFilter?: 'all' | 'approved' | 'pending' }
   | { page: 'profits'; tab?: 'ledger' | 'collections' | 'bank_fees' }
+  | { page: 'monthly_profits' }
   | { page: 'savings' }
   | { page: 'wallets'; selectedWalletId?: number }
   | { page: 'limits'; direction?: 'send' | 'receive' }
@@ -566,6 +567,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ...(showProfitsSection
       ? [
           {
+            id: 'expected-profit',
+            title: 'ربح متوقع (من الوارد)',
+            value: formatPiasters(summary.grossProfitDuePiasters),
+            sub: 'مستقل عن الخصومات — يُستقطع للتوفير عند الصادر فقط',
+            accent: 'text-sky-700',
+            icon: TrendingUp,
+            clickable: canViewProfits,
+            onClick: () => onNavigate({ page: 'profits', tab: 'ledger' }),
+          },
+          {
             id: 'profit-due',
             title: 'الربح المستحق',
             value: formatPiasters(summary.totalProfitDuePiasters),
@@ -573,7 +584,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               summary.totalOutgoingBankFeesFromProfitPiasters !== 0 ||
               Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0
                 ? [
-                    `الأصل ${formatPiasters(summary.grossProfitDuePiasters)}`,
+                    `المتوقع ${formatPiasters(summary.grossProfitDuePiasters)}`,
                     summary.totalOutgoingBankFeesFromProfitPiasters !== 0
                       ? `خصم بنك: -${formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters)}`
                       : '',
@@ -583,7 +594,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   ]
                     .filter(Boolean)
                     .join(' · ')
-                : 'مجموع أرباح الوارد المستقلة',
+                : 'مجموع أرباح الوارد بعد الخصومات',
             accent: 'text-indigo-700',
             icon: TrendingUp,
             clickable: canViewProfits,
