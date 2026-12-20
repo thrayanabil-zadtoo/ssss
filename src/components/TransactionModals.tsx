@@ -2061,12 +2061,28 @@ export const CollectProfitModal: React.FC<CollectProfitModalProps> = ({ wallets,
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const availableUncollected = Math.max(0, uncollectedProfitPiasters);
+  const noUncollectedAvailable = uncollectedProfitPiasters <= 0;
+  const parsedAmount = parseEgpToPiasters(amountStr);
+  const exceedsUncollected =
+    Number.isInteger(parsedAmount) && parsedAmount > 0 && parsedAmount > availableUncollected;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (noUncollectedAvailable) {
+      setError('لا يوجد رصيد ربح غير محصل متاح للسحب حالياً. لا يتم السحب من التوفير أو من أي رصيد آخر.');
+      return;
+    }
     const amountPiasters = parseEgpToPiasters(amountStr);
     if (!Number.isInteger(amountPiasters) || amountPiasters <= 0) {
       setError('يرجى إدخال مبلغ تحصيل صحيح أكبر من صفر');
+      return;
+    }
+    if (amountPiasters > availableUncollected) {
+      setError(
+        `المبلغ المطلوب (${formatPiasters(amountPiasters)}) يتجاوز الرصيد غير المحصل المتاح (${formatPiasters(availableUncollected)}). لن تتم عملية السحب ولن يُخصم من التوفير أو أي رصيد آخر.`
+      );
       return;
     }
     setSubmitting(true);
@@ -2096,7 +2112,10 @@ export const CollectProfitModal: React.FC<CollectProfitModalProps> = ({ wallets,
           <div>
             <h2 className="text-lg font-bold text-slate-900">تسجيل تحصيل ربح فعلي</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              الربح غير المحصل حالياً: <span className="font-mono-num font-semibold">{formatPiasters(uncollectedProfitPiasters)}</span>
+              الربح غير المحصل المتاح للسحب:{' '}
+              <span className={`font-mono-num font-semibold ${noUncollectedAvailable ? 'text-rose-700' : 'text-emerald-700'}`}>
+                {formatPiasters(availableUncollected)}
+              </span>
             </p>
           </div>
           <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer" aria-label="إغلاق">
@@ -2108,19 +2127,51 @@ export const CollectProfitModal: React.FC<CollectProfitModalProps> = ({ wallets,
           {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
 
           <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs leading-relaxed">
-            يُحفظ هذا القيد في دفتر تحصيل الأرباح المستقل ولا يدخل في إجمالي الوارد حتى لا يُحتسب ربح على الربح.
+            السحب يتم فقط من <strong>الرصيد غير المحصل</strong> ولا يدخل في إجمالي الوارد. إذا تجاوز المبلغ هذا الرصيد فلن تتم عملية السحب ولن يُخصم من التوفير أو من أي رصيد آخر.
           </div>
 
+          {noUncollectedAvailable && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-300 text-rose-900 text-xs font-medium leading-relaxed">
+              لا يوجد رصيد ربح غير محصل متاح للسحب حالياً (0 ج.م). تم إيقاف السحب حتى لا يصبح الرصيد بالسالب.
+            </div>
+          )}
+
+          {!noUncollectedAvailable && exceedsUncollected && (
+            <div className="p-3 rounded-lg bg-rose-50 border border-rose-300 text-rose-900 text-xs font-medium leading-relaxed">
+              المبلغ المطلوب ({formatPiasters(parsedAmount)}) يتجاوز الرصيد غير المحصل المتاح ({formatPiasters(availableUncollected)}). لن تتم عملية السحب ولن يُخصم من التوفير أو أي مكان آخر.
+            </div>
+          )}
+
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1.5">المبلغ المحصل (جنيه مصري) *</label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-sm font-medium text-slate-700">المبلغ المحصل (جنيه مصري) *</label>
+              {!noUncollectedAvailable && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAmountStr(
+                      availableUncollected % 100 === 0
+                        ? String(availableUncollected / 100)
+                        : (availableUncollected / 100).toFixed(2)
+                    )
+                  }
+                  className="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
+                >
+                  سحب كامل المتاح ({formatPiasters(availableUncollected)})
+                </button>
+              )}
+            </div>
             <input
               type="text"
               inputMode="decimal"
               required
+              disabled={noUncollectedAvailable}
               value={amountStr}
               onChange={(e) => setAmountStr(e.target.value)}
               placeholder="مثال: 600"
-              className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg"
+              className={`w-full px-3.5 py-2.5 text-sm font-mono-num border rounded-lg disabled:bg-slate-100 disabled:text-slate-400 ${
+                exceedsUncollected ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+              }`}
             />
           </div>
 
@@ -2186,8 +2237,8 @@ export const CollectProfitModal: React.FC<CollectProfitModalProps> = ({ wallets,
             </button>
             <button
               type="submit"
-              disabled={submitting}
-              className="px-5 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer disabled:opacity-50"
+              disabled={submitting || noUncollectedAvailable || exceedsUncollected}
+              className="px-5 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {submitting ? 'جارٍ التسجيل...' : 'حفظ تحصيل الربح'}
             </button>

@@ -874,6 +874,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
         <EditProfitCollectionModal
           collection={editingCollection}
           wallets={wallets}
+          maxAllowedPiasters={canViewTotals ? Math.max(0, summary.uncollectedProfitPiasters + editingCollection.amountPiasters) : undefined}
           onClose={() => setEditingCollection(null)}
           onSaved={() => {
             setEditingCollection(null);
@@ -899,6 +900,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
 interface EditProfitCollectionModalProps {
   collection: ProfitCollection;
   wallets: WalletRecord[];
+  maxAllowedPiasters?: number;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -906,6 +908,7 @@ interface EditProfitCollectionModalProps {
 const EditProfitCollectionModal: React.FC<EditProfitCollectionModalProps> = ({
   collection,
   wallets,
+  maxAllowedPiasters,
   onClose,
   onSaved,
 }) => {
@@ -928,12 +931,25 @@ const EditProfitCollectionModal: React.FC<EditProfitCollectionModalProps> = ({
     [wallets, collection.walletId]
   );
 
+  const parsedAmount = parseEgpToPiasters(amountStr);
+  const exceedsMax =
+    maxAllowedPiasters !== undefined &&
+    Number.isFinite(parsedAmount) &&
+    parsedAmount > 0 &&
+    parsedAmount > maxAllowedPiasters;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     const amountPiasters = parseEgpToPiasters(amountStr);
     if (!Number.isFinite(amountPiasters) || amountPiasters <= 0) {
       setError('يرجى إدخال مبلغ تحصيل صحيح أكبر من صفر.');
+      return;
+    }
+    if (maxAllowedPiasters !== undefined && amountPiasters > maxAllowedPiasters) {
+      setError(
+        `المبلغ المطلوب يتجاوز الرصيد غير المحصل المتاح لهذا السند (${formatPiasters(maxAllowedPiasters)}). السحب يتم من الرصيد غير المحصل فقط ولا يُخصم من التوفير أو أي رصيد آخر.`
+      );
       return;
     }
     const parsedWalletId = Number(walletId);
@@ -987,6 +1003,19 @@ const EditProfitCollectionModal: React.FC<EditProfitCollectionModalProps> = ({
             <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">{error}</div>
           )}
 
+          {maxAllowedPiasters !== undefined && (
+            <div className="p-2.5 rounded-lg bg-indigo-50 border border-indigo-200 text-[11px] text-indigo-900">
+              الحد الأقصى المتاح لهذا السند من الرصيد غير المحصل:{' '}
+              <strong className="font-mono-num">{formatPiasters(maxAllowedPiasters)}</strong>
+            </div>
+          )}
+
+          {exceedsMax && maxAllowedPiasters !== undefined && (
+            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-xs text-rose-900 font-medium">
+              المبلغ المطلوب يتجاوز الرصيد غير المحصل المتاح ({formatPiasters(maxAllowedPiasters)}). لن يُخصم من التوفير أو أي رصيد آخر.
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">المبلغ المحصل (ج.م) *</label>
@@ -996,7 +1025,9 @@ const EditProfitCollectionModal: React.FC<EditProfitCollectionModalProps> = ({
                 value={amountStr}
                 onChange={(e) => setAmountStr(e.target.value)}
                 required
-                className="w-full px-3 py-2 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                className={`w-full px-3 py-2 text-sm font-mono-num border rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 ${
+                  exceedsMax ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                }`}
               />
             </div>
             <div>
@@ -1083,8 +1114,8 @@ const EditProfitCollectionModal: React.FC<EditProfitCollectionModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-lg cursor-pointer"
+              disabled={saving || exceedsMax}
+              className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed rounded-lg cursor-pointer"
             >
               {saving ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
             </button>

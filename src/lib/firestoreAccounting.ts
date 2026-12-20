@@ -2892,6 +2892,38 @@ export const firestoreApi = {
     if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
       throw new BusinessError('مبلغ تحصيل الربح يجب أن يكون أكبر من صفر');
     }
+
+    const [inc, out, cols, savMovs] = await Promise.all([
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawCollections(wsId),
+      fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
+    ]);
+    const approvedInc = inc.filter((t) => t.status === 'approved');
+    const approvedOutProfitFees = out.filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit');
+    const grossProfit = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
+    const incFees = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+    const outProfitFees = approvedOutProfitFees.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+    const savFromProfit = savMovs
+      .filter((m) => Boolean(m.deductFromProfit))
+      .reduce((a, m) => a + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters), 0);
+    const netProfitAfterFeesAndSavings = grossProfit - incFees - outProfitFees - savFromProfit;
+    const totalCollected = cols.reduce((a, c) => a + c.amountPiasters, 0);
+    const availableUncollected = netProfitAfterFeesAndSavings - totalCollected;
+    const fmtEgp = (p: number) =>
+      `${(Math.max(0, p) / 100).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ج.م`;
+
+    if (availableUncollected <= 0) {
+      throw new BusinessError(
+        'لا يوجد رصيد ربح غير محصل متاح للسحب حالياً — السحب يتم من الرصيد غير المحصل فقط ولا يُخصم من التوفير أو أي رصيد آخر.'
+      );
+    }
+    if (body.amountPiasters > availableUncollected) {
+      throw new BusinessError(
+        `المبلغ المطلوب سحبه يتجاوز الرصيد غير المحصل المتاح (${fmtEgp(availableUncollected)}). لم تتم عملية السحب ولن يُخصم من التوفير أو أي رصيد آخر.`
+      );
+    }
+
     const walletSnap = await getDoc(doc(db, 'workspaces', wsKey, 'wallets', String(body.walletId)));
     if (!walletSnap.exists()) throw new BusinessError('المحفظة المختارة غير موجودة');
     const wallet = walletSnap.data() as any;
@@ -2964,6 +2996,34 @@ export const firestoreApi = {
     const existingSnap = await getDoc(colRef);
     if (!existingSnap.exists()) throw new BusinessError('سند تحصيل الربح غير موجود', 404);
     const existing = existingSnap.data() as ProfitCollection & { workspaceId: number };
+
+    const [inc, out, cols, savMovs] = await Promise.all([
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawCollections(wsId),
+      fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
+    ]);
+    const approvedInc = inc.filter((t) => t.status === 'approved');
+    const approvedOutProfitFees = out.filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit');
+    const grossProfit = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
+    const incFees = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+    const outProfitFees = approvedOutProfitFees.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+    const savFromProfit = savMovs
+      .filter((m) => Boolean(m.deductFromProfit))
+      .reduce((a, m) => a + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters), 0);
+    const netProfitAfterFeesAndSavings = grossProfit - incFees - outProfitFees - savFromProfit;
+    const totalOtherCollected = cols
+      .filter((c) => Number(c.id) !== Number(id))
+      .reduce((a, c) => a + c.amountPiasters, 0);
+    const maxAllowed = netProfitAfterFeesAndSavings - totalOtherCollected;
+    const fmtEgp = (p: number) =>
+      `${(Math.max(0, p) / 100).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ج.م`;
+
+    if (body.amountPiasters > maxAllowed) {
+      throw new BusinessError(
+        `المبلغ المطلوب يتجاوز الرصيد غير المحصل المتاح لهذا السند (${fmtEgp(maxAllowed)}). السحب يتم من الرصيد غير المحصل فقط ولا يُخصم من التوفير أو أي رصيد آخر.`
+      );
+    }
 
     const walletSnap = await getDoc(doc(db, 'workspaces', wsKey, 'wallets', String(body.walletId)));
     if (!walletSnap.exists()) throw new BusinessError('المحفظة المختارة غير موجودة');
@@ -3439,12 +3499,28 @@ export const firestoreApi = {
       const allBoxMovs = await getDocs(
         query(collection(db, 'workspaces', wsKey, 'savingsMovements'), where('boxId', '==', body.boxId), limit(1000))
       );
-      const balance = allBoxMovs.docs.reduce((acc, d) => {
+      let balance = 0;
+      let cashBalance = 0;
+      let appBalance = 0;
+      for (const d of allBoxMovs.docs) {
         const m = d.data() as SavingsMovement;
-        return acc + (m.type === 'deposit' ? Number(m.amountPiasters || 0) : -Number(m.amountPiasters || 0));
-      }, 0);
+        const signed = m.type === 'deposit' ? Number(m.amountPiasters || 0) : -Number(m.amountPiasters || 0);
+        balance += signed;
+        if (m.sourceType === 'cash' && !m.deductFromProfit) {
+          cashBalance += signed;
+        } else {
+          appBalance += signed;
+        }
+      }
       if (body.amountPiasters > balance) {
-        throw new BusinessError('المبلغ المطلوب سحبه أكبر من الرصيد المتاح في هذا الصندوق');
+        throw new BusinessError('المبلغ المطلوب سحبه أكبر من إجمالي الرصيد المتاح في هذا الصندوق');
+      }
+      const isCashBucket = sourceType === 'cash' && !deductFromProfit;
+      if (isCashBucket && body.amountPiasters > cashBalance) {
+        throw new BusinessError('المبلغ المطلوب سحبه أكبر من رصيد التوفير النقدي المتاح في هذا الصندوق');
+      }
+      if (!isCashBucket && body.amountPiasters > appBalance) {
+        throw new BusinessError('المبلغ المطلوب سحبه أكبر من رصيد التوفير من البرنامج المتاح في هذا الصندوق');
       }
     }
 

@@ -136,25 +136,55 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const savingsStats = useMemo(() => {
     const perBox = new Map<
       number,
-      { balance: number; monthDeposits: number; deductedFromProfit: number; movementCount: number }
+      {
+        balance: number;
+        appBalance: number;
+        cashBalance: number;
+        monthDeposits: number;
+        deductedFromProfit: number;
+        movementCount: number;
+      }
     >();
     for (const b of savingsBoxes) {
-      perBox.set(b.id, { balance: 0, monthDeposits: 0, deductedFromProfit: 0, movementCount: 0 });
+      perBox.set(b.id, {
+        balance: 0,
+        appBalance: 0,
+        cashBalance: 0,
+        monthDeposits: 0,
+        deductedFromProfit: 0,
+        movementCount: 0,
+      });
     }
     let totalBalance = 0;
+    let totalAppBalance = 0;
+    let totalCashBalance = 0;
     let totalMonthDeposits = 0;
     let totalDeductedFromProfit = 0;
 
     for (const m of savingsMovements) {
       let entry = perBox.get(m.boxId);
       if (!entry) {
-        entry = { balance: 0, monthDeposits: 0, deductedFromProfit: 0, movementCount: 0 };
+        entry = {
+          balance: 0,
+          appBalance: 0,
+          cashBalance: 0,
+          monthDeposits: 0,
+          deductedFromProfit: 0,
+          movementCount: 0,
+        };
         perBox.set(m.boxId, entry);
       }
       const signed = m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters;
       entry.balance += signed;
       entry.movementCount += 1;
       totalBalance += signed;
+      if (m.sourceType === 'cash' && !m.deductFromProfit) {
+        entry.cashBalance += signed;
+        totalCashBalance += signed;
+      } else {
+        entry.appBalance += signed;
+        totalAppBalance += signed;
+      }
       if (m.type === 'deposit' && (m.movementDateCairo || '').slice(0, 7) === currentMonthKey) {
         entry.monthDeposits += m.amountPiasters;
         totalMonthDeposits += m.amountPiasters;
@@ -168,7 +198,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const activeBoxes = savingsBoxes.filter((b) => b.isActive);
     const displayedBoxes = activeBoxes.length > 0 ? activeBoxes : savingsBoxes;
 
-    return { perBox, activeBoxes, displayedBoxes, totalBalance, totalMonthDeposits, totalDeductedFromProfit };
+    return {
+      perBox,
+      activeBoxes,
+      displayedBoxes,
+      totalBalance,
+      totalAppBalance,
+      totalCashBalance,
+      totalMonthDeposits,
+      totalDeductedFromProfit,
+    };
   }, [savingsBoxes, savingsMovements, currentMonthKey]);
 
   const canViewLimits = canViewIncoming || canViewOutgoing;
@@ -1094,6 +1133,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {savingsStats.displayedBoxes.map((box) => {
                 const st = savingsStats.perBox.get(box.id) || {
                   balance: 0,
+                  appBalance: 0,
+                  cashBalance: 0,
                   monthDeposits: 0,
                   deductedFromProfit: 0,
                   movementCount: 0,
@@ -1184,6 +1225,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
                         <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-600">
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                            <span>
+                              من البرنامج:{' '}
+                              <strong className="font-mono-num text-indigo-700">
+                                {formatPiasters(st.appBalance)}
+                              </strong>
+                            </span>
+                            <span>
+                              نقدي:{' '}
+                              <strong className="font-mono-num text-teal-700">
+                                {formatPiasters(st.cashBalance)}
+                              </strong>
+                            </span>
                             {st.deductedFromProfit !== 0 && (
                               <span>
                                 من الربح:{' '}
