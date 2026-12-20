@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, FileText, Gauge, Image as ImageIcon, Pencil, Plus, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, FileText, Gauge, Image as ImageIcon, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
   CHANNEL_LIMIT_RULES,
@@ -1057,14 +1057,15 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
               >
                 رجوع للتعديل
               </button>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   disabled={submitting || (incomingLimitExceeded && !limitRiskConfirmed)}
                   onClick={() => handleConfirm(false)}
-                  className="px-4 py-2 text-sm font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 text-sm font-semibold text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
-                  حفظ كقيد معلق للاعتماد
+                  <Clock className="w-4 h-4" />
+                  <span>حفظ في الانتظار</span>
                 </button>
                 {canApproveDirectly && (
                   <button
@@ -2384,7 +2385,12 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
   onUpdated,
 }) => {
   const canApprove = tx.status === 'pending' && userHasPermission(user, 'op.incoming.approve');
-  const canEditProfit = tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.profit.edit_method');
+  const canEditPending = tx.status === 'pending' && (user.isSuperAdmin || userHasPermission(user, 'op.incoming.edit_pending'));
+  const canDeletePending =
+    tx.status === 'pending' &&
+    (user.isSuperAdmin || userHasPermission(user, 'op.incoming.edit_pending') || userHasPermission(user, 'op.incoming.approve'));
+  const canSetProfit = userHasPermission(user, 'fin.profit.set');
+  const canEditProfit = tx.entryKind === 'normal' && !tx.hasReversal && tx.status === 'approved' && userHasPermission(user, 'fin.profit.edit_method');
   const canEditLimitWallet =
     tx.entryKind === 'normal' &&
     !tx.hasReversal &&
@@ -2393,7 +2399,7 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
       (tx.status === 'pending' && userHasPermission(user, 'op.incoming.create')));
   const canReverse = tx.status === 'approved' && tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.reversal.create');
 
-  const [mode, setMode] = useState<'view' | 'reverse' | 'editProfit' | 'editLimitWallet'>(
+  const [mode, setMode] = useState<'view' | 'reverse' | 'editProfit' | 'editLimitWallet' | 'editPending' | 'confirmDelete'>(
     initialMode === 'editLimitWallet' && canEditLimitWallet ? 'editLimitWallet' : 'view'
   );
   const [reason, setReason] = useState('');
@@ -2405,12 +2411,39 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
   const [noProfitReason, setNoProfitReason] = useState(tx.noProfitReason || '');
   const [editWalletNumber, setEditWalletNumber] = useState(tx.limitWalletNumber || '');
   const [editChannel, setEditChannel] = useState<TransferChannel>(tx.channel);
+
+  // Full edit pending state
+  const [pAmountStr, setPAmountStr] = useState(() => String(tx.amountPiasters / 100));
+  const [pDateCairo, setPDateCairo] = useState(tx.txDateCairo);
+  const [pWalletId, setPWalletId] = useState<number>(tx.walletId);
+  const [pChannel, setPChannel] = useState<TransferChannel>(tx.channel);
+  const [pLimitWalletNumber, setPLimitWalletNumber] = useState(tx.limitWalletNumber || '');
+  const [pSenderName, setPSenderName] = useState(tx.senderName || '');
+  const [pSenderPhone, setPSenderPhone] = useState(tx.senderPhone || '');
+  const [pRefNumber, setPRefNumber] = useState(tx.referenceNumber || '');
+  const [pNotes, setPNotes] = useState(tx.notes || '');
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setEditWalletNumber(tx.limitWalletNumber || '');
     setEditChannel(tx.channel);
+    setPAmountStr(String(tx.amountPiasters / 100));
+    setPDateCairo(tx.txDateCairo);
+    setPWalletId(tx.walletId);
+    setPChannel(tx.channel);
+    setPLimitWalletNumber(tx.limitWalletNumber || '');
+    setPSenderName(tx.senderName || '');
+    setPSenderPhone(tx.senderPhone || '');
+    setPRefNumber(tx.referenceNumber || '');
+    setPNotes(tx.notes || '');
+    setProfitMethod(tx.profitMethod);
+    setPercentStr(
+      tx.profitPercentThousandths !== null ? formatPercentFromThousandths(tx.profitPercentThousandths).replace('%', '') : '2.5'
+    );
+    setFixedStr(tx.profitFixedPiasters !== null ? String(tx.profitFixedPiasters / 100) : '');
+    setNoProfitReason(tx.noProfitReason || '');
     setError(null);
     setMode(initialMode === 'editLimitWallet' && canEditLimitWallet ? 'editLimitWallet' : 'view');
   }, [tx.id, tx.limitWalletNumber, tx.channel, initialMode, canEditLimitWallet]);
@@ -2501,6 +2534,69 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
     }
   };
 
+  const handleSavePendingEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const parsedAmt = parseEgpToPiasters(pAmountStr);
+    if (!Number.isInteger(parsedAmt) || parsedAmt <= 0) {
+      setError('يرجى إدخال مبلغ وارد صحيح أكبر من صفر');
+      return;
+    }
+    if (!pWalletId) {
+      setError('يرجى اختيار الحساب المستلم');
+      return;
+    }
+    const pctThousandths = profitMethod === 'percentage' ? parsePercentToThousandths(percentStr) : null;
+    const fixedPiasters = profitMethod === 'fixed' ? parseEgpToPiasters(fixedStr) : null;
+    if (canSetProfit && profitMethod === 'percentage' && (pctThousandths === null || pctThousandths < 0)) {
+      setError('يرجى إدخال نسبة ربح صحيحة');
+      return;
+    }
+    if (canSetProfit && profitMethod === 'fixed' && (fixedPiasters === null || fixedPiasters < 0)) {
+      setError('يرجى إدخال مبلغ ربح ثابت صحيح');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.updateIncomingPending(tx.id, {
+        amountPiasters: parsedAmt,
+        txDateCairo: pDateCairo.trim() || tx.txDateCairo,
+        channel: pChannel,
+        senderName: pSenderName.trim(),
+        senderPhone: pSenderPhone.trim(),
+        walletId: pWalletId,
+        limitWalletNumber: cleanWalletNumberInput(pLimitWalletNumber),
+        referenceNumber: pRefNumber.trim(),
+        notes: pNotes.trim(),
+        profitMethod,
+        profitPercentThousandths: pctThousandths,
+        profitFixedPiasters: fixedPiasters,
+        bankFeePiasters: Number(tx.bankFeePiasters || 0),
+        noProfitReason: profitMethod === 'none' ? noProfitReason.trim() : null,
+      });
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'تعذر حفظ تعديلات عملية الانتظار');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeletePending = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      await api.deleteIncomingPending(tx.id);
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'تعذر حذف عملية الانتظار');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-xl">
@@ -2522,6 +2618,16 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
 
         <div className="p-6 space-y-5 text-sm">
           {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700">{error}</div>}
+
+          {tx.status === 'pending' && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
+              <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <strong>عملية وارد في الانتظار</strong> — لا تؤثر على الأرصدة أو الأرباح إلا بعد الاعتماد.
+                عند اعتمادها سيتم التعامل معها بوقت الانتظار المسجّل (<span className="font-mono-num font-semibold">{tx.txDateCairo}</span>) وليس بوقت الاعتماد الجديد.
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 border border-slate-200 rounded-xl p-4 bg-slate-50/70">
             <div>
@@ -2851,10 +2957,199 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
             </form>
           )}
 
+          {mode === 'editPending' && canEditPending && (
+            <form onSubmit={handleSavePendingEdit} className="border border-amber-300 bg-amber-50/50 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-bold text-slate-900 text-sm">تعديل بيانات عملية الوارد (قبل الاعتماد)</h4>
+                <span className="text-[11px] text-amber-800">يمكنك أيضاً تعديل وقت الانتظار إن لزم الأمر</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">مبلغ الوارد (ج.م) *</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    value={pAmountStr}
+                    onChange={(e) => setPAmountStr(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">وقت الانتظار (يُعتمد عند التفعيل)</label>
+                  <input
+                    type="text"
+                    value={pDateCairo}
+                    onChange={(e) => setPDateCairo(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">الحساب المستلم *</label>
+                  <select
+                    value={pWalletId}
+                    onChange={(e) => setPWalletId(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    {wallets.filter((w) => w.isActive || w.id === tx.walletId).map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">وسيلة الاستلام *</label>
+                  <select
+                    value={pChannel}
+                    onChange={(e) => setPChannel(e.target.value as TransferChannel)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    {Object.entries(CHANNEL_LABELS).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">رقم المحفظة (للحدود)</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={pLimitWalletNumber}
+                    onChange={(e) => setPLimitWalletNumber(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono-num text-right bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">الرقم المرجعي</label>
+                  <input
+                    type="text"
+                    value={pRefNumber}
+                    onChange={(e) => setPRefNumber(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">اسم المرسل</label>
+                  <input
+                    type="text"
+                    value={pSenderName}
+                    onChange={(e) => setPSenderName(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">رقم هاتف المرسل</label>
+                  <input
+                    type="text"
+                    value={pSenderPhone}
+                    onChange={(e) => setPSenderPhone(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              {canSetProfit && (
+                <div className="space-y-2 pt-2 border-t border-amber-200/70">
+                  <label className="block text-xs font-medium text-slate-700">طريقة احتساب الربح</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['percentage', 'fixed', 'none'] as ProfitMethod[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setProfitMethod(m)}
+                        className={`py-1.5 px-2 rounded-lg text-xs font-medium border cursor-pointer ${
+                          profitMethod === m ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {PROFIT_METHOD_LABELS[m]}
+                      </button>
+                    ))}
+                  </div>
+                  {profitMethod === 'percentage' && (
+                    <input
+                      type="text"
+                      value={percentStr}
+                      onChange={(e) => setPercentStr(e.target.value)}
+                      placeholder="النسبة %"
+                      className="w-full px-3 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-lg"
+                    />
+                  )}
+                  {profitMethod === 'fixed' && (
+                    <input
+                      type="text"
+                      value={fixedStr}
+                      onChange={(e) => setFixedStr(e.target.value)}
+                      placeholder="مبلغ الربح الثابت بالجنيه"
+                      className="w-full px-3 py-2 text-sm font-mono-num bg-white border border-slate-300 rounded-lg"
+                    />
+                  )}
+                  {profitMethod === 'none' && (
+                    <input
+                      type="text"
+                      value={noProfitReason}
+                      onChange={(e) => setNoProfitReason(e.target.value)}
+                      placeholder="سبب بدون ربح"
+                      className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                    />
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">ملاحظات</label>
+                <textarea
+                  rows={2}
+                  value={pNotes}
+                  onChange={(e) => setPNotes(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setMode('view')} className="px-3.5 py-1.5 text-xs text-slate-700 hover:bg-slate-200/70 rounded-lg cursor-pointer">
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-40 rounded-lg cursor-pointer"
+                >
+                  {busy ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {mode === 'confirmDelete' && canDeletePending && (
+            <div className="border border-rose-300 bg-rose-50 rounded-xl p-4 space-y-3">
+              <div className="text-sm font-bold text-rose-900">تأكيد حذف عملية الوارد المعلقة</div>
+              <p className="text-xs text-rose-800">
+                هل أنت متأكد من حذف العملية <strong className="font-mono-num">{tx.txCode}</strong> بمبلغ{' '}
+                <strong className="font-mono-num">{formatPiasters(tx.amountPiasters)}</strong> نهائياً؟ (سيُحفظ سجل الحذف في سجل التدقيق).
+              </p>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setMode('view')} className="px-3.5 py-1.5 text-xs text-slate-700 hover:bg-white rounded-lg cursor-pointer">
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleDeletePending}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 rounded-lg cursor-pointer"
+                >
+                  {busy ? 'جارٍ الحذف...' : 'تأكيد الحذف'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Action Footer */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
             <div className="flex flex-wrap items-center gap-2">
-              {canApprove && (
+              {canApprove && mode === 'view' && (
                 <button
                   onClick={handleApprove}
                   disabled={busy}
@@ -2864,7 +3159,33 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
                   <span>اعتماد العملية</span>
                 </button>
               )}
-              {canEditLimitWallet && mode === 'view' && (
+              {canEditPending && mode === 'view' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setMode('editPending');
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold text-amber-800 border border-amber-300 bg-amber-50 hover:bg-amber-100 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>تعديل</span>
+                </button>
+              )}
+              {canDeletePending && mode === 'view' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setMode('confirmDelete');
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold text-rose-700 border border-rose-200 bg-rose-50 hover:bg-rose-100 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>حذف</span>
+                </button>
+              )}
+              {canEditLimitWallet && mode === 'view' && !canEditPending && (
                 <button
                   type="button"
                   onClick={() => {

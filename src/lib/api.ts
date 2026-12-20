@@ -108,6 +108,7 @@ export const api = {
     }
   ) => firestoreApi.updateIncomingPending(activeWorkspaceId, id, body),
   approveIncoming: (id: number) => firestoreApi.approveIncoming(activeWorkspaceId, id),
+  deleteIncomingPending: (id: number) => firestoreApi.deleteIncomingPending(activeWorkspaceId, id),
   editIncomingProfit: (
     id: number,
     body: {

@@ -2067,9 +2067,10 @@ export const firestoreApi = {
       });
     }
 
+    const wantsImmediateApprove = Boolean(body.approveImmediately);
     const canApproveDirectly =
-      !settings.dualApprovalEnabled ||
-      (Boolean(body.approveImmediately) && userHasPermission(actor, 'op.incoming.approve'));
+      wantsImmediateApprove &&
+      (!settings.dualApprovalEnabled || userHasPermission(actor, 'op.incoming.approve'));
     const status = canApproveDirectly ? 'approved' : 'pending';
 
     const [rawWallets, existingInc, existingOut, existingAdj, existingCols] = await Promise.all([
@@ -2338,6 +2339,45 @@ export const firestoreApi = {
       return { transaction: updated };
     } catch (err) {
       throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/incomingTransactions/${id}`);
+    }
+  },
+
+  async deleteIncomingPending(requestedWsId: number | null, id: number): Promise<{ deletedId: number }> {
+    const actor = await getCurrentActorDoc();
+    if (!actor.isSuperAdmin) {
+      assertPerm(actor, ['op.incoming.edit_pending', 'op.incoming.approve']);
+    }
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const txRef = doc(db, 'workspaces', wsKey, 'incomingTransactions', String(id));
+    const snap = await getDoc(txRef);
+    if (!snap.exists()) throw new BusinessError('العملية غير موجودة', 404);
+    const existing = snap.data() as any;
+    if (existing.status !== 'pending') {
+      throw new BusinessError('لا يمكن حذف عملية بعد اعتمادها؛ استخدم القيد العكسي للتصحيح');
+    }
+
+    try {
+      await deleteDoc(txRef);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'incoming.delete_pending',
+        targetType: 'incoming_transaction',
+        targetRef: existing.txCode,
+        before: {
+          amountPiasters: existing.amountPiasters,
+          profitPiasters: existing.profitPiasters,
+          txDateCairo: existing.txDateCairo,
+          senderName: existing.senderName,
+          walletName: existing.walletName,
+          status: existing.status,
+        },
+      });
+      return { deletedId: id };
+    } catch (err) {
+      throwWrapped(err, OperationType.DELETE, `workspaces/${wsKey}/incomingTransactions/${id}`);
     }
   },
 

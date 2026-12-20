@@ -673,7 +673,12 @@ service cloud.firestore {
             )
             || (existing().entryKind == 'normal' && !existing().hasReversal && hasPerm('fin.reversal.create') && incoming().diff(existing()).affectedKeys().hasOnly(['hasReversal']))
           );
-        allow delete: if isValidId(txDocId) && isSuperAdmin();
+        allow delete: if isValidId(txDocId)
+          && canAccessWorkspace(wsDocId)
+          && (
+            isSuperAdmin()
+            || (existing().status == 'pending' && hasAnyPerm(['op.incoming.edit_pending', 'op.incoming.approve']))
+          );
       }
 
       match /outgoingTransactions/{txDocId} {

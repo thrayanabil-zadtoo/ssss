@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Plus, Printer, Search } from 'lucide-react';
+import { Clock, Download, Plus, Printer, Search } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
 import { isLimitChannel, resolveTxLimitWalletNumber } from '../shared/limits.ts';
 import { formatPercentFromThousandths, formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
@@ -62,6 +62,11 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
 
   const totalAllTimeIncoming = useMemo(
     () => transactions.filter((t) => t.status === 'approved').reduce((acc, t) => acc + t.amountPiasters, 0),
+    [transactions]
+  );
+
+  const pendingCount = useMemo(
+    () => transactions.filter((t) => t.status === 'pending').length,
     [transactions]
   );
 
@@ -171,6 +176,41 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
           <div className="text-xl font-bold text-slate-900 font-mono-num mt-1">{filtered.length}</div>
         </div>
       </div>
+
+      {/* Pending Incoming Quick Banner */}
+      {pendingCount > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs sm:text-sm text-amber-900">
+            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              يوجد <strong className="font-mono-num">{pendingCount}</strong> عملية وارد <strong>في الانتظار</strong> (يمكنك التعديل أو الحذف أو الاعتماد — وسيُعتمد وقت الانتظار الأصلي).
+            </span>
+          </div>
+          {statusFilter === 'pending' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('approved');
+                setPage(1);
+              }}
+              className="px-3.5 py-1.5 text-xs font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg cursor-pointer"
+            >
+              العودة للمعتمدة
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('pending');
+                setPage(1);
+              }}
+              className="px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer"
+            >
+              عرض الانتظار ({pendingCount})
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Filters & Actions */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
@@ -366,7 +406,9 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                       setSelectedTxMode('view');
                       setSelectedTx(t);
                     }}
-                    className={`hover:bg-slate-50 cursor-pointer transition-colors ${t.entryKind === 'reversal' ? 'bg-amber-50/40' : ''}`}
+                    className={`hover:bg-slate-50 cursor-pointer transition-colors ${
+                      t.status === 'pending' ? 'bg-amber-50/50' : t.entryKind === 'reversal' ? 'bg-amber-50/40' : ''
+                    }`}
                   >
                     <td className="px-3 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">{t.txCode}</td>
                     <td className="px-3 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{t.txDateCairo}</td>
