@@ -189,13 +189,17 @@ service cloud.firestore {
 
     function isValidRecipient(d) {
       return d.keys().hasAll(['id', 'workspaceId', 'name', 'phone', 'preferredChannel', 'notes', 'createdAtCairo'])
-        && d.keys().hasOnly(['id', 'workspaceId', 'name', 'phone', 'preferredChannel', 'notes', 'createdAtCairo'])
+        && d.keys().hasOnly(['id', 'workspaceId', 'name', 'phone', 'preferredChannel', 'notes', 'role', 'defaultProfitMethod', 'defaultProfitPercentThousandths', 'defaultProfitFixedPiasters', 'createdAtCairo'])
         && d.id is int && d.id >= 1
         && d.workspaceId is int && d.workspaceId >= 1
         && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
         && d.phone is string && d.phone.size() <= 64
         && validChannel(d.preferredChannel)
         && d.notes is string && d.notes.size() <= 500
+        && (!('role' in d) || d.role in ['sender', 'recipient', 'both'])
+        && (!('defaultProfitMethod' in d) || d.defaultProfitMethod == null || d.defaultProfitMethod in ['percentage', 'fixed', 'none'])
+        && (!('defaultProfitPercentThousandths' in d) || validNullableInt(d.defaultProfitPercentThousandths))
+        && (!('defaultProfitFixedPiasters' in d) || validNullableInt(d.defaultProfitFixedPiasters))
         && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
     }
 
@@ -616,17 +620,17 @@ service cloud.firestore {
       match /recipients/{recipientDocId} {
         allow get: if isValidId(recipientDocId)
           && canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['view.outgoing', 'view.reports', 'op.outgoing.create', 'op.recipient.manage', 'admin.backups']);
+          && hasAnyPerm(['view.incoming', 'view.outgoing', 'view.reports', 'op.incoming.create', 'op.outgoing.create', 'op.recipient.manage', 'admin.backups']);
         allow list: if canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['view.outgoing', 'view.reports', 'op.outgoing.create', 'op.recipient.manage', 'admin.backups']);
+          && hasAnyPerm(['view.incoming', 'view.outgoing', 'view.reports', 'op.incoming.create', 'op.outgoing.create', 'op.recipient.manage', 'admin.backups']);
         allow create: if isValidId(recipientDocId)
           && canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['op.recipient.manage', 'op.outgoing.create'])
+          && hasAnyPerm(['op.recipient.manage', 'op.outgoing.create', 'op.incoming.create'])
           && isValidRecipient(incoming())
           && ('ws_' + string(incoming().workspaceId)) == wsDocId;
         allow update: if isValidId(recipientDocId)
           && canAccessWorkspace(wsDocId)
-          && hasAnyPerm(['op.recipient.manage', 'op.outgoing.create'])
+          && hasAnyPerm(['op.recipient.manage', 'op.outgoing.create', 'op.incoming.create'])
           && isValidRecipient(incoming())
           && incoming().id == existing().id
           && incoming().workspaceId == existing().workspaceId;

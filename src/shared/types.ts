@@ -260,12 +260,18 @@ export interface ReconciliationAdjustment {
   approvedAtCairo: string | null;
 }
 
+export type ClientRole = 'sender' | 'recipient' | 'both';
+
 export interface RecipientRecord {
   id: number;
   name: string;
   phone: string;
   preferredChannel: TransferChannel;
   notes: string;
+  role?: ClientRole;
+  defaultProfitMethod?: ProfitMethod | null;
+  defaultProfitPercentThousandths?: number | null;
+  defaultProfitFixedPiasters?: number | null;
   totalSentPiasters: number;
   transferCount: number;
   createdAtCairo: string;

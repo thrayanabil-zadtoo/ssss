@@ -1,18 +1,31 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   Banknote,
+  Calendar,
+  Check,
+  ChevronDown,
   ChevronLeft,
   Coins,
+  Copy,
+  Gauge,
   Landmark,
   Lock,
+  MessageCircle,
   PiggyBank,
+  Printer,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import { computeWalletNumberNetBalances } from '../shared/limits.ts';
+import type { PrintableReportData } from '../lib/exportUtils.ts';
+import {
+  CHANNEL_LIMIT_RULES,
+  computeDirectionLimitReport,
+  computeWalletNumberNetBalances,
+  type LimitDirection,
+} from '../shared/limits.ts';
 import { formatPercentFromThousandths, formatPiasters, getCairoNow } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
@@ -53,6 +66,7 @@ interface DashboardViewProps {
   savingsBoxes?: SavingsBox[];
   savingsMovements?: SavingsMovement[];
   onNavigate: (target: NavTarget) => void;
+  onPrintReport?: (report: PrintableReportData) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -65,6 +79,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   savingsBoxes = [],
   savingsMovements = [],
   onNavigate,
+  onPrintReport,
 }) => {
   const canViewIncoming = userHasPermission(user, 'view.incoming');
   const canViewOutgoing = userHasPermission(user, 'view.outgoing');
@@ -83,7 +98,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     userHasPermission(user, 'view.dashboard') ||
     userHasPermission(user, 'view.wallets');
 
-  const currentMonthKey = getCairoNow().cairoDate.slice(0, 7);
+  const todayCairo = getCairoNow().cairoDate;
+  const currentMonthKey = todayCairo.slice(0, 7);
+  const [closeDate, setCloseDate] = useState<string>(todayCairo);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+
+  const storageKey = `tahweelat_dash_expanded_${user.workspaceId}_${user.username}`;
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
+
+  const updateExpanded = (updater: (prev: Record<string, boolean>) => Record<string, boolean>) => {
+    setExpandedCards((prev) => {
+      const next = updater(prev);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const toggleCard = (id: string) => {
+    updateExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const savingsStats = useMemo(() => {
     const perBox = new Map<
@@ -145,6 +193,248 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [walletNumberBalances, canViewProfitTotals]
   );
 
+  const smartLimitAlerts = useMemo(() => {
+    if (!canViewLimits) return [];
+    const alerts: {
+      key: string;
+      direction: LimitDirection;
+      channel: 'vodafone_cash' | 'instapay';
+      walletNumberDisplay: string;
+      status: 'warning' | 'exceeded';
+      maxPct: number;
+      dailyPct: number | null;
+      monthlyPct: number | null;
+      alternativeNumber: string | null;
+      alternativeDailyRem: number | null;
+    }[] = [];
+
+    const checkDir = (dir: LimitDirection) => {
+      if (dir === 'send' && !canViewOutgoing) return;
+      if (dir === 'receive' && !canViewIncoming) return;
+      const report = computeDirectionLimitReport({
+        direction: dir,
+        incoming,
+        outgoing,
+        wallets,
+        targetDateCairo: todayCairo,
+      });
+      for (const w of report.wallets) {
+        if (w.status !== 'warning' && w.status !== 'exceeded') continue;
+        const candidates = report.wallets
+          .filter(
+            (other) =>
+              other.channel === w.channel &&
+              other.key !== w.key &&
+              other.status !== 'exceeded' &&
+              !other.isUnlimited
+          )
+          .sort(
+            (a, b) =>
+              Math.max(a.dailyPercent ?? 0, a.monthlyPercent ?? 0) -
+              Math.max(b.dailyPercent ?? 0, b.monthlyPercent ?? 0)
+          );
+        const bestAlt = candidates[0] ?? null;
+        alerts.push({
+          key: `${dir}-${w.key}`,
+          direction: dir,
+          channel: w.channel,
+          walletNumberDisplay: w.walletNumberDisplay,
+          status: w.status,
+          maxPct: Math.max(w.dailyPercent ?? 0, w.monthlyPercent ?? 0),
+          dailyPct: w.dailyPercent,
+          monthlyPct: w.monthlyPercent,
+          alternativeNumber: bestAlt?.walletNumberDisplay ?? null,
+          alternativeDailyRem: bestAlt?.dailyRemainingPiasters ?? null,
+        });
+      }
+    };
+
+    checkDir('send');
+    checkDir('receive');
+    return alerts;
+  }, [canViewLimits, canViewIncoming, canViewOutgoing, incoming, outgoing, wallets, todayCairo]);
+
+  const dailyCloseData = useMemo(() => {
+    const targetDay = (closeDate || todayCairo).slice(0, 10);
+    const incDay = incoming.filter((t) => t.status === 'approved' && (t.txDateCairo || '').slice(0, 10) === targetDay);
+    const outDay = outgoing.filter((t) => t.status === 'approved' && (t.txDateCairo || '').slice(0, 10) === targetDay);
+    const incDayIds = new Set(incDay.map((t) => t.id));
+
+    const savOnDate = savingsMovements.filter((m) => (m.movementDateCairo || '').slice(0, 10) === targetDay);
+    const isBulkOrPriorSavings = (m: SavingsMovement) =>
+      m.entryKind === 'retroactive' ||
+      Boolean(m.autoKey && (m.autoKey.startsWith('retro:') || m.autoKey.startsWith('weekly:'))) ||
+      (m.linkedIncomingTxId != null && !incDayIds.has(m.linkedIncomingTxId));
+
+    const savDay = savOnDate.filter((m) => !isBulkOrPriorSavings(m));
+    const excludedBulkSavings = savOnDate
+      .filter((m) => isBulkOrPriorSavings(m) && m.type === 'deposit')
+      .reduce((a, m) => a + m.amountPiasters, 0);
+
+    const totalIncoming = incDay.reduce((a, b) => a + b.amountPiasters, 0);
+    const totalIncomingProfit = incDay.reduce((a, b) => a + b.profitPiasters, 0);
+    const totalIncomingBankFees = incDay.reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
+    const totalOutgoing = outDay.reduce((a, b) => a + b.amountPiasters, 0);
+    const totalOutgoingBankFees = outDay.reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
+    const totalOutgoingBankFeesFromProfit = outDay
+      .filter((t) => t.bankFeeSource === 'profit')
+      .reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
+
+    const dailyNetProfitAfterFees =
+      totalIncomingProfit - totalIncomingBankFees - totalOutgoingBankFeesFromProfit;
+
+    const totalSavingsDeductedFromProfit = savDay
+      .filter((m) => Boolean(m.deductFromProfit))
+      .reduce((a, m) => a + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters), 0);
+    const dailyProfitAfterDailySavings = dailyNetProfitAfterFees - totalSavingsDeductedFromProfit;
+
+    const totalSavingsAdded = savDay
+      .filter((m) => m.type === 'deposit')
+      .reduce((a, m) => a + m.amountPiasters, 0);
+    const totalSavingsWithdrawn = savDay
+      .filter((m) => m.type === 'withdrawal')
+      .reduce((a, m) => a + m.amountPiasters, 0);
+
+    const incCount = incDay.filter((t) => t.entryKind === 'normal').length;
+    const outCount = outDay.filter((t) => t.entryKind === 'normal').length;
+
+    const lines = [
+      `📊 ملخص إقفال يوم: ${targetDay}`,
+      `━━━━━━━━━━━━━━`,
+      ...(canViewIncoming ? [`📥 الوارد (${incCount} عملية): ${formatPiasters(totalIncoming)}`] : []),
+      ...(canViewOutgoing ? [`📤 الصادر (${outCount} عملية): ${formatPiasters(totalOutgoing)}`] : []),
+      `🏦 عمولات البنك: ${formatPiasters(totalIncomingBankFees + totalOutgoingBankFees)}`,
+      ...(showProfitsSection
+        ? [
+            `💰 ربح اليوم (بعد العمولات): ${formatPiasters(dailyNetProfitAfterFees)}`,
+            ...(totalSavingsDeductedFromProfit !== 0
+              ? [`  (بعد توفير اليوم ${formatPiasters(totalSavingsDeductedFromProfit)}: ${formatPiasters(dailyProfitAfterDailySavings)})`]
+              : []),
+          ]
+        : []),
+      ...(canViewSavings
+        ? [
+            `🐷 المضاف للتوفير اليوم: ${formatPiasters(totalSavingsAdded)}${
+              totalSavingsWithdrawn > 0 ? ` (سحب: ${formatPiasters(totalSavingsWithdrawn)})` : ''
+            }`,
+          ]
+        : []),
+      ...(canViewLimits && walletNumberBalances.length > 0
+        ? [
+            `━━━━━━━━━━━━━━`,
+            `الرصيد الفعلي المتبقي لكل رقم:`,
+            ...walletNumberBalances.map((b) => {
+              const rem = canViewProfitTotals
+                ? b.netRemainingPiasters
+                : b.totalIncomingPiasters - b.totalOutgoingPiasters - b.totalOutgoingBankFeesFromBalancePiasters;
+              return `• ${b.walletNumberDisplay} (${CHANNEL_LIMIT_RULES[b.channel].shortLabel}): ${formatPiasters(rem)}`;
+            }),
+          ]
+        : []),
+    ];
+
+    const text = lines.join('\n');
+    return {
+      targetDay,
+      incCount,
+      outCount,
+      totalIncoming,
+      totalOutgoing,
+      totalBankFees: totalIncomingBankFees + totalOutgoingBankFees,
+      totalSavingsDeductedFromProfit,
+      netProfitAfterBankFees: dailyNetProfitAfterFees,
+      dailyProfitAfterDailySavings,
+      totalSavingsAdded,
+      totalSavingsWithdrawn,
+      excludedBulkSavings,
+      text,
+    };
+  }, [
+    closeDate,
+    todayCairo,
+    incoming,
+    outgoing,
+    savingsMovements,
+    canViewIncoming,
+    canViewOutgoing,
+    showProfitsSection,
+    canViewSavings,
+    canViewLimits,
+    canViewProfitTotals,
+    walletNumberBalances,
+  ]);
+
+  const handleCopyCloseSummary = async () => {
+    try {
+      await navigator.clipboard.writeText(dailyCloseData.text);
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2200);
+    } catch {
+      // Fallback ignored if clipboard blocked
+    }
+  };
+  const handlePrintDailyClose = () => {
+    if (!onPrintReport) return;
+    const summaryPairs: { label: string; value: string }[] = [];
+    if (canViewIncoming) {
+      summaryPairs.push({
+        label: `إجمالي الوارد (${dailyCloseData.incCount} عملية)`,
+        value: formatPiasters(dailyCloseData.totalIncoming),
+      });
+    }
+    if (canViewOutgoing) {
+      summaryPairs.push({
+        label: `إجمالي الصادر (${dailyCloseData.outCount} عملية)`,
+        value: formatPiasters(dailyCloseData.totalOutgoing),
+      });
+    }
+    summaryPairs.push({
+      label: 'عمولات البنك اليوم',
+      value: formatPiasters(dailyCloseData.totalBankFees),
+    });
+    if (showProfitsSection) {
+      summaryPairs.push({
+        label: 'ربح اليوم (بعد العمولات)',
+        value: formatPiasters(dailyCloseData.netProfitAfterBankFees),
+      });
+    }
+    if (canViewSavings) {
+      summaryPairs.push({
+        label: 'المضاف للتوفير اليوم',
+        value: formatPiasters(dailyCloseData.totalSavingsAdded),
+      });
+    }
+
+    const rows: (string | number)[][] = walletNumberBalances.map((b) => {
+      const rem = canViewProfitTotals
+        ? b.netRemainingPiasters
+        : b.totalIncomingPiasters - b.totalOutgoingPiasters - b.totalOutgoingBankFeesFromBalancePiasters;
+      return [
+        b.walletNumberDisplay,
+        CHANNEL_LIMIT_RULES[b.channel].shortLabel,
+        formatPiasters(b.totalIncomingPiasters),
+        formatPiasters(b.totalOutgoingPiasters),
+        ...(canViewProfitTotals ? [formatPiasters(b.totalProfitPiasters)] : []),
+        formatPiasters(rem),
+      ];
+    });
+
+    onPrintReport({
+      title: `تقرير إقفال اليوم (${dailyCloseData.targetDay})`,
+      subtitle: 'ملخص العمليات اليومية والأرصدة المتبقية لكل رقم',
+      generatedAt: getCairoNow().cairoDisplay,
+      summaryPairs,
+      headers: [
+        'رقم المحفظة / الحساب',
+        'القناة',
+        'الوارد',
+        'الصادر',
+        ...(canViewProfitTotals ? ['الربح'] : []),
+        'المتبقي الفعلي',
+      ],
+      rows,
+    });
+  };
   const grossBalanceBeforeDeductions = summary.availableBookBalancePiasters + summary.totalOutgoingBankFeesPiasters;
 
   const kpiCards: {
@@ -309,7 +599,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             id: 'profit-uncollected',
             title: 'الربح غير المحصل',
             value: formatPiasters(summary.uncollectedProfitPiasters),
-            sub: summary.overCollectedWarning ? 'تحذير: زيادة تحصيل تتطلب مراجعة' : 'المستحق مطروحاً منه المحصل',
+            sub: summary.overCollectedWarning
+              ? 'تحذير: زيادة تحصيل تتطلب مراجعة'
+              : 'الصافي بعد العمولات والتوفير مطروحاً منه المحصل',
             accent: summary.overCollectedWarning ? 'text-amber-700' : 'text-slate-900',
             icon: AlertTriangle,
             clickable: canViewProfits,
@@ -377,7 +669,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex items-center gap-3 text-amber-900 text-sm">
             <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
             <span>
-              تنبيه مراجعة: إجمالي الربح المحصل يتجاوز إجمالي الربح المستحق بمقدار{' '}
+              تنبيه مراجعة: إجمالي الربح المحصل يتجاوز صافي الربح بعد العمولات والتوفير بمقدار{' '}
               <strong className="font-mono-num">{formatPiasters(Math.abs(summary.uncollectedProfitPiasters))}</strong>. يرجى مراجعة دفتر التحصيل.
             </span>
           </div>
@@ -427,52 +719,308 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
+      {smartLimitAlerts.length > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
+              <Gauge className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>تنبيهات حدود المحافظ والأرقام ({smartLimitAlerts.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate({ page: 'limits', direction: smartLimitAlerts[0].direction })}
+              className="text-xs font-semibold text-amber-900 underline hover:text-amber-950 cursor-pointer"
+            >
+              فتح صفحة الحدود ←
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {smartLimitAlerts.map((a) => (
+              <button
+                key={a.key}
+                type="button"
+                onClick={() => onNavigate({ page: 'limits', direction: a.direction })}
+                className={`text-right rounded-lg border p-3 transition-colors cursor-pointer ${
+                  a.status === 'exceeded'
+                    ? 'bg-rose-50 border-rose-200 hover:border-rose-400'
+                    : 'bg-white border-amber-200 hover:border-amber-400'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
+                    <ChannelBrandIcon channel={a.channel} size="xs" framed />
+                    <span dir="ltr" className="font-mono-num">
+                      {a.walletNumberDisplay}
+                    </span>
+                    <span className="font-normal text-slate-500">
+                      ({a.direction === 'send' ? 'إرسال' : 'استقبال'})
+                    </span>
+                  </span>
+                  <span
+                    className={`font-mono-num font-bold ${
+                      a.status === 'exceeded' ? 'text-rose-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {a.maxPct}% {a.status === 'exceeded' ? 'تجاوز الحد' : 'قريب من الحد'}
+                  </span>
+                </div>
+                {a.alternativeNumber && (
+                  <div className="text-[11px] text-indigo-800 mt-1">
+                    البديل الأقل استخداماً:{' '}
+                    <strong dir="ltr" className="font-mono-num inline-block">
+                      {a.alternativeNumber}
+                    </strong>
+                    {a.alternativeDailyRem !== null && (
+                      <span className="font-mono-num">
+                        {' '}
+                        (متبقي يومي: {formatPiasters(a.alternativeDailyRem)})
+                      </span>
+                    )}
+                  </div>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {kpiCards.length === 0 && !canViewWallets && (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
           لم يتم تفعيل أقسام أخرى لعرض إحصائياتها في لوحة التحكم حالياً.
         </div>
       )}
 
-      {/* Interactive Clickable KPI Cards */}
+      {/* Interactive Collapsible KPI Cards */}
       {kpiCards.length > 0 && (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {kpiCards.map((card) => {
-          const Icon = card.icon;
-          return (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span className="text-xs font-semibold text-slate-500">ملخص الإحصائيات</span>
             <button
-              key={card.id}
               type="button"
-              disabled={!card.clickable}
-              onClick={card.onClick}
-              className={`text-right bg-white border border-slate-200 rounded-xl p-5 transition-colors flex flex-col justify-between gap-3 ${
-                card.clickable ? 'hover:border-slate-400 hover:bg-slate-50/50 cursor-pointer' : 'opacity-80 cursor-default'
-              }`}
+              onClick={() => {
+                const allExpanded = kpiCards.every((c) => expandedCards[c.id]);
+                updateExpanded((prev) => {
+                  const next = { ...prev };
+                  for (const c of kpiCards) next[c.id] = !allExpanded;
+                  return next;
+                });
+              }}
+              className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
             >
-              <div className="flex items-center justify-between w-full">
-                <span className="text-xs font-medium text-slate-500">{card.title}</span>
-                <Icon className={`w-4 h-4 ${card.accent}`} />
-              </div>
-              <div className={`text-2xl font-bold font-mono-num ${card.accent}`}>{card.value}</div>
-              <div className="flex items-end justify-between gap-2 w-full text-xs text-slate-500 pt-2 border-t border-slate-100">
-                {card.breakdown ? (
-                  <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] leading-snug">
-                    {card.breakdown.map((item) => (
-                      <span key={item.label} className="whitespace-nowrap">
-                        {item.label}:{' '}
-                        <strong className={`font-mono-num ${item.tone || 'text-slate-700'}`}>{item.value}</strong>
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <span className="truncate">{card.sub}</span>
-                )}
-                {card.clickable && <ChevronLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
-              </div>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${
+                  kpiCards.every((c) => expandedCards[c.id]) ? 'rotate-180' : ''
+                }`}
+              />
+              <span>{kpiCards.every((c) => expandedCards[c.id]) ? 'طي الكل' : 'إظهار كل التفاصيل'}</span>
             </button>
-          );
-        })}
-      </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {kpiCards.map((card) => {
+              const Icon = card.icon;
+              const isExpanded = Boolean(expandedCards[card.id]);
+              return (
+                <div
+                  key={card.id}
+                  onClick={() => toggleCard(card.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      toggleCard(card.id);
+                    }
+                  }}
+                  aria-expanded={isExpanded}
+                  className={`text-right bg-white border rounded-xl p-4 sm:p-5 transition-all cursor-pointer select-none flex flex-col justify-between gap-2.5 ${
+                    isExpanded
+                      ? 'border-slate-300 shadow-sm'
+                      : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 w-full">
+                    <span className="text-xs font-medium text-slate-500 truncate">{card.title}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Icon className={`w-4 h-4 ${card.accent}`} />
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
+                          isExpanded ? 'rotate-180 text-slate-700' : ''
+                        }`}
+                      />
+                    </div>
+                  </div>
+                  <div className={`text-2xl font-bold font-mono-num tracking-tight ${card.accent}`}>
+                    {card.value}
+                  </div>
+                  {isExpanded && (
+                    <div className="flex items-end justify-between gap-2 w-full text-xs text-slate-500 pt-2.5 border-t border-slate-100">
+                      {card.breakdown ? (
+                        <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[11px] leading-snug">
+                          {card.breakdown.map((item) => (
+                            <span key={item.label} className="whitespace-nowrap">
+                              {item.label}:{' '}
+                              <strong className={`font-mono-num ${item.tone || 'text-slate-700'}`}>
+                                {item.value}
+                              </strong>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="leading-snug">{card.sub}</span>
+                      )}
+                      {card.clickable && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            card.onClick();
+                          }}
+                          className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-slate-700 hover:text-slate-950 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <span>فتح</span>
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
+
+      {/* Daily Close Report Panel (Collapsible) */}
+      {(canViewIncoming || canViewOutgoing || canViewSavings) && (() => {
+        const isCloseOpen = Boolean(expandedCards['panel-daily-close']);
+        return (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => toggleCard('panel-daily-close')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  toggleCard('panel-daily-close');
+                }
+              }}
+              aria-expanded={isCloseOpen}
+              className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 cursor-pointer select-none hover:bg-slate-50/60 transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Calendar className="w-4 h-4 text-slate-700 shrink-0" />
+                <h2 className="text-base font-bold text-slate-900">تقرير إقفال اليوم</h2>
+                <span className="text-xs font-mono-num text-slate-500">{dailyCloseData.targetDay}</span>
+              </div>
+              <div className="flex items-center gap-2.5 shrink-0">
+                {showProfitsSection && !isCloseOpen && (
+                  <span className="text-sm font-bold font-mono-num text-indigo-700">
+                    {formatPiasters(dailyCloseData.netProfitAfterBankFees)}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
+                    isCloseOpen ? 'rotate-180 text-slate-700' : ''
+                  }`}
+                />
+              </div>
+            </div>
+
+            {isCloseOpen && (
+              <div className="px-5 pb-5 pt-2 border-t border-slate-100 space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={closeDate}
+                    onChange={(e) => setCloseDate(e.target.value)}
+                    className="px-3 py-1.5 text-xs font-mono-num border border-slate-300 rounded-lg bg-slate-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyCloseSummary}
+                    className="px-3.5 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedSummary ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedSummary ? 'تم النسخ' : 'نسخ الملخص'}</span>
+                  </button>
+                  {onPrintReport && (
+                    <button
+                      type="button"
+                      onClick={handlePrintDailyClose}
+                      className="px-3.5 py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>طباعة / PDF</span>
+                    </button>
+                  )}
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(dailyCloseData.text)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>إرسال عبر واتساب</span>
+                  </a>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                  {canViewIncoming && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                      <div className="text-[11px] text-slate-500">وارد اليوم ({dailyCloseData.incCount})</div>
+                      <div className="text-base font-bold font-mono-num text-emerald-700 mt-0.5">
+                        {formatPiasters(dailyCloseData.totalIncoming)}
+                      </div>
+                    </div>
+                  )}
+                  {canViewOutgoing && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                      <div className="text-[11px] text-slate-500">صادر اليوم ({dailyCloseData.outCount})</div>
+                      <div className="text-base font-bold font-mono-num text-rose-700 mt-0.5">
+                        {formatPiasters(dailyCloseData.totalOutgoing)}
+                      </div>
+                    </div>
+                  )}
+                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                    <div className="text-[11px] text-slate-500">عمولات البنك اليوم</div>
+                    <div className="text-base font-bold font-mono-num text-amber-700 mt-0.5">
+                      {formatPiasters(dailyCloseData.totalBankFees)}
+                    </div>
+                  </div>
+                  {showProfitsSection && (
+                    <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/50 p-3">
+                      <div className="text-[11px] text-indigo-700">ربح اليوم (بعد العمولات)</div>
+                      <div className="text-base font-bold font-mono-num text-indigo-800 mt-0.5">
+                        {formatPiasters(dailyCloseData.netProfitAfterBankFees)}
+                      </div>
+                      {dailyCloseData.totalSavingsDeductedFromProfit !== 0 && (
+                        <div className="text-[10px] text-indigo-600/90 mt-1 font-mono-num">
+                          بعد توفير اليوم: {formatPiasters(dailyCloseData.dailyProfitAfterDailySavings)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {canViewSavings && (
+                    <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/50 p-3">
+                      <div className="text-[11px] text-emerald-700">المضاف للتوفير اليوم</div>
+                      <div className="text-base font-bold font-mono-num text-emerald-800 mt-0.5">
+                        {formatPiasters(dailyCloseData.totalSavingsAdded)}
+                      </div>
+                      {dailyCloseData.excludedBulkSavings > 0 && (
+                        <div className="text-[10px] text-slate-500 mt-1 font-mono-num">
+                          مستبعد (بأثر رجعي/أسبوعي): {formatPiasters(dailyCloseData.excludedBulkSavings)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Savings Boxes Live Snapshot */}
       {canViewSavings && (
@@ -487,14 +1035,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-3">
               {savingsStats.displayedBoxes.length > 0 && (
-                <div className="text-xs text-slate-600">
-                  الإجمالي:{' '}
-                  <strong className="font-mono-num text-emerald-700">
-                    {formatPiasters(savingsStats.totalBalance)}
-                  </strong>
-                </div>
+                <>
+                  <div className="text-xs text-slate-600">
+                    الإجمالي:{' '}
+                    <strong className="font-mono-num text-emerald-700">
+                      {formatPiasters(savingsStats.totalBalance)}
+                    </strong>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allOpen = savingsStats.displayedBoxes.every((b) => expandedCards[`sav-${b.id}`]);
+                      updateExpanded((prev) => {
+                        const next = { ...prev };
+                        for (const b of savingsStats.displayedBoxes) next[`sav-${b.id}`] = !allOpen;
+                        return next;
+                      });
+                    }}
+                    className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        savingsStats.displayedBoxes.every((b) => expandedCards[`sav-${b.id}`]) ? 'rotate-180' : ''
+                      }`}
+                    />
+                    <span>
+                      {savingsStats.displayedBoxes.every((b) => expandedCards[`sav-${b.id}`]) ? 'طي الكل' : 'إظهار الكل'}
+                    </span>
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -540,81 +1111,115 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     ? `${formatPiasters(Number(box.autoFixedPiasters || 0))} · ${SAVINGS_AUTO_SCHEDULE_LABELS[box.autoSchedule || 'per_deposit']}`
                     : '';
 
+                const cardKey = `sav-${box.id}`;
+                const isExpanded = Boolean(expandedCards[cardKey]);
+
                 return (
-                  <button
+                  <div
                     key={box.id}
-                    type="button"
-                    onClick={() => onNavigate({ page: 'savings' })}
-                    className={`text-right rounded-xl border p-4 transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleCard(cardKey)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleCard(cardKey);
+                      }
+                    }}
+                    aria-expanded={isExpanded}
+                    className={`text-right rounded-xl border p-4 transition-all cursor-pointer select-none flex flex-col justify-between gap-3 ${
                       box.isActive
-                        ? 'bg-slate-50/50 border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/20'
+                        ? isExpanded
+                          ? 'bg-emerald-50/20 border-emerald-300 shadow-sm'
+                          : 'bg-slate-50/50 border-slate-200 hover:border-emerald-300'
                         : 'bg-slate-50/70 border-slate-200 opacity-75 hover:opacity-100'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="text-[11px] font-medium text-slate-500">
-                          {SAVINGS_CATEGORY_LABELS[box.category]}
-                          {!box.isActive ? ' · مؤرشف' : ''}
-                        </div>
-                        <div className="text-base font-bold text-slate-900 truncate mt-0.5 flex items-center gap-1.5">
+                        <div className="text-base font-bold text-slate-900 truncate flex items-center gap-1.5">
                           <span className="truncate">{box.name}</span>
                           {box.isLocked && <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />}
                         </div>
+                        {isExpanded && (
+                          <div className="text-[11px] font-medium text-slate-500 mt-0.5">
+                            {SAVINGS_CATEGORY_LABELS[box.category]}
+                            {!box.isActive ? ' · مؤرشف' : ''}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-left shrink-0">
-                        <div className="text-[11px] text-slate-500">الرصيد المتاح</div>
+                      <div className="flex items-center gap-2 shrink-0">
                         <div className="text-xl font-bold font-mono-num text-emerald-700">
                           {formatPiasters(st.balance)}
                         </div>
+                        <ChevronDown
+                          className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
+                            isExpanded ? 'rotate-180 text-emerald-700' : ''
+                          }`}
+                        />
                       </div>
                     </div>
 
-                    {hasTarget && (
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[11px] text-slate-600">
-                          <span>
-                            الهدف:{' '}
-                            <strong className="font-mono-num text-slate-800">
-                              {formatPiasters(box.targetAmountPiasters)}
-                            </strong>
-                          </span>
-                          <span className="font-mono-num font-bold text-emerald-700">{progressPct}%</span>
-                        </div>
-                        <div className="w-full h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
-                          <div
-                            className="h-full bg-emerald-600 rounded-full transition-all"
-                            style={{ width: `${progressPct}%` }}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-600">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                        {st.deductedFromProfit !== 0 && (
-                          <span>
-                            من الربح:{' '}
-                            <strong className="font-mono-num text-amber-700">
-                              {formatPiasters(st.deductedFromProfit)}
-                            </strong>
-                          </span>
+                    {isExpanded && (
+                      <>
+                        {hasTarget && (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px] text-slate-600">
+                              <span>
+                                الهدف:{' '}
+                                <strong className="font-mono-num text-slate-800">
+                                  {formatPiasters(box.targetAmountPiasters)}
+                                </strong>
+                              </span>
+                              <span className="font-mono-num font-bold text-emerald-700">{progressPct}%</span>
+                            </div>
+                            <div className="w-full h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
+                              <div
+                                className="h-full bg-emerald-600 rounded-full transition-all"
+                                style={{ width: `${progressPct}%` }}
+                              />
+                            </div>
+                          </div>
                         )}
-                        <span>
-                          هذا الشهر:{' '}
-                          <strong className="font-mono-num text-indigo-700">
-                            {formatPiasters(st.monthDeposits)}
-                          </strong>
-                        </span>
-                        <span className="font-mono-num text-slate-500">{st.movementCount} حركة</span>
-                      </div>
-                      {autoLabel && (
-                        <span className={autoEnabled ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
-                          {autoEnabled ? `تلقائي: ${autoLabel}` : `متوقف: ${autoLabel}`}
-                        </span>
-                      )}
-                    </div>
-                  </button>
+
+                        <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                            {st.deductedFromProfit !== 0 && (
+                              <span>
+                                من الربح:{' '}
+                                <strong className="font-mono-num text-amber-700">
+                                  {formatPiasters(st.deductedFromProfit)}
+                                </strong>
+                              </span>
+                            )}
+                            <span>
+                              هذا الشهر:{' '}
+                              <strong className="font-mono-num text-indigo-700">
+                                {formatPiasters(st.monthDeposits)}
+                              </strong>
+                            </span>
+                            <span className="font-mono-num text-slate-500">{st.movementCount} حركة</span>
+                            {autoLabel && (
+                              <span className={autoEnabled ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
+                                {autoEnabled ? `تلقائي: ${autoLabel}` : `متوقف: ${autoLabel}`}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onNavigate({ page: 'savings' });
+                            }}
+                            className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer shrink-0"
+                          >
+                            <span>فتح الصندوق</span>
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -635,7 +1240,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </h2>
               <span className="text-xs font-mono-num text-slate-500">({walletNumberBalances.length})</span>
             </div>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-3">
               <div className="text-xs text-slate-600">
                 الإجمالي:{' '}
                 <strong
@@ -646,6 +1251,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   {formatPiasters(totalNumberNetRemaining)}
                 </strong>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const allOpen = walletNumberBalances.every((b) => expandedCards[`num-${b.key}`]);
+                  updateExpanded((prev) => {
+                    const next = { ...prev };
+                    for (const b of walletNumberBalances) next[`num-${b.key}`] = !allOpen;
+                    return next;
+                  });
+                }}
+                className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${
+                    walletNumberBalances.every((b) => expandedCards[`num-${b.key}`]) ? 'rotate-180' : ''
+                  }`}
+                />
+                <span>
+                  {walletNumberBalances.every((b) => expandedCards[`num-${b.key}`]) ? 'طي الكل' : 'إظهار الكل'}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() => onNavigate({ page: 'limits', direction: 'receive' })}
@@ -669,29 +1295,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               const remaining = canViewProfitTotals
                 ? bal.netRemainingPiasters
                 : bal.totalIncomingPiasters - bal.totalOutgoingPiasters - bal.totalOutgoingBankFeesFromBalancePiasters;
+              const cardKey = `num-${bal.key}`;
+              const isExpanded = Boolean(expandedCards[cardKey]);
               return (
-                <button
+                <div
                   key={bal.key}
-                  type="button"
-                  onClick={() => onNavigate({ page: 'limits', direction: 'receive' })}
-                  className="text-right rounded-xl border border-slate-200 bg-slate-50/50 hover:border-teal-400 hover:bg-teal-50/20 p-4 transition-colors cursor-pointer flex flex-col justify-between gap-2.5"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => toggleCard(cardKey)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      toggleCard(cardKey);
+                    }
+                  }}
+                  aria-expanded={isExpanded}
+                  className={`text-right rounded-xl border p-4 transition-all cursor-pointer select-none flex flex-col justify-between gap-2.5 ${
+                    isExpanded
+                      ? 'border-teal-300 bg-teal-50/20 shadow-sm'
+                      : 'border-slate-200 bg-slate-50/50 hover:border-teal-300'
+                  }`}
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <ChannelBrandIcon channel={bal.channel} size="sm" framed />
                       <div className="min-w-0">
                         <div dir="ltr" className="font-mono-num text-sm font-bold text-slate-900 inline-block truncate">
                           {bal.walletNumberDisplay}
                         </div>
-                        {bal.linkedWalletNames.length > 0 && (
+                        {isExpanded && bal.linkedWalletNames.length > 0 && (
                           <div className="text-[11px] text-slate-500 truncate mt-0.5">
                             {bal.linkedWalletNames.join('، ')}
                           </div>
                         )}
                       </div>
                     </div>
-                    <div className="text-left shrink-0">
-                      <div className="text-[10px] text-slate-500">المتبقي الفعلي</div>
+                    <div className="flex items-center gap-2 shrink-0">
                       <div
                         className={`text-lg font-bold font-mono-num ${
                           remaining < 0 ? 'text-rose-700' : 'text-teal-700'
@@ -699,30 +1338,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       >
                         {formatPiasters(remaining)}
                       </div>
+                      <ChevronDown
+                        className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
+                          isExpanded ? 'rotate-180 text-teal-700' : ''
+                        }`}
+                      />
                     </div>
                   </div>
-                  <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-num text-slate-600">
-                    <span>
-                      وارد: <strong className="text-emerald-700">{formatPiasters(bal.totalIncomingPiasters)}</strong>
-                    </span>
-                    {canViewProfitTotals && (
-                      <span>
-                        ربح: <strong className="text-indigo-700">-{formatPiasters(bal.totalProfitPiasters)}</strong>
-                      </span>
-                    )}
-                    <span>
-                      صادر: <strong className="text-rose-700">-{formatPiasters(bal.totalOutgoingPiasters)}</strong>
-                    </span>
-                    {bal.totalOutgoingBankFeesFromBalancePiasters !== 0 && (
-                      <span>
-                        بنك:{' '}
-                        <strong className="text-amber-700">
-                          -{formatPiasters(bal.totalOutgoingBankFeesFromBalancePiasters)}
-                        </strong>
-                      </span>
-                    )}
-                  </div>
-                </button>
+                  {isExpanded && (
+                    <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono-num text-slate-600">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        <span>
+                          وارد: <strong className="text-emerald-700">{formatPiasters(bal.totalIncomingPiasters)}</strong>
+                        </span>
+                        {canViewProfitTotals && (
+                          <span>
+                            ربح: <strong className="text-indigo-700">-{formatPiasters(bal.totalProfitPiasters)}</strong>
+                          </span>
+                        )}
+                        <span>
+                          صادر: <strong className="text-rose-700">-{formatPiasters(bal.totalOutgoingPiasters)}</strong>
+                        </span>
+                        {bal.totalOutgoingBankFeesFromBalancePiasters !== 0 && (
+                          <span>
+                            بنك:{' '}
+                            <strong className="text-amber-700">
+                              -{formatPiasters(bal.totalOutgoingBankFeesFromBalancePiasters)}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNavigate({ page: 'limits', direction: 'receive' });
+                        }}
+                        className="inline-flex items-center gap-0.5 font-sans text-[11px] font-semibold text-teal-700 hover:text-teal-900 cursor-pointer shrink-0"
+                      >
+                        <span>الحدود</span>
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -732,19 +1391,161 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Wallets Live Snapshot */}
       {canViewWallets && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4 border-b border-slate-200">
             <div className="flex items-center gap-2">
               <Wallet className="w-4 h-4 text-slate-700" />
               <h2 className="text-base font-bold text-slate-900">أرصدة المحافظ والحسابات</h2>
             </div>
-            <button
-              onClick={() => onNavigate({ page: 'wallets' })}
-              className="text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
-            >
-              {canManageWallets ? 'إدارة وكشف حركة الحسابات ←' : 'عرض وكشف حركة الحسابات ←'}
-            </button>
+            <div className="flex items-center gap-3">
+              {wallets.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allOpen = wallets.every((w) => expandedCards[`wallet-${w.id}`]);
+                    updateExpanded((prev) => {
+                      const next = { ...prev };
+                      for (const w of wallets) next[`wallet-${w.id}`] = !allOpen;
+                      return next;
+                    });
+                  }}
+                  className="md:hidden text-[11px] font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      wallets.every((w) => expandedCards[`wallet-${w.id}`]) ? 'rotate-180' : ''
+                    }`}
+                  />
+                  <span>{wallets.every((w) => expandedCards[`wallet-${w.id}`]) ? 'طي الكل' : 'إظهار الكل'}</span>
+                </button>
+              )}
+              <button
+                onClick={() => onNavigate({ page: 'wallets' })}
+                className="text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
+              >
+                {canManageWallets ? 'إدارة وكشف حركة الحسابات ←' : 'عرض وكشف حركة الحسابات ←'}
+              </button>
+            </div>
           </div>
-          <div className="overflow-x-auto">
+
+          {/* Mobile Collapsible Cards */}
+          <div className="md:hidden p-3 space-y-2.5">
+            {wallets.map((w) => {
+              const cardKey = `wallet-${w.id}`;
+              const isOpen = Boolean(expandedCards[cardKey]);
+              return (
+                <div
+                  key={w.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => toggleCard(cardKey)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      toggleCard(cardKey);
+                    }
+                  }}
+                  aria-expanded={isOpen}
+                  className={`rounded-xl border p-3.5 transition-all cursor-pointer select-none ${
+                    isOpen ? 'border-slate-300 bg-slate-50/70 shadow-sm' : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {w.walletType === 'vodafone_cash' || w.walletType === 'instapay' ? (
+                        <ChannelBrandIcon channel={w.walletType} size="sm" framed />
+                      ) : (
+                        <span className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+                          <Wallet className="w-3.5 h-3.5 text-slate-600" />
+                        </span>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-slate-900 truncate">
+                          {w.name}
+                          {!w.isActive && <span className="text-xs text-slate-400 mr-1.5">(موقوف)</span>}
+                        </div>
+                        {isOpen && (
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {CHANNEL_LABELS[w.walletType]}
+                            {w.bankOrNetwork ? ` · ${w.bankOrNetwork}` : ''}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`text-base font-bold font-mono-num ${
+                          canViewProfitTotals && w.netBalanceAfterProfitPiasters < 0
+                            ? 'text-amber-700'
+                            : canViewProfitTotals
+                            ? 'text-teal-700'
+                            : 'text-slate-900'
+                        }`}
+                      >
+                        {formatPiasters(w.netBalanceAfterProfitPiasters)}
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
+                          isOpen ? 'rotate-180 text-slate-700' : ''
+                        }`}
+                      />
+                    </div>
+                  </div>
+                  {isOpen && (
+                    <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 space-y-2">
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-slate-500">الافتتاحي:</span>
+                          <span className="font-mono-num font-semibold text-slate-700">
+                            {formatPiasters(w.openingBalancePiasters)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-slate-500">الوارد:</span>
+                          <span className="font-mono-num font-semibold text-emerald-700">
+                            {formatPiasters(w.totalIncomingPiasters)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-slate-500">الصادر:</span>
+                          <span className="font-mono-num font-semibold text-rose-700">
+                            {formatPiasters(w.totalOutgoingPiasters)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-slate-500">خصم البنك:</span>
+                          <span className="font-mono-num font-semibold text-amber-700">
+                            {formatPiasters(w.totalOutgoingBankFeesPiasters)}
+                          </span>
+                        </div>
+                        {canViewProfitTotals && (
+                          <div className="flex items-center justify-between gap-1 col-span-2">
+                            <span className="text-slate-500">العمولة المستحقة:</span>
+                            <span className="font-mono-num font-semibold text-indigo-700">
+                              {formatPiasters(w.totalProfitDuePiasters)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNavigate({ page: 'wallets', selectedWalletId: w.id });
+                        }}
+                        className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-slate-700 hover:text-slate-950 cursor-pointer"
+                      >
+                        <span>كشف حركة الحساب</span>
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
                 <tr>

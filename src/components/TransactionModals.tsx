@@ -7,6 +7,7 @@ import {
   collectKnownWalletNumbers,
   getDirectionLimits,
   isLimitChannel,
+  normalizeWalletNumberKey,
   previewTransactionLimitImpact,
   resolveTxLimitWalletNumber,
   type LimitDirection,
@@ -36,6 +37,19 @@ import {
   type WalletRecord,
 } from '../shared/types.ts';
 import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
+import {
+  AlternativeSuggestionCard,
+  DuplicateWarningBanner,
+  QuickSaveClientButton,
+  ReceiptDropzone,
+  ReferenceWalletSelect,
+  buildClientSuggestions,
+  buildReferenceWalletOptions,
+  findLeastUsedAlternative,
+  findPotentialDuplicates,
+  getWalletNumberBalanceMap,
+  lookupActualRemainingForWallet,
+} from './TransactionHelpers.tsx';
 
 function readImageAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -273,21 +287,25 @@ const LimitImpactStrip: React.FC<LimitImpactStripProps> = ({
 interface NewIncomingModalProps {
   user: AuthUser;
   wallets: WalletRecord[];
+  recipients?: RecipientRecord[];
   settings: AppSettings;
   existingIncoming?: IncomingTransaction[];
   existingOutgoing?: OutgoingTransaction[];
   onClose: () => void;
   onCreated: () => void;
+  onRecipientsUpdated?: () => void;
 }
 
 export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
   user,
   wallets,
+  recipients = [],
   settings,
   existingIncoming = [],
   existingOutgoing = [],
   onClose,
   onCreated,
+  onRecipientsUpdated,
 }) => {
   const activeWallets = wallets.filter((w) => w.isActive);
   const canSetProfit = userHasPermission(user, 'fin.profit.set');
@@ -323,6 +341,10 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [duplicateConfirmed, setDuplicateConfirmed] = useState(false);
+  const [limitRiskConfirmed, setLimitRiskConfirmed] = useState(false);
+  const [savingClient, setSavingClient] = useState(false);
+  const [savedClientSuccess, setSavedClientSuccess] = useState(false);
 
   const amountPiasters = parseEgpToPiasters(amountStr);
   const bankFeePiasters = bankFeeStr.trim() ? parseEgpToPiasters(bankFeeStr) : 0;
@@ -407,6 +429,99 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
     [canViewIncomingHistory, channel, effectiveLimitWalletNumber, amountPiasters, txDateCairo, existingIncoming, wallets]
   );
 
+  const referenceOptions = useMemo(
+    () => buildReferenceWalletOptions(wallets, existingIncoming, existingOutgoing),
+    [wallets, existingIncoming, existingOutgoing]
+  );
+
+  const walletNumberBalMap = useMemo(
+    () => getWalletNumberBalanceMap(existingIncoming, existingOutgoing, wallets),
+    [existingIncoming, existingOutgoing, wallets]
+  );
+
+  const clientSuggestions = useMemo(
+    () =>
+      buildClientSuggestions({
+        mode: 'sender',
+        recipients,
+        incoming: existingIncoming,
+        outgoing: existingOutgoing,
+      }),
+    [recipients, existingIncoming, existingOutgoing]
+  );
+
+  const alternativeSuggestion = useMemo(() => {
+    if (!canViewIncomingHistory || !limitPreview) return null;
+    if (!limitPreview.nearLimit && !limitPreview.exceedsDaily && !limitPreview.exceedsMonthly) return null;
+    return findLeastUsedAlternative({
+      channel,
+      direction: 'receive',
+      currentNormalized: normalizeWalletNumberKey(effectiveLimitWalletNumber),
+      txDateCairo,
+      incoming: existingIncoming,
+      outgoing: existingOutgoing,
+      wallets,
+    });
+  }, [canViewIncomingHistory, limitPreview, channel, effectiveLimitWalletNumber, txDateCairo, existingIncoming, existingOutgoing, wallets]);
+
+  const duplicateMatches = useMemo(
+    () =>
+      findPotentialDuplicates({
+        direction: 'incoming',
+        amountPiasters,
+        txDateCairo,
+        counterpartyName: senderName,
+        counterpartyPhone: senderPhone,
+        referenceNumber,
+        referenceOptions,
+        existingIncoming,
+        existingOutgoing,
+      }),
+    [amountPiasters, txDateCairo, senderName, senderPhone, referenceNumber, referenceOptions, existingIncoming, existingOutgoing]
+  );
+
+  useEffect(() => {
+    setDuplicateConfirmed(false);
+  }, [amountStr, senderName, senderPhone, referenceNumber, txDateCairo]);
+
+  const incomingLimitExceeded = Boolean(limitPreview && (limitPreview.exceedsDaily || limitPreview.exceedsMonthly));
+  useEffect(() => {
+    setLimitRiskConfirmed(false);
+  }, [amountStr, channel, walletId, limitWalletNumber, txDateCairo]);
+
+  const handleQuickSaveSender = async () => {
+    const cleanName = senderName.trim();
+    if (!cleanName) {
+      setError('أدخل اسم المرسل أولاً لحفظه كعميل متكرر');
+      return;
+    }
+    setSavingClient(true);
+    setError(null);
+    try {
+      await api.createRecipient({
+        name: cleanName,
+        phone: senderPhone.trim(),
+        preferredChannel: channel,
+        notes: '',
+        role: 'sender',
+        defaultProfitMethod: profitMethod,
+        defaultProfitPercentThousandths:
+          profitMethod === 'percentage' && Number.isInteger(percentThousandths) ? percentThousandths : null,
+        defaultProfitFixedPiasters:
+          profitMethod === 'fixed' && Number.isInteger(fixedProfitPiasters) ? fixedProfitPiasters : null,
+      });
+      setSavedClientSuccess(true);
+      onRecipientsUpdated?.();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حفظ العميل');
+    } finally {
+      setSavingClient(false);
+    }
+  };
+
+  const canSaveSenderClient =
+    userHasPermission(user, 'op.incoming.create') || userHasPermission(user, 'op.recipient.manage');
+
   const goToReview = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -428,6 +543,10 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
     }
     if (!Number.isInteger(bankFeePiasters) || bankFeePiasters < 0) {
       setError('يرجى إدخال عمولة البنك كرقم صحيح');
+      return;
+    }
+    if (duplicateMatches.length > 0 && !duplicateConfirmed) {
+      setError('تم رصد عملية مشابهة في نفس اليوم — يرجى تأكيد أنها عملية جديدة قبل المتابعة.');
       return;
     }
     setStep('review');
@@ -482,6 +601,62 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
           <form onSubmit={goToReview} className="p-6 space-y-5">
             {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
 
+            {clientSuggestions.length > 0 && (
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  اختيار سريع من العملاء / المرسلين (مع تعبئة نسبة الربح الافتراضية)
+                </label>
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const picked = clientSuggestions.find((c) => c.key === e.target.value);
+                    if (!picked) return;
+                    setSenderName(picked.name);
+                    setSenderPhone(picked.phone);
+                    handleIncomingChannelChange(picked.preferredChannel);
+                    setSavedClientSuccess(picked.source === 'saved');
+                    if (canSetProfit && picked.defaultProfitMethod) {
+                      setProfitMethod(picked.defaultProfitMethod);
+                      if (
+                        picked.defaultProfitMethod === 'percentage' &&
+                        picked.defaultProfitPercentThousandths != null
+                      ) {
+                        setPercentStr(
+                          formatPercentFromThousandths(picked.defaultProfitPercentThousandths).replace('%', '')
+                        );
+                      } else if (
+                        picked.defaultProfitMethod === 'fixed' &&
+                        picked.defaultProfitFixedPiasters != null
+                      ) {
+                        setFixedProfitStr(formatPiasters(picked.defaultProfitFixedPiasters, false));
+                      }
+                    }
+                  }}
+                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50"
+                >
+                  <option value="">-- اختر عميلاً سابقاً أو أدخل البيانات بالأسفل --</option>
+                  {clientSuggestions.map((c) => {
+                    const profitHint =
+                      c.defaultProfitMethod === 'percentage' && c.defaultProfitPercentThousandths != null
+                        ? ` · ربح ${formatPercentFromThousandths(c.defaultProfitPercentThousandths)}`
+                        : c.defaultProfitMethod === 'fixed' && c.defaultProfitFixedPiasters != null
+                        ? ` · ثابت ${formatPiasters(c.defaultProfitFixedPiasters)}`
+                        : c.defaultProfitMethod === 'none'
+                        ? ' · بدون ربح'
+                        : '';
+                    return (
+                      <option key={c.key} value={c.key}>
+                        {c.source === 'saved' ? '★ ' : ''}
+                        {c.name}
+                        {c.phone ? ` (${c.phone})` : ''}
+                        {profitHint}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">المبلغ الوارد (جنيه مصري) *</label>
@@ -528,11 +703,22 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                   onChange={(e) => handleIncomingWalletChange(Number(e.target.value))}
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
                 >
-                  {activeWallets.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}{w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} ({formatPiasters(w.netBalanceAfterProfitPiasters)})
-                    </option>
-                  ))}
+                  {activeWallets.map((w) => {
+                    const numBal = lookupActualRemainingForWallet(w, walletNumberBalMap);
+                    const balHint = numBal
+                      ? formatPiasters(
+                          canViewProfitTotals
+                            ? numBal.netRemainingPiasters
+                            : numBal.totalIncomingPiasters - numBal.totalOutgoingPiasters - numBal.totalOutgoingBankFeesFromBalancePiasters
+                        )
+                      : formatPiasters(w.netBalanceAfterProfitPiasters);
+                    return (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                        {w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} · متبقي فعلي: {balHint}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
@@ -585,14 +771,36 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                   hasWalletNumber={Boolean(effectiveLimitWalletNumber)}
                   canViewHistory={canViewIncomingHistory}
                 />
+                <AlternativeSuggestionCard
+                  suggestion={alternativeSuggestion}
+                  direction="receive"
+                  onSelect={(alt) => {
+                    walletNumberTouchedRef.current = true;
+                    setLimitWalletNumber(alt.walletNumberDisplay);
+                    if (alt.walletId) setWalletId(alt.walletId);
+                  }}
+                />
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">اسم المرسل (اختياري)</label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-sm font-medium text-slate-700">اسم المرسل (اختياري)</label>
+                  {canSaveSenderClient && senderName.trim() && (
+                    <QuickSaveClientButton
+                      onClick={handleQuickSaveSender}
+                      saving={savingClient}
+                      saved={savedClientSuccess}
+                      label="حفظ كعميل"
+                    />
+                  )}
+                </div>
                 <input
                   type="text"
                   value={senderName}
-                  onChange={(e) => setSenderName(e.target.value)}
+                  onChange={(e) => {
+                    setSavedClientSuccess(false);
+                    setSenderName(e.target.value);
+                  }}
                   placeholder="اسم المحول"
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
                 />
@@ -603,21 +811,21 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                 <input
                   type="text"
                   value={senderPhone}
-                  onChange={(e) => setSenderPhone(e.target.value)}
+                  onChange={(e) => {
+                    setSavedClientSuccess(false);
+                    setSenderPhone(e.target.value);
+                  }}
                   placeholder="01xxxxxxxxx"
                   className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
                 />
               </div>
 
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">الرقم المرجعي (إن وجد)</label>
-                <input
-                  type="text"
-                  value={referenceNumber}
-                  onChange={(e) => setReferenceNumber(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
-                />
-              </div>
+              <ReferenceWalletSelect
+                value={referenceNumber}
+                onChange={setReferenceNumber}
+                options={referenceOptions}
+                label="الرقم المرجعي (اختر محفظتك أو يدوي)"
+              />
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">عمولة البنك (رقم فقط — للعرض)</label>
@@ -641,29 +849,21 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
               </div>
 
               {canUpload && (
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">صورة الإيصال (اختياري)</label>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0];
-                      if (!f) {
-                        setAttachmentData(null);
-                        return;
-                      }
-                      try {
-                        const url = await readImageAsDataUrl(f);
-                        setAttachmentData(url);
-                      } catch (err: any) {
-                        setError(err.message);
-                      }
-                    }}
-                    className="w-full text-xs text-slate-600 file:ml-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-slate-300 file:text-xs file:font-medium file:bg-slate-50 hover:file:bg-slate-100"
-                  />
-                </div>
+                <ReceiptDropzone
+                  attachmentData={attachmentData}
+                  onChange={setAttachmentData}
+                  onError={(msg) => setError(msg)}
+                  readFile={readImageAsDataUrl}
+                  label="صورة الإيصال (اختياري)"
+                />
               )}
             </div>
+
+            <DuplicateWarningBanner
+              matches={duplicateMatches}
+              confirmed={duplicateConfirmed}
+              onConfirmChange={setDuplicateConfirmed}
+            />
 
             {/* Mandatory Profit Section */}
             <div className="border border-indigo-200 bg-indigo-50/40 rounded-xl p-4 space-y-4">
@@ -853,6 +1053,26 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
               )}
             </div>
 
+            {incomingLimitExceeded && (
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 text-xs leading-relaxed cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={limitRiskConfirmed}
+                  onChange={(e) => setLimitRiskConfirmed(e.target.checked)}
+                  className="mt-0.5 rounded border-rose-400 text-rose-600 focus:ring-rose-500"
+                />
+                <span>
+                  <strong>تأكيد تجاوز الحد:</strong> هذه العملية ستتجاوز{' '}
+                  {limitPreview?.exceedsDaily && limitPreview?.exceedsMonthly
+                    ? 'الحد اليومي والشهري'
+                    : limitPreview?.exceedsDaily
+                    ? 'الحد اليومي'
+                    : 'الحد الشهري'}{' '}
+                  لاستقبال هذا الرقم. أؤكد رغبتي في تسجيل العملية رغم التجاوز.
+                </span>
+              </label>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
               <button
                 type="button"
@@ -864,7 +1084,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
               <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || (incomingLimitExceeded && !limitRiskConfirmed)}
                   onClick={() => handleConfirm(false)}
                   className="px-4 py-2 text-sm font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-50"
                 >
@@ -873,7 +1093,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                 {canApproveDirectly && (
                   <button
                     type="button"
-                    disabled={submitting}
+                    disabled={submitting || (incomingLimitExceeded && !limitRiskConfirmed)}
                     onClick={() => handleConfirm(true)}
                     className="px-5 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-50"
                   >
@@ -899,6 +1119,7 @@ interface NewOutgoingModalProps {
   existingOutgoing?: OutgoingTransaction[];
   onClose: () => void;
   onCreated: () => void;
+  onRecipientsUpdated?: () => void;
 }
 
 export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
@@ -910,6 +1131,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
   existingOutgoing = [],
   onClose,
   onCreated,
+  onRecipientsUpdated,
 }) => {
   const activeWallets = wallets.filter((w) => w.isActive);
   const canUpload = userHasPermission(user, 'op.attachments.upload');
@@ -937,6 +1159,10 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
   const [attachmentData, setAttachmentData] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [duplicateConfirmed, setDuplicateConfirmed] = useState(false);
+  const [outgoingRiskConfirmed, setOutgoingRiskConfirmed] = useState(false);
+  const [savingClient, setSavingClient] = useState(false);
+  const [savedClientSuccess, setSavedClientSuccess] = useState(false);
 
   const amountPiasters = parseEgpToPiasters(amountStr);
   const bankFeePiasters = bankFeeStr.trim() ? parseEgpToPiasters(bankFeeStr) : 0;
@@ -1022,6 +1248,98 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
     mainBalanceDeduction > netAfterProfitPiasters;
   const exceedsProfit = canViewProfitTotals && bankFeeSource === 'profit' && validBankFee > totalWorkspaceProfit;
 
+  const referenceOptions = useMemo(
+    () => buildReferenceWalletOptions(wallets, existingIncoming, existingOutgoing),
+    [wallets, existingIncoming, existingOutgoing]
+  );
+
+  const walletNumberBalMap = useMemo(
+    () => getWalletNumberBalanceMap(existingIncoming, existingOutgoing, wallets),
+    [existingIncoming, existingOutgoing, wallets]
+  );
+
+  const clientSuggestions = useMemo(
+    () =>
+      buildClientSuggestions({
+        mode: 'recipient',
+        recipients,
+        incoming: existingIncoming,
+        outgoing: existingOutgoing,
+      }),
+    [recipients, existingIncoming, existingOutgoing]
+  );
+
+  const alternativeSuggestion = useMemo(() => {
+    if (!canViewOutgoingHistory) return null;
+    const limitTriggered =
+      Boolean(limitPreview && (limitPreview.nearLimit || limitPreview.exceedsDaily || limitPreview.exceedsMonthly));
+    if (!limitTriggered && !insufficient && !exceedsNetAfterProfit) return null;
+    return findLeastUsedAlternative({
+      channel,
+      direction: 'send',
+      currentNormalized: normalizeWalletNumberKey(effectiveLimitWalletNumber),
+      txDateCairo,
+      incoming: existingIncoming,
+      outgoing: existingOutgoing,
+      wallets,
+      minActualBalanceNeeded: validAmount,
+    });
+  }, [canViewOutgoingHistory, limitPreview, insufficient, exceedsNetAfterProfit, channel, effectiveLimitWalletNumber, txDateCairo, existingIncoming, existingOutgoing, wallets, validAmount]);
+
+  const duplicateMatches = useMemo(
+    () =>
+      findPotentialDuplicates({
+        direction: 'outgoing',
+        amountPiasters: validAmount,
+        txDateCairo,
+        counterpartyName: recipientName,
+        counterpartyPhone: recipientPhone,
+        referenceNumber,
+        referenceOptions,
+        existingIncoming,
+        existingOutgoing,
+      }),
+    [validAmount, txDateCairo, recipientName, recipientPhone, referenceNumber, referenceOptions, existingIncoming, existingOutgoing]
+  );
+
+  useEffect(() => {
+    setDuplicateConfirmed(false);
+  }, [amountStr, recipientName, recipientPhone, referenceNumber, txDateCairo]);
+
+  const outgoingLimitExceeded = Boolean(limitPreview && (limitPreview.exceedsDaily || limitPreview.exceedsMonthly));
+  const outgoingHasRisk = outgoingLimitExceeded || exceedsNetAfterProfit || exceedsProfit;
+  useEffect(() => {
+    setOutgoingRiskConfirmed(false);
+  }, [amountStr, bankFeeStr, bankFeeSource, channel, walletId, limitWalletNumber, txDateCairo]);
+
+  const handleQuickSaveRecipient = async () => {
+    const cleanName = recipientName.trim();
+    if (!cleanName) {
+      setError('أدخل اسم المستلم أولاً لحفظه كعميل متكرر');
+      return;
+    }
+    setSavingClient(true);
+    setError(null);
+    try {
+      await api.createRecipient({
+        name: cleanName,
+        phone: recipientPhone.trim(),
+        preferredChannel: channel,
+        notes: '',
+        role: 'recipient',
+      });
+      setSavedClientSuccess(true);
+      onRecipientsUpdated?.();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حفظ المستلم');
+    } finally {
+      setSavingClient(false);
+    }
+  };
+
+  const canSaveRecipientClient =
+    userHasPermission(user, 'op.outgoing.create') || userHasPermission(user, 'op.recipient.manage');
+
   const goToReview = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -1047,6 +1365,10 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
           ? `إجمالي المطلوب سحبه من المحفظة (${formatPiasters(validAmount)} + عمولة البنك ${formatPiasters(validBankFee)} = ${formatPiasters(totalWalletDeduction)}) يتجاوز رصيد "${selectedWallet?.name}" المتاح (${formatPiasters(availablePiasters)})`
           : `الرصيد المتاح في "${selectedWallet?.name}" (${formatPiasters(availablePiasters)}) غير كافٍ لتنفيذ التحويل`
       );
+      return;
+    }
+    if (duplicateMatches.length > 0 && !duplicateConfirmed) {
+      setError('تم رصد عملية مشابهة في نفس اليوم — يرجى تأكيد أنها عملية جديدة قبل المتابعة.');
       return;
     }
     setStep('review');
@@ -1098,25 +1420,29 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
           <form onSubmit={goToReview} className="p-6 space-y-5">
             {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
 
-            {recipients.length > 0 && (
+            {clientSuggestions.length > 0 && (
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">اختيار سريع من المستلمين المسجلين</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  اختيار سريع من المستلمين المسجلين والسابقين
+                </label>
                 <select
                   value=""
                   onChange={(e) => {
-                    const rec = recipients.find((r) => r.id === Number(e.target.value));
-                    if (rec) {
-                      setRecipientName(rec.name);
-                      setRecipientPhone(rec.phone);
-                      handleOutgoingChannelChange(rec.preferredChannel);
+                    const picked = clientSuggestions.find((c) => c.key === e.target.value);
+                    if (picked) {
+                      setRecipientName(picked.name);
+                      setRecipientPhone(picked.phone);
+                      handleOutgoingChannelChange(picked.preferredChannel);
+                      setSavedClientSuccess(picked.source === 'saved');
                     }
                   }}
                   className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50"
                 >
                   <option value="">-- اختر مستلماً مسجلاً أو أدخل مستلماً جديداً بالأسفل --</option>
-                  {recipients.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} {r.phone ? `(${r.phone})` : ''}
+                  {clientSuggestions.map((c) => (
+                    <option key={c.key} value={c.key}>
+                      {c.source === 'saved' ? '★ ' : ''}
+                      {c.name} {c.phone ? `(${c.phone})` : ''}
                     </option>
                   ))}
                 </select>
@@ -1167,13 +1493,22 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   onChange={(e) => handleOutgoingWalletChange(Number(e.target.value))}
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
                 >
-                  {activeWallets.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                      {w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} —{' '}
-                      {canViewProfitTotals ? 'الرصيد المتاح بعد الخصومات' : 'الرصيد المتاح'}: {formatPiasters(w.netBalanceAfterProfitPiasters)}
-                    </option>
-                  ))}
+                  {activeWallets.map((w) => {
+                    const numBal = lookupActualRemainingForWallet(w, walletNumberBalMap);
+                    const balText = numBal
+                      ? formatPiasters(
+                          canViewProfitTotals
+                            ? numBal.netRemainingPiasters
+                            : numBal.totalIncomingPiasters - numBal.totalOutgoingPiasters - numBal.totalOutgoingBankFeesFromBalancePiasters
+                        )
+                      : formatPiasters(w.netBalanceAfterProfitPiasters);
+                    return (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                        {w.bankOrNetwork ? ` - ${w.bankOrNetwork}` : ''} — متبقي فعلي: {balText}
+                      </option>
+                    );
+                  })}
                 </select>
                 {canViewProfitTotals && selectedWallet && (
                   <p className="text-xs text-slate-500 mt-1">
@@ -1193,12 +1528,25 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">اسم المستلم *</label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-sm font-medium text-slate-700">اسم المستلم *</label>
+                  {canSaveRecipientClient && recipientName.trim() && (
+                    <QuickSaveClientButton
+                      onClick={handleQuickSaveRecipient}
+                      saving={savingClient}
+                      saved={savedClientSuccess}
+                      label="حفظ كمستلم متكرر"
+                    />
+                  )}
+                </div>
                 <input
                   type="text"
                   required
                   value={recipientName}
-                  onChange={(e) => setRecipientName(e.target.value)}
+                  onChange={(e) => {
+                    setSavedClientSuccess(false);
+                    setRecipientName(e.target.value);
+                  }}
                   placeholder="اسم المستلم"
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg"
                 />
@@ -1209,7 +1557,10 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                 <input
                   type="text"
                   value={recipientPhone}
-                  onChange={(e) => setRecipientPhone(e.target.value)}
+                  onChange={(e) => {
+                    setSavedClientSuccess(false);
+                    setRecipientPhone(e.target.value);
+                  }}
                   placeholder="01xxxxxxxxx"
                   className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg"
                 />
@@ -1240,37 +1591,21 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1.5">الرقم المرجعي (إن وجد)</label>
-                <input
-                  type="text"
-                  value={referenceNumber}
-                  onChange={(e) => setReferenceNumber(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-sm font-mono-num border border-slate-300 rounded-lg"
-                />
-              </div>
+              <ReferenceWalletSelect
+                value={referenceNumber}
+                onChange={setReferenceNumber}
+                options={referenceOptions}
+                label="الرقم المرجعي (اختر محفظتك أو يدوي)"
+              />
 
               {canUpload && (
-                <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1.5">صورة إيصال التحويل (اختيارية)</label>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0];
-                      if (!f) {
-                        setAttachmentData(null);
-                        return;
-                      }
-                      try {
-                        setAttachmentData(await readImageAsDataUrl(f));
-                      } catch (err: any) {
-                        setError(err.message);
-                      }
-                    }}
-                    className="w-full text-xs text-slate-600 file:ml-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-slate-300 file:text-xs file:font-medium file:bg-slate-50"
-                  />
-                </div>
+                <ReceiptDropzone
+                  attachmentData={attachmentData}
+                  onChange={setAttachmentData}
+                  onError={(msg) => setError(msg)}
+                  readFile={readImageAsDataUrl}
+                  label="صورة إيصال التحويل (اختيارية)"
+                />
               )}
               <div className="sm:col-span-2 space-y-2">
                 <div>
@@ -1320,8 +1655,23 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   hasWalletNumber={Boolean(effectiveLimitWalletNumber)}
                   canViewHistory={canViewOutgoingHistory}
                 />
+                <AlternativeSuggestionCard
+                  suggestion={alternativeSuggestion}
+                  direction="send"
+                  onSelect={(alt) => {
+                    walletNumberTouchedRef.current = true;
+                    setLimitWalletNumber(alt.walletNumberDisplay);
+                    if (alt.walletId) setWalletId(alt.walletId);
+                  }}
+                />
               </div>
             </div>
+
+            <DuplicateWarningBanner
+              matches={duplicateMatches}
+              confirmed={duplicateConfirmed}
+              onConfirmChange={setDuplicateConfirmed}
+            />
 
             {/* Bank Fee Section & Live Balance Breakdown */}
             <div className="border border-amber-200 bg-amber-50/40 rounded-xl p-4 space-y-3">
@@ -1629,6 +1979,36 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
               </div>
             </div>
 
+            {outgoingHasRisk && (
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 text-xs leading-relaxed cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={outgoingRiskConfirmed}
+                  onChange={(e) => setOutgoingRiskConfirmed(e.target.checked)}
+                  className="mt-0.5 rounded border-rose-400 text-rose-600 focus:ring-rose-500"
+                />
+                <span>
+                  <strong>تأكيد قبل التنفيذ:</strong>{' '}
+                  {[
+                    outgoingLimitExceeded
+                      ? `التحويل سيتجاوز ${
+                          limitPreview?.exceedsDaily && limitPreview?.exceedsMonthly
+                            ? 'الحد اليومي والشهري'
+                            : limitPreview?.exceedsDaily
+                            ? 'الحد اليومي'
+                            : 'الحد الشهري'
+                        } لإرسال هذا الرقم`
+                      : '',
+                    exceedsNetAfterProfit ? 'المبلغ يتجاوز الرصيد المتاح بعد الخصومات' : '',
+                    exceedsProfit ? 'عمولة البنك تتجاوز صافي الربح المستحق' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  . أؤكد رغبتي في المتابعة وتنفيذ التحويل.
+                </span>
+              </label>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
               <button type="button" onClick={() => setStep('form')} className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
                 رجوع للتعديل
@@ -1636,7 +2016,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
               <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || (outgoingHasRisk && !outgoingRiskConfirmed)}
                   onClick={() => handleConfirm(false)}
                   className="px-4 py-2 text-sm font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-50"
                 >
@@ -1645,7 +2025,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                 {canApproveDirectly && (
                   <button
                     type="button"
-                    disabled={submitting}
+                    disabled={submitting || (outgoingHasRisk && !outgoingRiskConfirmed)}
                     onClick={() => handleConfirm(true)}
                     className="px-5 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-50"
                   >

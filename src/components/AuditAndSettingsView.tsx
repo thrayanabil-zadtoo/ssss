@@ -4,9 +4,53 @@ import { api, setAuthToken } from '../lib/api.ts';
 import { downloadJsonFile } from '../lib/exportUtils.ts';
 import { formatPercentFromThousandths, parsePercentToThousandths } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
-import type { AppSettings, AuditLogEntry, AuthUser } from '../shared/types.ts';
+import type {
+  AppSettings,
+  AuditLogEntry,
+  AuthUser,
+  DashboardSummary,
+  IncomingTransaction,
+  OutgoingTransaction,
+  ProfitCollection,
+  ReconciliationAdjustment,
+  SavingsBox,
+  SavingsMovement,
+  WalletRecord,
+} from '../shared/types.ts';
+import { AuditIntegrityPanel } from './AuditIntegrityPanel.tsx';
+import type { NavTarget } from './DashboardView.tsx';
 
-export const AuditLogView: React.FC = () => {
+export interface AuditLogViewProps {
+  workspaceId?: number;
+  user?: AuthUser;
+  incoming?: IncomingTransaction[];
+  outgoing?: OutgoingTransaction[];
+  wallets?: WalletRecord[];
+  collections?: ProfitCollection[];
+  adjustments?: ReconciliationAdjustment[];
+  savingsBoxes?: SavingsBox[];
+  savingsMovements?: SavingsMovement[];
+  summary?: DashboardSummary;
+  canViewProfitTotals?: boolean;
+  onRefresh?: () => void;
+  onNavigate?: (target: NavTarget) => void;
+}
+
+export const AuditLogView: React.FC<AuditLogViewProps> = ({
+  workspaceId,
+  user,
+  incoming = [],
+  outgoing = [],
+  wallets = [],
+  collections = [],
+  adjustments = [],
+  savingsBoxes = [],
+  savingsMovements = [],
+  summary,
+  canViewProfitTotals = false,
+  onRefresh,
+  onNavigate,
+}) => {
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +91,31 @@ export const AuditLogView: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      {user && summary && onRefresh && (
+        <AuditIntegrityPanel
+          workspaceId={workspaceId ?? user.workspaceId}
+          user={user}
+          incoming={incoming}
+          outgoing={outgoing}
+          wallets={wallets}
+          collections={collections}
+          adjustments={adjustments}
+          savingsBoxes={savingsBoxes}
+          savingsMovements={savingsMovements}
+          auditLogs={logs}
+          summary={summary}
+          canViewProfitTotals={canViewProfitTotals}
+          onRefresh={() => {
+            onRefresh();
+            api
+              .listAuditLogs()
+              .then((res) => setLogs(res.logs))
+              .catch(() => {});
+          }}
+          onNavigate={onNavigate}
+        />
+      )}
+
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900">سجل التدقيق والرقابة</h2>

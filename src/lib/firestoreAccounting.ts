@@ -1264,7 +1264,7 @@ function computeSummaryFromData(
     totalSavingsDeductedFromProfitPiasters;
   const netAvailableAfterProfitPiasters = availableBookBalancePiasters - profitDueBeforeSavingsPiasters;
   const totalProfitCollectedPiasters = cols.reduce((a, c) => a + c.amountPiasters, 0);
-  const uncollectedProfitPiasters = totalProfitDuePiasters - totalProfitCollectedPiasters;
+  const uncollectedProfitPiasters = netProfitAfterBankFeesPiasters - totalProfitCollectedPiasters;
 
   const normalApprovedInc = approvedInc.filter((t) => t.entryKind === 'normal' && !t.hasReversal);
   const normalApprovedOut = approvedOut.filter((t) => t.entryKind === 'normal' && !t.hasReversal);
@@ -3952,7 +3952,7 @@ export const firestoreApi = {
 
   async listRecipients(requestedWsId: number | null): Promise<{ recipients: RecipientRecord[] }> {
     const actor = await getCurrentActorDoc();
-    assertPerm(actor, ['view.outgoing', 'op.outgoing.create', 'op.recipient.manage', 'view.reports']);
+    assertPerm(actor, ['view.incoming', 'view.outgoing', 'op.incoming.create', 'op.outgoing.create', 'op.recipient.manage', 'view.reports']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const [rawRecs, out] = await Promise.all([fetchRawRecipients(wsId), fetchRawOutgoing(wsId)]);
     const approvedOut = out.filter((o) => o.status === 'approved' && o.entryKind === 'normal');
@@ -3960,12 +3960,26 @@ export const firestoreApi = {
       const matched = approvedOut.filter(
         (o) => o.recipientName === r.name || (r.phone && o.recipientPhone === r.phone)
       );
+      const rawRole = r.role;
+      const role: 'sender' | 'recipient' | 'both' | undefined =
+        rawRole === 'sender' || rawRole === 'recipient' || rawRole === 'both' ? rawRole : undefined;
+      const rawMethod = r.defaultProfitMethod;
+      const defaultProfitMethod: ProfitMethod | null =
+        rawMethod === 'percentage' || rawMethod === 'fixed' || rawMethod === 'none' ? rawMethod : null;
       return {
         id: Number(r.id),
         name: String(r.name),
         phone: String(r.phone || ''),
         preferredChannel: r.preferredChannel as TransferChannel,
         notes: String(r.notes || ''),
+        ...(role ? { role } : {}),
+        ...(defaultProfitMethod !== null ? { defaultProfitMethod } : {}),
+        ...(r.defaultProfitPercentThousandths != null && Number.isFinite(Number(r.defaultProfitPercentThousandths))
+          ? { defaultProfitPercentThousandths: Math.trunc(Number(r.defaultProfitPercentThousandths)) }
+          : {}),
+        ...(r.defaultProfitFixedPiasters != null && Number.isFinite(Number(r.defaultProfitFixedPiasters))
+          ? { defaultProfitFixedPiasters: Math.trunc(Number(r.defaultProfitFixedPiasters)) }
+          : {}),
         totalSentPiasters: matched.reduce((a, m) => a + m.amountPiasters, 0),
         transferCount: matched.length,
         createdAtCairo: String(r.createdAtCairo || ''),
@@ -3976,15 +3990,46 @@ export const firestoreApi = {
 
   async createRecipient(
     requestedWsId: number | null,
-    body: { name: string; phone: string; preferredChannel: TransferChannel; notes: string }
+    body: {
+      name: string;
+      phone: string;
+      preferredChannel: TransferChannel;
+      notes: string;
+      role?: 'sender' | 'recipient' | 'both';
+      defaultProfitMethod?: ProfitMethod | null;
+      defaultProfitPercentThousandths?: number | null;
+      defaultProfitFixedPiasters?: number | null;
+    }
   ): Promise<{ recipient: RecipientRecord }> {
     const actor = await getCurrentActorDoc();
-    assertPerm(actor, ['op.recipient.manage', 'op.outgoing.create']);
+    assertPerm(actor, ['op.recipient.manage', 'op.outgoing.create', 'op.incoming.create']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const wsKey = wsDocId(wsId);
     const name = (body.name || '').trim().slice(0, 120);
-    if (!name) throw new BusinessError('اسم المستلم مطلوب');
+    if (!name) throw new BusinessError('اسم العميل / المستلم مطلوب');
     const channel = VALID_CHANNELS.includes(body.preferredChannel) ? body.preferredChannel : 'instapay';
+    const role: 'sender' | 'recipient' | 'both' =
+      body.role === 'sender' || body.role === 'recipient' || body.role === 'both' ? body.role : 'both';
+    const defaultProfitMethod: ProfitMethod | null =
+      body.defaultProfitMethod === 'percentage' ||
+      body.defaultProfitMethod === 'fixed' ||
+      body.defaultProfitMethod === 'none'
+        ? body.defaultProfitMethod
+        : null;
+    const defaultProfitPercentThousandths =
+      defaultProfitMethod === 'percentage' &&
+      body.defaultProfitPercentThousandths != null &&
+      Number.isInteger(body.defaultProfitPercentThousandths) &&
+      body.defaultProfitPercentThousandths >= 0
+        ? body.defaultProfitPercentThousandths
+        : null;
+    const defaultProfitFixedPiasters =
+      defaultProfitMethod === 'fixed' &&
+      body.defaultProfitFixedPiasters != null &&
+      Number.isInteger(body.defaultProfitFixedPiasters) &&
+      body.defaultProfitFixedPiasters >= 0
+        ? body.defaultProfitFixedPiasters
+        : null;
     const nowCairo = getCairoNow().cairoDisplay;
     const wsRef = doc(db, 'workspaces', wsKey);
 
@@ -3993,13 +4038,29 @@ export const firestoreApi = {
         const wsSnap = await tx.get(wsRef);
         if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
         const nextId = Number(wsSnap.data()?.nextRecipientId || 1);
-        const rDoc = {
+        const rDoc: {
+          id: number;
+          workspaceId: number;
+          name: string;
+          phone: string;
+          preferredChannel: TransferChannel;
+          notes: string;
+          role: 'sender' | 'recipient' | 'both';
+          defaultProfitMethod: ProfitMethod | null;
+          defaultProfitPercentThousandths: number | null;
+          defaultProfitFixedPiasters: number | null;
+          createdAtCairo: string;
+        } = {
           id: nextId,
           workspaceId: wsId,
           name,
           phone: (body.phone || '').trim().slice(0, 64),
           preferredChannel: channel,
           notes: (body.notes || '').trim().slice(0, 500),
+          role,
+          defaultProfitMethod,
+          defaultProfitPercentThousandths,
+          defaultProfitFixedPiasters,
           createdAtCairo: nowCairo,
         };
         tx.set(doc(db, 'workspaces', wsKey, 'recipients', String(nextId)), rDoc);

@@ -218,7 +218,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
         <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-center gap-3 text-amber-900 text-sm">
           <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
           <span>
-            تحذير مراجعة: تم تحصيل أرباح تتجاوز إجمالي الربح المستحق بمقدار{' '}
+            تحذير مراجعة: تم تحصيل أرباح تتجاوز صافي الربح بعد العمولات والتوفير بمقدار{' '}
             <strong className="font-mono-num">{formatPiasters(Math.abs(summary.uncollectedProfitPiasters))}</strong> (رصيد غير محصل سالب).
           </span>
         </div>
@@ -284,6 +284,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
               <div className={`text-xl font-bold font-mono-num mt-1 ${summary.overCollectedWarning ? 'text-amber-700' : 'text-slate-900'}`}>
                 {formatPiasters(summary.uncollectedProfitPiasters)}
               </div>
+              <div className="text-[11px] text-slate-400 mt-1">بعد العمولات والتوفير</div>
             </div>
           </>
         )}

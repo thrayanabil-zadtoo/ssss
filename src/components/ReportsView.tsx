@@ -12,6 +12,7 @@ import {
   type ProfitCollection,
   type RecipientRecord,
   type ReconciliationAdjustment,
+  type SavingsMovement,
   type WalletRecord,
 } from '../shared/types.ts';
 
@@ -23,7 +24,8 @@ type ReportType =
   | 'wallet_statements'
   | 'recipient_statements'
   | 'reconciliation'
-  | 'corrections';
+  | 'corrections'
+  | 'supervisor_comparison';
 
 type PeriodPreset = 'today' | 'week' | 'month' | 'year' | 'custom' | 'all';
 
@@ -34,6 +36,7 @@ interface ReportsViewProps {
   wallets: WalletRecord[];
   recipients: RecipientRecord[];
   adjustments: ReconciliationAdjustment[];
+  savingsMovements?: SavingsMovement[];
   canViewProfitTotals?: boolean;
   onPrintReport: (report: PrintableReportData) => void;
 }
@@ -45,6 +48,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   wallets,
   recipients,
   adjustments,
+  savingsMovements = [],
   canViewProfitTotals = false,
   onPrintReport,
 }) => {
@@ -311,6 +315,99 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       };
     }
 
+    if (reportType === 'supervisor_comparison') {
+      const statsMap = new Map<
+        string,
+        {
+          username: string;
+          inCount: number;
+          inTotal: number;
+          outCount: number;
+          outTotal: number;
+          profit: number;
+          savingsAdded: number;
+        }
+      >();
+      const ensure = (u: string) => {
+        const key = (u || 'غير محدد').trim() || 'غير محدد';
+        let entry = statsMap.get(key);
+        if (!entry) {
+          entry = {
+            username: key,
+            inCount: 0,
+            inTotal: 0,
+            outCount: 0,
+            outTotal: 0,
+            profit: 0,
+            savingsAdded: 0,
+          };
+          statsMap.set(key, entry);
+        }
+        return entry;
+      };
+
+      for (const t of incoming) {
+        if (t.status !== 'approved' || t.entryKind === 'reversal' || t.hasReversal) continue;
+        if (!inRange(t.txDateCairo)) continue;
+        const st = ensure(t.createdByUsername);
+        st.inCount += 1;
+        st.inTotal += t.amountPiasters;
+        st.profit += t.profitPiasters;
+      }
+      for (const t of outgoing) {
+        if (t.status !== 'approved' || t.entryKind === 'reversal' || t.hasReversal) continue;
+        if (!inRange(t.txDateCairo)) continue;
+        const st = ensure(t.createdByUsername);
+        st.outCount += 1;
+        st.outTotal += t.amountPiasters;
+        if (t.bankFeeSource === 'profit') {
+          st.profit -= Number(t.bankFeePiasters || 0);
+        }
+      }
+      for (const m of savingsMovements) {
+        if (m.type !== 'deposit' || !inRange(m.movementDateCairo)) continue;
+        const st = ensure(m.createdByUsername);
+        st.savingsAdded += m.amountPiasters;
+      }
+
+      const rowsList = Array.from(statsMap.values()).sort(
+        (a, b) => b.inTotal + b.outTotal - (a.inTotal + a.outTotal)
+      );
+      const totalIn = rowsList.reduce((a, r) => a + r.inTotal, 0);
+      const totalOut = rowsList.reduce((a, r) => a + r.outTotal, 0);
+      const totalProfit = rowsList.reduce((a, r) => a + r.profit, 0);
+
+      return {
+        title: 'تقرير مقارنة المشرفين / الحسابات',
+        summaryPairs: [
+          { label: 'عدد المشرفين النشطين', value: String(rowsList.length) },
+          { label: 'إجمالي الوارد', value: formatPiasters(totalIn) },
+          { label: 'إجمالي الصادر', value: formatPiasters(totalOut) },
+          ...(canViewProfitTotals ? [{ label: 'إجمالي صافي الربح', value: formatPiasters(totalProfit) }] : []),
+        ],
+        headers: [
+          'المشرف / المستخدم',
+          'عدد الوارد',
+          'إجمالي الوارد (ج.م)',
+          'عدد الصادر',
+          'إجمالي الصادر (ج.م)',
+          ...(canViewProfitTotals ? ['صافي الربح (ج.م)'] : []),
+          'المضاف للتوفير (ج.م)',
+          'صافي التدفق (وارد - صادر)',
+        ],
+        rows: rowsList.map((r) => [
+          r.username,
+          r.inCount,
+          formatPiasters(r.inTotal, false),
+          r.outCount,
+          formatPiasters(r.outTotal, false),
+          ...(canViewProfitTotals ? [formatPiasters(r.profit, false)] : []),
+          formatPiasters(r.savingsAdded, false),
+          formatPiasters(r.inTotal - r.outTotal, false),
+        ]),
+      };
+    }
+
     // corrections & reversals
     const revIn = incoming.filter((t) => t.entryKind === 'reversal' && inRange(t.createdAtCairo));
     const revOut = outgoing.filter((t) => t.entryKind === 'reversal' && inRange(t.createdAtCairo));
@@ -327,7 +424,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       headers: ['رقم القيد', 'التاريخ', 'النوع', 'الحساب', 'الأثر (ج.م)', 'السبب', 'المستخدم'],
       rows: combinedRows,
     };
-  }, [reportType, incoming, outgoing, collections, wallets, recipients, adjustments, dateFrom, dateTo, canViewProfitTotals]);
+  }, [reportType, incoming, outgoing, collections, wallets, recipients, adjustments, savingsMovements, dateFrom, dateTo, canViewProfitTotals]);
 
   const REPORT_OPTIONS: { id: ReportType; label: string }[] = useMemo(
     () => [
@@ -341,6 +438,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         : []),
       { id: 'wallet_statements', label: 'كشف حساب كل محفظة' },
       { id: 'recipient_statements', label: 'كشف حساب كل مستلم' },
+      { id: 'supervisor_comparison', label: 'مقارنة المشرفين / الحسابات (شهري)' },
       { id: 'reconciliation', label: 'تقرير المطابقة المالية' },
       { id: 'corrections', label: 'تقرير التسويات والتصحيحات' },
     ],

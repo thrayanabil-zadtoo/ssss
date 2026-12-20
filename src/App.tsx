@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -15,6 +15,7 @@ import {
   PiggyBank,
   Plus,
   Scale,
+  Search,
   Settings,
   ShieldCheck,
   Users,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import { AuditLogView, SettingsAndBackupView } from './components/AuditAndSettingsView.tsx';
 import { DashboardView, type NavTarget } from './components/DashboardView.tsx';
+import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
 import { IncomingView } from './components/IncomingView.tsx';
 import { LimitsView } from './components/LimitsView.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
@@ -41,6 +43,8 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { api, setActiveWorkspaceId, setAuthToken } from './lib/api.ts';
 import { auth, db } from './lib/firebase.ts';
 import type { PrintableReportData } from './lib/exportUtils.ts';
+import { computeDirectionLimitReport } from './shared/limits.ts';
+import { formatPiasters, getCairoNow } from './shared/money.ts';
 import { ALL_PERMISSION_KEYS, type PermissionKey } from './shared/permissions.ts';
 import { userHasPermission } from './shared/permissions_client.ts';
 import type {
@@ -186,6 +190,7 @@ export default function App() {
   const [showCollectProfit, setShowCollectProfit] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showLoginLogsModal, setShowLoginLogsModal] = useState(false);
+  const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [printReport, setPrintReport] = useState<PrintableReportData | null>(null);
   const [inspectedBranch, setInspectedBranch] = useState<AuthUser | null>(null);
 
@@ -329,6 +334,8 @@ export default function App() {
         userHasPermission(activeUser, 'view.reports') ||
         userHasPermission(activeUser, 'fin.profits.view_totals');
       const canFetchRecipients =
+        userHasPermission(activeUser, 'view.incoming') ||
+        userHasPermission(activeUser, 'op.incoming.create') ||
         userHasPermission(activeUser, 'view.outgoing') ||
         userHasPermission(activeUser, 'op.outgoing.create') ||
         userHasPermission(activeUser, 'view.reports');
@@ -488,6 +495,47 @@ export default function App() {
     }, 150);
   };
 
+  const todayCairoStr = getCairoNow().cairoDate;
+  const limitAlertsBadge = useMemo(() => {
+    if (!user) return { count: 0, hasExceeded: false };
+    const canInc = userHasPermission(user, 'view.incoming');
+    const canOut = userHasPermission(user, 'view.outgoing');
+    if (!canInc && !canOut) return { count: 0, hasExceeded: false };
+    let count = 0;
+    let hasExceeded = false;
+    if (canOut) {
+      const r = computeDirectionLimitReport({
+        direction: 'send',
+        incoming,
+        outgoing,
+        wallets,
+        targetDateCairo: todayCairoStr,
+      });
+      for (const w of r.wallets) {
+        if (w.status === 'warning' || w.status === 'exceeded') {
+          count += 1;
+          if (w.status === 'exceeded') hasExceeded = true;
+        }
+      }
+    }
+    if (canInc) {
+      const r = computeDirectionLimitReport({
+        direction: 'receive',
+        incoming,
+        outgoing,
+        wallets,
+        targetDateCairo: todayCairoStr,
+      });
+      for (const w of r.wallets) {
+        if (w.status === 'warning' || w.status === 'exceeded') {
+          count += 1;
+          if (w.status === 'exceeded') hasExceeded = true;
+        }
+      }
+    }
+    return { count, hasExceeded };
+  }, [user, incoming, outgoing, wallets, todayCairoStr]);
+
   if (authChecking) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 text-sm text-slate-600">
@@ -544,15 +592,52 @@ export default function App() {
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     visible: boolean;
+    badgeCount?: number;
+    badgeTone?: 'emerald' | 'rose' | 'amber';
   }[] = [
     { page: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, visible: isPageVisibleForUser(user, 'dashboard') },
-    { page: 'incoming', label: 'تفاصيل الوارد', icon: ArrowDownLeft, visible: isPageVisibleForUser(user, 'incoming') },
-    { page: 'outgoing', label: 'تفاصيل الصادر', icon: ArrowUpRight, visible: isPageVisibleForUser(user, 'outgoing') },
-    { page: 'profits', label: 'الأرباح والتحصيل', icon: Coins, visible: isPageVisibleForUser(user, 'profits') },
+    {
+      page: 'incoming',
+      label: 'تفاصيل الوارد',
+      icon: ArrowDownLeft,
+      visible: isPageVisibleForUser(user, 'incoming'),
+      badgeCount: summary.pendingIncomingCount,
+      badgeTone: 'emerald',
+    },
+    {
+      page: 'outgoing',
+      label: 'تفاصيل الصادر',
+      icon: ArrowUpRight,
+      visible: isPageVisibleForUser(user, 'outgoing'),
+      badgeCount: summary.pendingOutgoingCount,
+      badgeTone: 'rose',
+    },
+    {
+      page: 'profits',
+      label: 'الأرباح والتحصيل',
+      icon: Coins,
+      visible: isPageVisibleForUser(user, 'profits'),
+      badgeCount: summary.overCollectedWarning ? 1 : 0,
+      badgeTone: 'amber',
+    },
     { page: 'savings', label: 'صندوق التوفير', icon: PiggyBank, visible: isPageVisibleForUser(user, 'savings') },
     { page: 'wallets', label: 'المحافظ والحسابات', icon: Wallet, visible: isPageVisibleForUser(user, 'wallets') },
-    { page: 'limits', label: 'الحدود', icon: Gauge, visible: isPageVisibleForUser(user, 'limits') },
-    { page: 'reconciliation', label: 'المطابقة والتسويات', icon: Scale, visible: isPageVisibleForUser(user, 'reconciliation') },
+    {
+      page: 'limits',
+      label: 'الحدود',
+      icon: Gauge,
+      visible: isPageVisibleForUser(user, 'limits'),
+      badgeCount: limitAlertsBadge.count,
+      badgeTone: limitAlertsBadge.hasExceeded ? 'rose' : 'amber',
+    },
+    {
+      page: 'reconciliation',
+      label: 'المطابقة والتسويات',
+      icon: Scale,
+      visible: isPageVisibleForUser(user, 'reconciliation'),
+      badgeCount: summary.pendingAdjustmentsCount,
+      badgeTone: 'amber',
+    },
     { page: 'reports', label: 'التقارير والتصدير', icon: BarChart3, visible: isPageVisibleForUser(user, 'reports') },
     { page: 'supervisors', label: 'إدارة المشرفين', icon: Users, visible: isPageVisibleForUser(user, 'supervisors') },
     { page: 'audit', label: 'سجل التدقيق', icon: FileSearch, visible: isPageVisibleForUser(user, 'audit') },
@@ -560,6 +645,13 @@ export default function App() {
   ];
 
   const visibleNavItems = navItems.filter((item) => item.visible);
+  const totalSidebarAlerts = visibleNavItems.reduce((acc, item) => acc + (item.badgeCount || 0), 0);
+  const getBadgeClasses = (tone: 'emerald' | 'rose' | 'amber' | undefined, active: boolean) => {
+    if (active) return 'bg-white/20 text-white';
+    if (tone === 'rose') return 'bg-rose-100 text-rose-700';
+    if (tone === 'emerald') return 'bg-emerald-100 text-emerald-700';
+    return 'bg-amber-100 text-amber-800';
+  };
   const currentPageAllowed = isPageVisibleForUser(user, nav.page);
   const currentTitle = currentPageAllowed ? navItems.find((n) => n.page === nav.page)?.label || 'تحويلات' : 'تحويلات';
 
@@ -605,12 +697,24 @@ export default function App() {
                 <button
                   key={item.page}
                   onClick={() => navigateTo({ page: item.page } as NavTarget)}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     active ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badgeCount && item.badgeCount > 0 ? (
+                    <span
+                      className={`px-1.5 py-0.5 text-[11px] font-bold font-mono-num rounded-md leading-none shrink-0 ${getBadgeClasses(
+                        item.badgeTone,
+                        active
+                      )}`}
+                    >
+                      {item.badgeCount}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
@@ -668,12 +772,24 @@ export default function App() {
                     <button
                       key={item.page}
                       onClick={() => navigateTo({ page: item.page } as NavTarget)}
-                      className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg cursor-pointer ${
+                      className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-medium rounded-lg cursor-pointer ${
                         active ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
                       }`}
                     >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span>{item.label}</span>
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {item.badgeCount && item.badgeCount > 0 ? (
+                        <span
+                          className={`px-1.5 py-0.5 text-[11px] font-bold font-mono-num rounded-md leading-none shrink-0 ${getBadgeClasses(
+                            item.badgeTone,
+                            active
+                          )}`}
+                        >
+                          {item.badgeCount}
+                        </span>
+                      ) : null}
                     </button>
                   );
                 })}
@@ -698,15 +814,28 @@ export default function App() {
             <div className="flex items-center gap-3 min-w-0">
               <button
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden p-2 text-slate-600 hover:bg-slate-100 rounded-lg"
+                className="relative lg:hidden p-2 text-slate-600 hover:bg-slate-100 rounded-lg"
                 aria-label="القائمة"
               >
                 <Menu className="w-5 h-5" />
+                {totalSidebarAlerts > 0 && (
+                  <span className="absolute top-1 left-1 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white" />
+                )}
               </button>
               <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">{currentTitle}</h1>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowGlobalSearch(true)}
+                className="px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                title="بحث سريع في جميع العمليات والمحافظ والعملاء"
+                aria-label="بحث سريع"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">بحث سريع</span>
+              </button>
               {canAddIncoming && (
                 <button
                   onClick={() => setShowNewIncoming(true)}
@@ -773,7 +902,27 @@ export default function App() {
                   </div>
                 </button>
 
-                <div className="flex items-center gap-2.5 shrink-0 mr-auto">
+                <div className="flex items-center gap-2 shrink-0 mr-auto">
+                  {canViewProfitTotals && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isPageVisibleForUser(user, 'profits')) {
+                          navigateTo({ page: 'profits', tab: 'ledger' });
+                        }
+                      }}
+                      className={`min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border font-mono-num text-sm sm:text-base font-extrabold whitespace-nowrap shrink-0 transition-colors ${
+                        isPageVisibleForUser(user, 'profits') ? 'cursor-pointer hover:bg-amber-400/20' : 'cursor-default'
+                      } ${
+                        summary.uncollectedProfitPiasters < 0
+                          ? 'bg-rose-500/15 border-rose-400/35 text-rose-200'
+                          : 'bg-amber-400/10 border-amber-300/30 text-emerald-300'
+                      }`}
+                    >
+                      {formatPiasters(summary.uncollectedProfitPiasters)}
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setShowLoginLogsModal(true)}
@@ -854,6 +1003,7 @@ export default function App() {
                     savingsBoxes={savingsBoxes}
                     savingsMovements={savingsMovements}
                     onNavigate={navigateTo}
+                    onPrintReport={handlePrintReport}
                   />
                 )}
 
@@ -953,6 +1103,7 @@ export default function App() {
                     wallets={wallets}
                     recipients={recipients}
                     adjustments={adjustments}
+                    savingsMovements={savingsMovements}
                     canViewProfitTotals={canViewProfitTotals}
                     onPrintReport={handlePrintReport}
                   />
@@ -962,7 +1113,24 @@ export default function App() {
                   <SupervisorsView currentUser={user} onInspectBranch={handleInspectBranch} />
                 )}
 
-                {nav.page === 'audit' && <AuditLogView key={inspectedBranch?.workspaceId ?? user.workspaceId} />}
+                {nav.page === 'audit' && (
+                  <AuditLogView
+                    key={inspectedBranch?.workspaceId ?? user.workspaceId}
+                    workspaceId={inspectedBranch?.workspaceId ?? user.workspaceId}
+                    user={user}
+                    incoming={incoming}
+                    outgoing={outgoing}
+                    wallets={wallets}
+                    collections={collections}
+                    adjustments={adjustments}
+                    savingsBoxes={savingsBoxes}
+                    savingsMovements={savingsMovements}
+                    summary={summary}
+                    canViewProfitTotals={canViewProfitTotals}
+                    onRefresh={() => loadWorkspaceData(user)}
+                    onNavigate={navigateTo}
+                  />
+                )}
 
                 {nav.page === 'settings' && (
                   <SettingsAndBackupView
@@ -983,11 +1151,13 @@ export default function App() {
         <NewIncomingModal
           user={user}
           wallets={wallets}
+          recipients={recipients}
           settings={settings}
           existingIncoming={incoming}
           existingOutgoing={outgoing}
           onClose={() => setShowNewIncoming(false)}
           onCreated={() => loadWorkspaceData(user)}
+          onRecipientsUpdated={() => loadWorkspaceData(user)}
         />
       )}
 
@@ -1001,6 +1171,7 @@ export default function App() {
           existingOutgoing={outgoing}
           onClose={() => setShowNewOutgoing(false)}
           onCreated={() => loadWorkspaceData(user)}
+          onRecipientsUpdated={() => loadWorkspaceData(user)}
         />
       )}
 
@@ -1028,6 +1199,21 @@ export default function App() {
           canOpenFullAudit={canOpenFullAudit}
           onOpenFullAudit={() => navigateTo({ page: 'audit' })}
           onClose={() => setShowLoginLogsModal(false)}
+        />
+      )}
+
+      {showGlobalSearch && (
+        <GlobalSearchModal
+          user={user}
+          canViewProfitTotals={canViewProfitTotals}
+          incoming={incoming}
+          outgoing={outgoing}
+          wallets={wallets}
+          recipients={recipients}
+          savingsBoxes={savingsBoxes}
+          savingsMovements={savingsMovements}
+          onNavigate={navigateTo}
+          onClose={() => setShowGlobalSearch(false)}
         />
       )}
 

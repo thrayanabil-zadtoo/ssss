@@ -296,6 +296,10 @@ export const api = {
     phone: string;
     preferredChannel: TransferChannel;
     notes: string;
+    role?: 'sender' | 'recipient' | 'both';
+    defaultProfitMethod?: ProfitMethod | null;
+    defaultProfitPercentThousandths?: number | null;
+    defaultProfitFixedPiasters?: number | null;
   }) => firestoreApi.createRecipient(activeWorkspaceId, body),
 
   listAdjustments: (): Promise<{ adjustments: ReconciliationAdjustment[] }> =>
