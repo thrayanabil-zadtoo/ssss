@@ -41,6 +41,7 @@ import { WalletsView } from './components/WalletsView.tsx';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { api, setActiveWorkspaceId, setAuthToken } from './lib/api.ts';
+import { runDailyBackupIfDue } from './lib/autoDailyBackup.ts';
 import { auth, db } from './lib/firebase.ts';
 import type { PrintableReportData } from './lib/exportUtils.ts';
 import { computeDirectionLimitReport } from './shared/limits.ts';
@@ -440,6 +441,41 @@ export default function App() {
       loadWorkspaceData(user);
     }
   }, [user, loadWorkspaceData]);
+
+  // Automatic rolling daily backup: runs once per Cairo day (at 12:00 AM Cairo rollover or on open)
+  // and deletes/replaces the previous day's stored backup automatically.
+  const activeWsIdForBackup = inspectedBranch ? inspectedBranch.workspaceId : user?.workspaceId ?? null;
+  const canRunAutoDailyBackup = Boolean(
+    user &&
+      !user.mustChangePassword &&
+      user.accountScope === 'shared_main' &&
+      user.isSuperAdmin &&
+      userHasPermission(user, 'admin.backups') &&
+      activeWsIdForBackup !== null
+  );
+
+  useEffect(() => {
+    if (!canRunAutoDailyBackup || activeWsIdForBackup === null) return;
+    let cancelled = false;
+    const triggerCheck = () => {
+      if (cancelled) return;
+      void runDailyBackupIfDue(activeWsIdForBackup, () => api.exportBackup());
+    };
+    const initialTimer = window.setTimeout(triggerCheck, 2500);
+    const intervalId = window.setInterval(triggerCheck, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [canRunAutoDailyBackup, activeWsIdForBackup]);
 
   const handleAuthenticated = (loggedUser: AuthUser) => {
     setActiveWorkspaceId(null);
@@ -1134,6 +1170,7 @@ export default function App() {
 
                 {nav.page === 'settings' && (
                   <SettingsAndBackupView
+                    workspaceId={inspectedBranch ? inspectedBranch.workspaceId : user.workspaceId}
                     user={user}
                     settings={settings}
                     onRefresh={() => loadWorkspaceData(user)}
