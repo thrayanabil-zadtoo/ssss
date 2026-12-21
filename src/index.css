@@ -23,15 +23,36 @@
 }
 
 @media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
   .no-print {
     display: none !important;
   }
   .print-only {
     display: block !important;
   }
+  .print-page-break {
+    break-after: page;
+    page-break-after: always;
+  }
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .print-only thead {
+    display: table-header-group;
+  }
+  .print-only tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
   body {
     background: #ffffff !important;
     color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }
 

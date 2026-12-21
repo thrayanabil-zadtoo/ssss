@@ -6,13 +6,14 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  FileDown,
   FileSpreadsheet,
   Printer,
   Search,
   Wallet,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import type { PrintableReportData } from '../lib/exportUtils.ts';
+import { exportToExcel, type PrintableReportData, type PrintableReportPage } from '../lib/exportUtils.ts';
 import { formatPiasters, getCairoNow } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
@@ -70,6 +71,32 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
   const [incomingExpanded, setIncomingExpanded] = useState(false);
   const [outgoingExpanded, setOutgoingExpanded] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [copiedIncoming, setCopiedIncoming] = useState(false);
+  const [copiedOutgoing, setCopiedOutgoing] = useState(false);
+
+  const copyTextSafe = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // fall through to textarea fallback
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.className = 'fixed opacity-0 pointer-events-none';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
@@ -148,10 +175,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     const incomingCount = filteredIncoming.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
 
     const totalOutgoingPiasters = filteredOutgoing.reduce((a, t) => a + t.amountPiasters, 0);
-    const totalOutgoingBankFeesPiasters = filteredOutgoing.reduce(
-      (a, t) => a + Number(t.bankFeePiasters || 0),
-      0
-    );
     const outgoingCount = filteredOutgoing.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
     const differencePiasters = totalIncomingPiasters - totalOutgoingPiasters;
 
@@ -159,7 +182,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       totalIncomingPiasters,
       incomingCount,
       totalOutgoingPiasters,
-      totalOutgoingBankFeesPiasters,
       outgoingCount,
       differencePiasters,
     };
@@ -180,6 +202,43 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     return parts.length > 0 ? parts.join(' · ') : 'جميع الفترات والحسابات المعتمدة';
   }, [monthFilter, dateFrom, dateTo, walletFilter, wallets, normalizedQuery, searchQuery]);
 
+  const formatTxNotesWithStatus = (
+    notes: string | null | undefined,
+    entryKind: string,
+    hasReversal: boolean
+  ): string => {
+    const tags: string[] = [];
+    if (entryKind === 'reversal') tags.push('عكسي');
+    if (hasReversal) tags.push('معكوسة');
+    const cleanNotes = (notes || '').trim();
+    if (cleanNotes) tags.push(cleanNotes);
+    return tags.join(' · ');
+  };
+
+  const buildIncomingRows = () =>
+    filteredIncoming.map((t) => [
+      t.txCode,
+      t.txDateCairo,
+      t.senderName || '—',
+      t.senderPhone || '—',
+      t.limitWalletNumber || t.walletName,
+      CHANNEL_LABELS[t.channel],
+      formatPiasters(t.amountPiasters),
+      formatTxNotesWithStatus(t.notes, t.entryKind, t.hasReversal) || '—',
+    ]);
+
+  const buildOutgoingRows = () =>
+    filteredOutgoing.map((t) => [
+      t.txCode,
+      t.txDateCairo,
+      t.recipientName || '—',
+      t.recipientPhone || '—',
+      t.limitWalletNumber || t.walletName,
+      CHANNEL_LABELS[t.channel],
+      formatPiasters(t.amountPiasters),
+      formatTxNotesWithStatus(t.notes, t.entryKind, t.hasReversal) || '—',
+    ]);
+
   const handleCopySummary = async () => {
     const lines = [
       'بيان مجدي',
@@ -187,79 +246,189 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       '──────────────',
       ...(canViewIncoming ? [`الوارد (${stats.incomingCount} عملية): ${formatPiasters(stats.totalIncomingPiasters)}`] : []),
       ...(canViewOutgoing
-        ? [
-            `الصادر (${stats.outgoingCount} عملية): ${formatPiasters(stats.totalOutgoingPiasters)}`,
-            ...(stats.totalOutgoingBankFeesPiasters > 0
-              ? [`عمولات بنك الصادر: ${formatPiasters(stats.totalOutgoingBankFeesPiasters)}`]
-              : []),
-          ]
+        ? [`الصادر (${stats.outgoingCount} عملية): ${formatPiasters(stats.totalOutgoingPiasters)}`]
         : []),
       ...(canViewIncoming && canViewOutgoing
-        ? [`الفرق (الوارد − الصادر): ${formatPiasters(stats.differencePiasters)}`]
+        ? [`المتبقي (الوارد − الصادر): ${formatPiasters(stats.differencePiasters)}`]
         : []),
     ];
-    try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+    if (await copyTextSafe(lines.join('\n'))) {
       setCopiedSummary(true);
       window.setTimeout(() => setCopiedSummary(false), 2000);
-    } catch {
-      // ignore clipboard denial
     }
   };
 
-  const handlePrint = () => {
+  const handleCopyIncoming = async () => {
+    const lines = [
+      'بيان مجدي — تفاصيل الوارد',
+      periodSubtitle,
+      `عدد العمليات المعتمدة: ${stats.incomingCount}`,
+      `إجمالي الوارد: ${formatPiasters(stats.totalIncomingPiasters)}`,
+      '──────────────',
+      ...(filteredIncoming.length === 0
+        ? ['لا توجد عمليات وارد مطابقة حالياً']
+        : filteredIncoming.map((t, i) => {
+            const noteStr = formatTxNotesWithStatus(t.notes, t.entryKind, t.hasReversal);
+            return [
+              `${i + 1}) ${t.txCode} | ${t.txDateCairo} | ${t.senderName || t.senderPhone || '—'}`,
+              `   المبلغ: ${formatPiasters(t.amountPiasters)} | ${CHANNEL_LABELS[t.channel]} | ${t.limitWalletNumber || t.walletName}${noteStr ? ` | ${noteStr}` : ''}`,
+            ].join('\n');
+          })),
+    ];
+    if (await copyTextSafe(lines.join('\n'))) {
+      setCopiedIncoming(true);
+      window.setTimeout(() => setCopiedIncoming(false), 2000);
+    }
+  };
+
+  const handleCopyOutgoing = async () => {
+    const lines = [
+      'بيان مجدي — تفاصيل الصادر',
+      periodSubtitle,
+      `عدد التحويلات المعتمدة: ${stats.outgoingCount}`,
+      `إجمالي الصادر: ${formatPiasters(stats.totalOutgoingPiasters)}`,
+      '──────────────',
+      ...(filteredOutgoing.length === 0
+        ? ['لا توجد عمليات صادر مطابقة حالياً']
+        : filteredOutgoing.map((t, i) => {
+            const noteStr = formatTxNotesWithStatus(t.notes, t.entryKind, t.hasReversal);
+            return [
+              `${i + 1}) ${t.txCode} | ${t.txDateCairo} | ${t.recipientName || t.recipientPhone || '—'}`,
+              `   المبلغ: ${formatPiasters(t.amountPiasters)} | ${CHANNEL_LABELS[t.channel]} | ${t.limitWalletNumber || t.walletName}${noteStr ? ` | ${noteStr}` : ''}`,
+            ].join('\n');
+          })),
+    ];
+    if (await copyTextSafe(lines.join('\n'))) {
+      setCopiedOutgoing(true);
+      window.setTimeout(() => setCopiedOutgoing(false), 2000);
+    }
+  };
+
+  const handleExportIncomingExcel = () => {
+    exportToExcel(
+      'الوارد',
+      `بيان_مجدي_الوارد_${getCairoNow().cairoDate}`,
+      ['رقم العملية', 'التاريخ', 'المرسل', 'الهاتف', 'المحفظة', 'رقم المحفظة', 'القناة', 'المبلغ (ج.م)', 'الحالة / ملاحظات'],
+      filteredIncoming.map((t) => [
+        t.txCode,
+        t.txDateCairo,
+        t.senderName || '',
+        t.senderPhone || '',
+        t.walletName,
+        t.limitWalletNumber || '',
+        CHANNEL_LABELS[t.channel],
+        Number((t.amountPiasters / 100).toFixed(2)),
+        formatTxNotesWithStatus(t.notes, t.entryKind, t.hasReversal),
+      ])
+    );
+  };
+
+  const handleExportOutgoingExcel = () => {
+    exportToExcel(
+      'الصادر',
+      `بيان_مجدي_الصادر_${getCairoNow().cairoDate}`,
+      ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة', 'رقم المحفظة', 'القناة', 'المبلغ (ج.م)', 'الحالة / ملاحظات'],
+      filteredOutgoing.map((t) => [
+        t.txCode,
+        t.txDateCairo,
+        t.recipientName || '',
+        t.recipientPhone || '',
+        t.walletName,
+        t.limitWalletNumber || '',
+        CHANNEL_LABELS[t.channel],
+        Number((t.amountPiasters / 100).toFixed(2)),
+        formatTxNotesWithStatus(t.notes, t.entryKind, t.hasReversal),
+      ])
+    );
+  };
+
+  const handlePrintIncoming = () => {
     if (!onPrintReport) return;
-    const summaryPairs: { label: string; value: string }[] = [];
+    onPrintReport({
+      title: 'بيان مجدي — الوارد',
+      subtitle: periodSubtitle,
+      generatedAt: getCairoNow().cairoDisplay,
+      summaryPairs: [
+        { label: 'إجمالي الوارد', value: formatPiasters(stats.totalIncomingPiasters) },
+        { label: 'عدد العمليات المعتمدة', value: String(stats.incomingCount) },
+      ],
+      headers: ['رقم العملية', 'التاريخ', 'المرسل', 'الهاتف', 'المحفظة / الرقم', 'القناة', 'المبلغ', 'ملاحظات'],
+      rows: buildIncomingRows(),
+    });
+  };
+
+  const handlePrintOutgoing = () => {
+    if (!onPrintReport) return;
+    onPrintReport({
+      title: 'بيان مجدي — الصادر',
+      subtitle: periodSubtitle,
+      generatedAt: getCairoNow().cairoDisplay,
+      summaryPairs: [
+        { label: 'إجمالي الصادر', value: formatPiasters(stats.totalOutgoingPiasters) },
+        { label: 'عدد التحويلات المعتمدة', value: String(stats.outgoingCount) },
+      ],
+      headers: ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة / الرقم', 'القناة', 'المبلغ', 'ملاحظات'],
+      rows: buildOutgoingRows(),
+    });
+  };
+
+  const handleExportPdfThreePages = () => {
+    if (!onPrintReport) return;
+    const generatedAt = getCairoNow().cairoDisplay;
+    const pages: PrintableReportPage[] = [];
+
     if (canViewIncoming) {
-      summaryPairs.push({
-        label: `إجمالي الوارد (${stats.incomingCount} عملية)`,
-        value: formatPiasters(stats.totalIncomingPiasters),
-      });
-    }
-    if (canViewOutgoing) {
-      summaryPairs.push({
-        label: `إجمالي الصادر (${stats.outgoingCount} عملية)`,
-        value: formatPiasters(stats.totalOutgoingPiasters),
-      });
-    }
-    if (canViewIncoming && canViewOutgoing) {
-      summaryPairs.push({
-        label: 'الفرق (الوارد − الصادر)',
-        value: formatPiasters(stats.differencePiasters),
+      pages.push({
+        title: 'بيان مجدي — الوارد',
+        subtitle: periodSubtitle,
+        generatedAt,
+        pageLabel: canViewOutgoing ? 'صفحة 1 من 3' : 'صفحة 1 من 1',
+        summaryPairs: [
+          { label: 'إجمالي الوارد', value: formatPiasters(stats.totalIncomingPiasters) },
+          { label: 'عدد العمليات المعتمدة', value: String(stats.incomingCount) },
+        ],
+        headers: ['رقم العملية', 'التاريخ', 'المرسل', 'الهاتف', 'المحفظة / الرقم', 'القناة', 'المبلغ', 'ملاحظات'],
+        rows: buildIncomingRows(),
+        emptyMessage: 'لا توجد عمليات وارد مطابقة للفلاتر الحالية',
       });
     }
 
-    const rows: string[][] = [];
-    for (const t of filteredIncoming) {
-      rows.push([
-        'وارد',
-        t.txCode,
-        t.txDateCairo,
-        t.senderName || '—',
-        t.limitWalletNumber || t.walletName,
-        CHANNEL_LABELS[t.channel],
-        formatPiasters(t.amountPiasters),
-      ]);
+    if (canViewOutgoing) {
+      pages.push({
+        title: 'بيان مجدي — الصادر',
+        subtitle: periodSubtitle,
+        generatedAt,
+        pageLabel: canViewIncoming ? 'صفحة 2 من 3' : 'صفحة 1 من 1',
+        summaryPairs: [
+          { label: 'إجمالي الصادر', value: formatPiasters(stats.totalOutgoingPiasters) },
+          { label: 'عدد التحويلات المعتمدة', value: String(stats.outgoingCount) },
+        ],
+        headers: ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة / الرقم', 'القناة', 'المبلغ', 'ملاحظات'],
+        rows: buildOutgoingRows(),
+        emptyMessage: 'لا توجد عمليات صادر مطابقة للفلاتر الحالية',
+      });
     }
-    for (const t of filteredOutgoing) {
-      rows.push([
-        'صادر',
-        t.txCode,
-        t.txDateCairo,
-        t.recipientName || '—',
-        t.limitWalletNumber || t.walletName,
-        CHANNEL_LABELS[t.channel],
-        formatPiasters(t.amountPiasters),
-      ]);
+
+    if (canViewIncoming && canViewOutgoing) {
+      // Page 3: Remaining balance only, with NO other details.
+      pages.push({
+        title: 'المتبقي',
+        minimalCenter: {
+          label: 'المتبقي',
+          value: formatPiasters(stats.differencePiasters),
+          tone: stats.differencePiasters < 0 ? 'rose' : 'emerald',
+        },
+      });
     }
 
     onPrintReport({
       title: 'بيان مجدي',
       subtitle: periodSubtitle,
-      generatedAt: getCairoNow().cairoDisplay,
-      summaryPairs,
-      headers: ['النوع', 'رقم العملية', 'التاريخ', 'الطرف', 'المحفظة / الرقم', 'القناة', 'المبلغ'],
-      rows,
+      generatedAt,
+      summaryPairs: [],
+      headers: [],
+      rows: [],
+      pages,
     });
   };
 
@@ -274,7 +443,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       ...(canViewIncoming ? [['الوارد', stats.incomingCount, Number((stats.totalIncomingPiasters / 100).toFixed(2))]] : []),
       ...(canViewOutgoing ? [['الصادر', stats.outgoingCount, Number((stats.totalOutgoingPiasters / 100).toFixed(2))]] : []),
       ...(canViewIncoming && canViewOutgoing
-        ? [['الفرق (الوارد − الصادر)', '', Number((stats.differencePiasters / 100).toFixed(2))]]
+        ? [['المتبقي (الوارد − الصادر)', '', Number((stats.differencePiasters / 100).toFixed(2))]]
         : []),
     ];
     const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoA);
@@ -302,7 +471,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
 
     if (canViewOutgoing) {
       const outAoA: (string | number)[][] = [
-        ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة', 'رقم المحفظة', 'القناة', 'المبلغ (ج.م)', 'عمولة البنك (ج.م)', 'ملاحظات'],
+        ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة', 'رقم المحفظة', 'القناة', 'المبلغ (ج.م)', 'ملاحظات'],
         ...filteredOutgoing.map((t) => [
           t.txCode,
           t.txDateCairo,
@@ -312,7 +481,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
           t.limitWalletNumber || '',
           CHANNEL_LABELS[t.channel],
           Number((t.amountPiasters / 100).toFixed(2)),
-          Number((Number(t.bankFeePiasters || 0) / 100).toFixed(2)),
           t.notes || '',
         ]),
       ];
@@ -352,11 +520,11 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
             {onPrintReport && (
               <button
                 type="button"
-                onClick={handlePrint}
+                onClick={handleExportPdfThreePages}
                 className="px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl flex items-center gap-1.5 cursor-pointer"
               >
-                <Printer className="w-3.5 h-3.5" />
-                <span>طباعة</span>
+                <FileDown className="w-3.5 h-3.5" />
+                <span>{canViewIncoming && canViewOutgoing ? 'تصدير PDF (3 صفحات)' : 'تصدير PDF / طباعة'}</span>
               </button>
             )}
           </div>
@@ -461,6 +629,35 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                 </div>
               </div>
 
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyIncoming()}
+                  className="flex-1 min-w-[82px] px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-white border border-emerald-200 text-[11px] font-semibold text-emerald-900 flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                >
+                  {copiedIncoming ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedIncoming ? 'تم النسخ' : 'نسخ الوارد'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportIncomingExcel}
+                  className="flex-1 min-w-[82px] px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-[11px] font-semibold text-white flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>تصدير Excel</span>
+                </button>
+                {onPrintReport && (
+                  <button
+                    type="button"
+                    onClick={handlePrintIncoming}
+                    className="flex-1 min-w-[82px] px-2.5 py-1.5 rounded-lg bg-emerald-950 hover:bg-emerald-900 text-[11px] font-semibold text-white flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>طباعة</span>
+                  </button>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => setIncomingExpanded((v) => !v)}
@@ -533,11 +730,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                     <h3 className="text-base sm:text-lg font-bold text-rose-950">الصادر</h3>
                     <div className="text-xs text-rose-800">
                       <span className="font-mono-num font-bold">{stats.outgoingCount}</span> تحويل معتمد
-                      {stats.totalOutgoingBankFeesPiasters > 0 && (
-                        <span className="block font-mono-num text-[11px] text-rose-700 mt-0.5">
-                          عمولات البنك: {formatPiasters(stats.totalOutgoingBankFeesPiasters)}
-                        </span>
-                      )}
                     </div>
                   </div>
                 </div>
@@ -547,6 +739,35 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                     {formatPiasters(stats.totalOutgoingPiasters)}
                   </div>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyOutgoing()}
+                  className="flex-1 min-w-[82px] px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-white border border-rose-200 text-[11px] font-semibold text-rose-900 flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                >
+                  {copiedOutgoing ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedOutgoing ? 'تم النسخ' : 'نسخ الصادر'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportOutgoingExcel}
+                  className="flex-1 min-w-[82px] px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-[11px] font-semibold text-white flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>تصدير Excel</span>
+                </button>
+                {onPrintReport && (
+                  <button
+                    type="button"
+                    onClick={handlePrintOutgoing}
+                    className="flex-1 min-w-[82px] px-2.5 py-1.5 rounded-lg bg-rose-950 hover:bg-rose-900 text-[11px] font-semibold text-white flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>طباعة</span>
+                  </button>
+                )}
               </div>
 
               <button
@@ -566,7 +787,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                 ) : (
                   filteredOutgoing.map((tx) => {
                     const isRev = tx.entryKind === 'reversal';
-                    const fee = Number(tx.bankFeePiasters || 0);
                     return (
                       <div
                         key={tx.id}
@@ -591,9 +811,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                                 <span dir="ltr">{tx.limitWalletNumber || tx.walletName}</span>
                               </span>
                             )}
-                            {fee !== 0 && (
-                              <span className="text-amber-700">عمولة: {formatPiasters(fee)}</span>
-                            )}
                           </div>
                         </div>
                         <div
@@ -617,9 +834,9 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       {canViewIncoming && canViewOutgoing && (
         <div className="bg-slate-900 text-white rounded-2xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-xs text-slate-300">الفرق (الوارد − الصادر)</div>
+            <div className="text-xs text-slate-300">المتبقي (الوارد − الصادر)</div>
             <div className="text-[11px] text-slate-400 mt-0.5">
-              قبل احتساب الأرباح والتوفير أو عمولات البنك
+              بدون أي خصومات
             </div>
           </div>
           <div

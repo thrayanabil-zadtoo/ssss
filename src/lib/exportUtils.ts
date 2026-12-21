@@ -24,6 +24,22 @@ export function exportToExcel(
   XLSX.writeFile(wb, `${filename}.xlsx`);
 }
 
+export interface PrintableReportPage {
+  title: string;
+  subtitle?: string;
+  generatedAt?: string;
+  pageLabel?: string;
+  summaryPairs?: { label: string; value: string }[];
+  headers?: string[];
+  rows?: (string | number)[][];
+  emptyMessage?: string;
+  minimalCenter?: {
+    label: string;
+    value: string;
+    tone?: 'emerald' | 'rose' | 'neutral';
+  };
+}
+
 export interface PrintableReportData {
   title: string;
   subtitle: string;
@@ -31,6 +47,7 @@ export interface PrintableReportData {
   summaryPairs: { label: string; value: string }[];
   headers: string[];
   rows: (string | number)[][];
+  pages?: PrintableReportPage[];
 }
 
 export function downloadJsonFile(data: unknown, filename: string): void {
