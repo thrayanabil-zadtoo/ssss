@@ -1566,7 +1566,7 @@ function computeSummaryFromData(
       todayProfitPiasters:
         approvedInc
           .filter((t) => t.txDateCairo.slice(0, 10) === cairoDate)
-          .reduce((a, t) => a + t.profitPiasters, 0) -
+          .reduce((a, t) => a + t.profitPiasters - Number(t.bankFeePiasters || 0), 0) -
         approvedOutProfitFees
           .filter((t) => t.txDateCairo.slice(0, 10) === cairoDate)
           .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0) -
@@ -1574,7 +1574,7 @@ function computeSummaryFromData(
       monthProfitPiasters:
         approvedInc
           .filter((t) => t.txDateCairo.slice(0, 7) === monthPrefix)
-          .reduce((a, t) => a + t.profitPiasters, 0) -
+          .reduce((a, t) => a + t.profitPiasters - Number(t.bankFeePiasters || 0), 0) -
         approvedOutProfitFees
           .filter((t) => t.txDateCairo.slice(0, 7) === monthPrefix)
           .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0) -
@@ -1582,7 +1582,7 @@ function computeSummaryFromData(
       yearProfitPiasters:
         approvedInc
           .filter((t) => t.txDateCairo.slice(0, 4) === yearPrefix)
-          .reduce((a, t) => a + t.profitPiasters, 0) -
+          .reduce((a, t) => a + t.profitPiasters - Number(t.bankFeePiasters || 0), 0) -
         approvedOutProfitFees
           .filter((t) => t.txDateCairo.slice(0, 4) === yearPrefix)
           .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0) -
@@ -2073,12 +2073,13 @@ export const firestoreApi = {
       (!settings.dualApprovalEnabled || userHasPermission(actor, 'op.incoming.approve'));
     const status = canApproveDirectly ? 'approved' : 'pending';
 
-    const [rawWallets, existingInc, existingOut, existingAdj, existingCols] = await Promise.all([
+    const [rawWallets, existingInc, existingOut, existingAdj, existingCols, existingSavMovs] = await Promise.all([
       fetchRawWallets(wsId),
       fetchRawIncoming(wsId),
       fetchRawOutgoing(wsId),
       fetchRawAdjustments(wsId),
       fetchRawCollections(wsId),
+      fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
     ]);
     const wallets = computeWalletsWithStats(rawWallets, existingInc, existingOut, existingAdj, existingCols);
     const wallet = wallets.find((w) => w.id === body.walletId);
@@ -2086,7 +2087,14 @@ export const firestoreApi = {
       throw new BusinessError('المحفظة أو الحساب المختار غير متاح');
     }
 
-    const summaryBefore = computeSummaryFromData(wallets, existingInc, existingOut, existingAdj, existingCols);
+    const summaryBefore = computeSummaryFromData(
+      wallets,
+      existingInc,
+      existingOut,
+      existingAdj,
+      existingCols,
+      existingSavMovs
+    );
     const walletBefore = status === 'approved' ? wallet.bookBalancePiasters : null;
     const walletAfter = status === 'approved' && walletBefore !== null ? walletBefore + body.amountPiasters : null;
     const cumIncBefore = status === 'approved' ? summaryBefore.totalIncomingPiasters : null;
@@ -2287,12 +2295,13 @@ export const firestoreApi = {
     assertPerm(actor, ['op.incoming.approve']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const wsKey = wsDocId(wsId);
-    const [rawWallets, inc, out, adj, cols] = await Promise.all([
+    const [rawWallets, inc, out, adj, cols, savMovs] = await Promise.all([
       fetchRawWallets(wsId),
       fetchRawIncoming(wsId),
       fetchRawOutgoing(wsId),
       fetchRawAdjustments(wsId),
       fetchRawCollections(wsId),
+      fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
     ]);
     const existing = inc.find((t) => t.id === id);
     if (!existing) throw new BusinessError('العملية غير موجودة', 404);
@@ -2300,7 +2309,7 @@ export const firestoreApi = {
 
     const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
     const wallet = wallets.find((w) => w.id === existing.walletId);
-    const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
+    const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols, savMovs);
     const walletBefore = wallet ? wallet.bookBalancePiasters : 0;
     const walletAfter = walletBefore + existing.amountPiasters;
     const cumIncBefore = summaryBefore.totalIncomingPiasters;
@@ -2536,12 +2545,13 @@ export const firestoreApi = {
     const cleanReason = (reason || '').trim().slice(0, 300);
     if (!cleanReason) throw new BusinessError('يجب كتابة سبب القيد العكسي لتوثيقه في سجل التدقيق');
 
-    const [rawWallets, inc, out, adj, cols] = await Promise.all([
+    const [rawWallets, inc, out, adj, cols, savMovs] = await Promise.all([
       fetchRawWallets(wsId),
       fetchRawIncoming(wsId),
       fetchRawOutgoing(wsId),
       fetchRawAdjustments(wsId),
       fetchRawCollections(wsId),
+      fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
     ]);
     const orig = inc.find((t) => t.id === id);
     if (!orig) throw new BusinessError('العملية الأصلية غير موجودة', 404);
@@ -2551,7 +2561,7 @@ export const firestoreApi = {
 
     const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
     const wallet = wallets.find((w) => w.id === orig.walletId);
-    const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
+    const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols, savMovs);
     const revAmount = -orig.amountPiasters;
     const revProfit = -orig.profitPiasters;
     const revBankFee = -Number(orig.bankFeePiasters || 0);
@@ -2702,9 +2712,10 @@ export const firestoreApi = {
       );
     }
 
+    const wantsImmediateApprove = Boolean(body.approveImmediately);
     const canApproveDirectly =
-      !settings.dualApprovalEnabled ||
-      (Boolean(body.approveImmediately) && userHasPermission(actor, 'op.outgoing.approve'));
+      wantsImmediateApprove &&
+      (!settings.dualApprovalEnabled || userHasPermission(actor, 'op.outgoing.approve'));
     const status = canApproveDirectly ? 'approved' : 'pending';
     const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
 

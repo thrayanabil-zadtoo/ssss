@@ -131,6 +131,8 @@ export function runWorkspaceIntegrityScan(params: ScanWorkspaceParams): AuditFin
 
   const incomingById = new Map<number, IncomingTransaction>();
   for (const tx of incoming) incomingById.set(tx.id, tx);
+  const outgoingById = new Map<number, OutgoingTransaction>();
+  for (const tx of outgoing) outgoingById.set(tx.id, tx);
 
   const boxById = new Map<number, SavingsBox>();
   for (const b of savingsBoxes) boxById.set(b.id, b);
@@ -451,6 +453,15 @@ export function runWorkspaceIntegrityScan(params: ScanWorkspaceParams): AuditFin
   }
 
   /* ==================== 5. SAVINGS INTEGRITY & SYNC ==================== */
+  const reversalAutoKeys = new Set(
+    savingsMovements
+      .filter((m) => m.entryKind === 'reversal' && Boolean(m.autoKey))
+      .map((m) => String(m.autoKey))
+  );
+  const hasReversalForIncMov = (m: SavingsMovement) =>
+    reversalAutoKeys.has(`rev:${m.linkedIncomingTxId}:box:${m.boxId}:mov:${m.id}`);
+  const hasReversalForOutMov = (outId: number, m: SavingsMovement) =>
+    reversalAutoKeys.has(`rev_out:${outId}:box:${m.boxId}:mov:${m.id}`);
   const seenAutoKeys = new Map<string, SavingsMovement>();
   for (const m of savingsMovements) {
     // Missing box
@@ -473,16 +484,16 @@ export function runWorkspaceIntegrityScan(params: ScanWorkspaceParams): AuditFin
       });
     }
 
-    // Linked to reversed or missing incoming
-    if (m.linkedIncomingTxId) {
+    // Linked to reversed or missing incoming (legacy auto-savings)
+    if (m.linkedIncomingTxId && m.type === 'deposit' && m.entryKind === 'auto_deposit') {
       const inc = incomingById.get(m.linkedIncomingTxId);
-      if (!inc || inc.hasReversal || inc.entryKind === 'reversal') {
+      if ((!inc || inc.hasReversal || inc.entryKind === 'reversal') && !hasReversalForIncMov(m)) {
         findings.push({
           id: `sav-orphan-inc-${m.id}`,
           severity: 'warning',
           category: 'savings_sync',
           title: `حركة توفير (${m.movementCode}) مرتبطة بوارد محذوف أو معكوس`,
-          analysis: `هذه الحركة التلقائية (${formatPiasters(m.amountPiasters)}) تشير إلى عملية وارد ${!inc ? 'غير موجودة' : `معكوسة (${inc.txCode})`}.`,
+          analysis: `هذه الحركة التلقائية (${formatPiasters(m.amountPiasters)}) تشير إلى عملية وارد ${!inc ? 'غير موجودة' : `معكوسة (${inc.txCode})`} ولا يوجد لها قيد عكسي في التوفير.`,
           suggestion: 'يمكن حذف حركة التوفير هذه حتى لا يُحتسب خصم توفير على عملية تم إلغاؤها/عكسها.',
           refs: [m.movementCode, inc?.txCode || `#${m.linkedIncomingTxId}`],
           action: {
@@ -496,9 +507,9 @@ export function runWorkspaceIntegrityScan(params: ScanWorkspaceParams): AuditFin
       }
 
       // Duplicate auto deduction for the same box + incoming tx
-      const autoKey = `${m.boxId}::${m.linkedIncomingTxId}`;
+      const autoKey = `inc:${m.boxId}::${m.linkedIncomingTxId}`;
       const prev = seenAutoKeys.get(autoKey);
-      if (prev && m.type === 'deposit' && prev.type === 'deposit') {
+      if (prev) {
         findings.push({
           id: `sav-dup-auto-${m.id}`,
           severity: 'critical',
@@ -515,8 +526,57 @@ export function runWorkspaceIntegrityScan(params: ScanWorkspaceParams): AuditFin
             confirmText: `سيتم حذف إيداع التوفير المكرر ${m.movementCode} بمبلغ ${formatPiasters(m.amountPiasters)}.`,
           },
         });
-      } else if (m.type === 'deposit') {
+      } else {
         seenAutoKeys.set(autoKey, m);
+      }
+    }
+
+    // Linked to outgoing auto-savings (autoKey: out:<id>:box:<boxId>)
+    if (m.type === 'deposit' && m.entryKind === 'auto_deposit' && m.autoKey?.startsWith('out:')) {
+      const match = /^out:(\d+):box:(\d+)$/.exec(m.autoKey);
+      if (match) {
+        const outId = Number(match[1]);
+        const outTx = outgoingById.get(outId);
+        if ((!outTx || outTx.hasReversal || outTx.entryKind === 'reversal') && !hasReversalForOutMov(outId, m)) {
+          findings.push({
+            id: `sav-orphan-out-${m.id}`,
+            severity: 'warning',
+            category: 'savings_sync',
+            title: `حركة توفير (${m.movementCode}) مرتبطة بصادر محذوف أو معكوس`,
+            analysis: `هذه الحركة التلقائية (${formatPiasters(m.amountPiasters)}) تشير إلى عملية صادر ${!outTx ? 'غير موجودة' : `معكوسة (${outTx.txCode})`} ولا يوجد لها قيد عكسي في التوفير.`,
+            suggestion: 'يمكن حذف حركة التوفير هذه حتى لا يُحتسب خصم توفير على عملية صادر معكوسة.',
+            refs: [m.movementCode, outTx?.txCode || `#${outId}`],
+            action: {
+              kind: 'delete_savings_movement',
+              movementId: m.id,
+              code: m.movementCode,
+              label: 'حذف حركة التوفير',
+              confirmText: `سيتم حذف حركة التوفير ${m.movementCode} (${formatPiasters(m.amountPiasters)}) المرتبطة بعملية صادر معكوسة أو غير موجودة.`,
+            },
+          });
+        }
+        const dupKey = `out:${m.boxId}::${outId}`;
+        const prevOut = seenAutoKeys.get(dupKey);
+        if (prevOut) {
+          findings.push({
+            id: `sav-dup-auto-out-${m.id}`,
+            severity: 'critical',
+            category: 'savings_sync',
+            title: `تكرار خصم توفير تلقائي لنفس الصادر (${m.movementCode})`,
+            analysis: `تم تسجيل إيداعين تلقائيين (${prevOut.movementCode} و ${m.movementCode}) على نفس الصندوق ونفس عملية الصادر.`,
+            suggestion: 'احذف الحركة المكررة لتصحيح رصيد صندوق التوفير والربح المستحق.',
+            refs: [prevOut.movementCode, m.movementCode],
+            action: {
+              kind: 'delete_savings_movement',
+              movementId: m.id,
+              code: m.movementCode,
+              label: `حذف ${m.movementCode}`,
+              confirmText: `سيتم حذف إيداع التوفير المكرر ${m.movementCode} بمبلغ ${formatPiasters(m.amountPiasters)}.`,
+            },
+          });
+        } else {
+          seenAutoKeys.set(dupKey, m);
+        }
       }
     }
   }

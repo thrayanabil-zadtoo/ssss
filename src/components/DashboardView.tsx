@@ -199,10 +199,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const activeBoxes = savingsBoxes.filter((b) => b.isActive);
     const displayedBoxes = activeBoxes.length > 0 ? activeBoxes : savingsBoxes;
 
+    const findMatch = (keywords: string[], excludeIds: Set<number>) =>
+      displayedBoxes.find((b) => !excludeIds.has(b.id) && keywords.some((k) => b.name.includes(k))) ||
+      savingsBoxes.find((b) => !excludeIds.has(b.id) && keywords.some((k) => b.name.includes(k)));
+    const usedIds = new Set<number>();
+    const quickBoxes: typeof savingsBoxes = [];
+    const thuraya = findMatch(['ثريا', 'ثري'], usedIds);
+    if (thuraya) {
+      usedIds.add(thuraya.id);
+      quickBoxes.push(thuraya);
+    }
+    const nabil = findMatch(['نبيل'], usedIds);
+    if (nabil) {
+      usedIds.add(nabil.id);
+      quickBoxes.push(nabil);
+    }
+    for (const b of displayedBoxes) {
+      if (quickBoxes.length >= 2) break;
+      if (!usedIds.has(b.id)) {
+        usedIds.add(b.id);
+        quickBoxes.push(b);
+      }
+    }
+
     return {
       perBox,
       activeBoxes,
       displayedBoxes,
+      quickBoxes,
       totalBalance,
       totalAppBalance,
       totalCashBalance,
@@ -713,7 +737,93 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const hasPending = pendingParts.length > 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
+      {/* Quick Top Strip: Savings Boxes (ثريا & نبيل) */}
+      {canViewSavings && savingsStats.quickBoxes.length > 0 && (
+        <div className="grid grid-cols-2 gap-2.5">
+          {savingsStats.quickBoxes.map((box, idx) => {
+            const boxBalance = savingsStats.perBox.get(box.id)?.balance ?? 0;
+            const isFirst = idx === 0;
+            const colorClass = isFirst
+              ? 'bg-emerald-100 border-emerald-300 text-emerald-950 hover:bg-emerald-200/70'
+              : 'bg-indigo-100 border-indigo-300 text-indigo-950 hover:bg-indigo-200/70';
+            const valueColor = isFirst ? 'text-emerald-800' : 'text-indigo-800';
+            const iconColor = isFirst ? 'text-emerald-700' : 'text-indigo-700';
+            return (
+              <button
+                key={box.id}
+                type="button"
+                onClick={() => onNavigate({ page: 'savings' })}
+                className={`border rounded-xl px-3.5 py-2.5 text-right transition-colors cursor-pointer flex items-center justify-between gap-2 ${colorClass}`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold truncate opacity-90 flex items-center gap-1.5">
+                    <PiggyBank className={`w-3.5 h-3.5 shrink-0 ${iconColor}`} />
+                    <span className="truncate">{box.name}</span>
+                  </div>
+                  <div className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate ${valueColor}`}>
+                    {formatPiasters(boxBalance)}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Quick Top Strip: Used Wallet Numbers & Current Balances */}
+      {canViewLimits && walletNumberBalances.length > 0 && (
+        <div
+          className={`grid grid-cols-2 gap-2.5 ${
+            walletNumberBalances.length === 1
+              ? 'sm:grid-cols-1'
+              : walletNumberBalances.length === 2
+              ? 'sm:grid-cols-2'
+              : walletNumberBalances.length === 3
+              ? 'sm:grid-cols-3'
+              : 'sm:grid-cols-4'
+          }`}
+        >
+          {walletNumberBalances.slice(0, 4).map((bal) => {
+            const remaining = canViewProfitTotals
+              ? bal.netRemainingPiasters
+              : bal.totalIncomingPiasters - bal.totalOutgoingPiasters - bal.totalOutgoingBankFeesFromBalancePiasters;
+            const toneClass =
+              bal.channel === 'vodafone_cash'
+                ? 'bg-rose-50 border-rose-300 text-rose-950 hover:bg-rose-100/70'
+                : bal.channel === 'instapay'
+                ? 'bg-sky-50 border-sky-300 text-sky-950 hover:bg-sky-100/70'
+                : 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100/70';
+            const amtClass =
+              remaining < 0
+                ? 'text-rose-700'
+                : bal.channel === 'vodafone_cash'
+                ? 'text-rose-800'
+                : bal.channel === 'instapay'
+                ? 'text-sky-800'
+                : 'text-amber-800';
+            return (
+              <button
+                key={bal.key}
+                type="button"
+                onClick={() => onNavigate({ page: 'limits' })}
+                className={`border rounded-xl px-3 py-2 text-right transition-colors cursor-pointer ${toneClass}`}
+              >
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <ChannelBrandIcon channel={bal.channel} size="sm" />
+                  <span dir="ltr" className="text-[11px] font-bold font-mono-num truncate">
+                    {bal.walletNumberDisplay}
+                  </span>
+                </div>
+                <div className={`text-sm sm:text-base font-bold font-mono-num mt-1 truncate ${amtClass}`}>
+                  {formatPiasters(remaining)}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {summary.overCollectedWarning && showProfitsSection && (
         <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 text-amber-900 text-sm">

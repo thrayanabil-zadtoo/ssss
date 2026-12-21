@@ -794,12 +794,12 @@ service cloud.firestore {
           && (canReadWorkspaceBalances() || isWorkspaceOwner(wsDocId));
         allow create: if isValidId(movDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage', 'op.incoming.create', 'op.incoming.approve', 'fin.reversal.create']) || isWorkspaceOwner(wsDocId))
+          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage', 'op.incoming.create', 'op.incoming.approve', 'op.outgoing.create', 'op.outgoing.approve', 'fin.reversal.create']) || isWorkspaceOwner(wsDocId))
           && isValidSavingsMovement(incoming())
           && ('ws_' + string(incoming().workspaceId)) == wsDocId;
         allow update: if isValidId(movDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage', 'fin.profit.edit_method', 'op.incoming.approve', 'op.incoming.create']) || isWorkspaceOwner(wsDocId))
+          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage', 'fin.profit.edit_method', 'op.incoming.approve', 'op.incoming.create', 'op.outgoing.create', 'op.outgoing.approve']) || isWorkspaceOwner(wsDocId))
           && isValidSavingsMovement(incoming())
           && incoming().id == existing().id
           && incoming().workspaceId == existing().workspaceId
@@ -809,7 +809,7 @@ service cloud.firestore {
           && incoming().createdAtCairo == existing().createdAtCairo;
         allow delete: if isValidId(movDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage']) || isWorkspaceOwner(wsDocId));
+          && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage', 'op.outgoing.approve']) || isWorkspaceOwner(wsDocId));
       }
 
       match /reconciliationAdjustments/{adjDocId} {
