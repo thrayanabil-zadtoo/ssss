@@ -53,6 +53,7 @@ export type NavTarget =
   | { page: 'limits'; direction?: 'send' | 'receive' }
   | { page: 'reconciliation' }
   | { page: 'reports' }
+  | { page: 'magdy_statement' }
   | { page: 'notebook' }
   | { page: 'supervisors' }
   | { page: 'audit' }

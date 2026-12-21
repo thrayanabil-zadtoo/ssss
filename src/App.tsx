@@ -6,6 +6,7 @@ import {
   CalendarDays,
   Coins,
   FileSearch,
+  FileText,
   Gauge,
   History,
   LayoutDashboard,
@@ -30,6 +31,7 @@ import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
 import { IncomingView } from './components/IncomingView.tsx';
 import { LimitsView } from './components/LimitsView.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
+import { MagdyStatementView } from './components/MagdyStatementView.tsx';
 import { MonthlyProfitsView } from './components/MonthlyProfitsView.tsx';
 import { OutgoingView } from './components/OutgoingView.tsx';
 import { PersonalNotebookView } from './components/PersonalNotebookView.tsx';
@@ -112,6 +114,7 @@ const PAGE_ORDER: NavTarget['page'][] = [
   'limits',
   'reconciliation',
   'reports',
+  'magdy_statement',
   'notebook',
   'supervisors',
   'audit',
@@ -152,6 +155,8 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
       );
     case 'reports':
       return userHasPermission(u, 'view.reports');
+    case 'magdy_statement':
+      return userHasPermission(u, 'view.incoming') || userHasPermission(u, 'view.outgoing');
     case 'notebook':
       return true;
     case 'supervisors':
@@ -719,6 +724,7 @@ export default function App() {
       badgeTone: 'amber',
     },
     { page: 'reports', label: 'التقارير والتصدير', icon: BarChart3, visible: isPageVisibleForUser(user, 'reports') },
+    { page: 'magdy_statement', label: 'بيان مجدي', icon: FileText, visible: isPageVisibleForUser(user, 'magdy_statement') },
     { page: 'notebook', label: 'مفكرتي', icon: NotebookPen, visible: isPageVisibleForUser(user, 'notebook') },
     { page: 'supervisors', label: 'إدارة المشرفين', icon: Users, visible: isPageVisibleForUser(user, 'supervisors') },
     { page: 'audit', label: 'سجل التدقيق', icon: FileSearch, visible: isPageVisibleForUser(user, 'audit') },
@@ -1198,6 +1204,16 @@ export default function App() {
                     adjustments={adjustments}
                     savingsMovements={savingsMovements}
                     canViewProfitTotals={canViewProfitTotals}
+                    onPrintReport={handlePrintReport}
+                  />
+                )}
+
+                {nav.page === 'magdy_statement' && (
+                  <MagdyStatementView
+                    user={user}
+                    incoming={incoming}
+                    outgoing={outgoing}
+                    wallets={wallets}
                     onPrintReport={handlePrintReport}
                   />
                 )}

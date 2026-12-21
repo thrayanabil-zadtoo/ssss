@@ -1,0 +1,636 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  FileSpreadsheet,
+  Printer,
+  Search,
+  Wallet,
+} from 'lucide-react';
+import * as XLSX from 'xlsx';
+import type { PrintableReportData } from '../lib/exportUtils.ts';
+import { formatPiasters, getCairoNow } from '../shared/money.ts';
+import { userHasPermission } from '../shared/permissions_client.ts';
+import {
+  CHANNEL_LABELS,
+  type AuthUser,
+  type IncomingTransaction,
+  type OutgoingTransaction,
+  type WalletRecord,
+} from '../shared/types.ts';
+
+interface MagdyStatementViewProps {
+  user: AuthUser;
+  incoming: IncomingTransaction[];
+  outgoing: OutgoingTransaction[];
+  wallets: WalletRecord[];
+  onPrintReport?: (report: PrintableReportData) => void;
+}
+
+const ARABIC_MONTHS: Record<string, string> = {
+  '01': 'يناير',
+  '02': 'فبراير',
+  '03': 'مارس',
+  '04': 'أبريل',
+  '05': 'مايو',
+  '06': 'يونيو',
+  '07': 'يوليو',
+  '08': 'أغسطس',
+  '09': 'سبتمبر',
+  '10': 'أكتوبر',
+  '11': 'نوفمبر',
+  '12': 'ديسمبر',
+};
+
+function formatMonthLabel(monthKey: string): string {
+  const [y, m] = monthKey.split('-');
+  return `${ARABIC_MONTHS[m] || m} ${y}`;
+}
+
+export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
+  user,
+  incoming,
+  outgoing,
+  wallets,
+  onPrintReport,
+}) => {
+  const canViewIncoming = userHasPermission(user, 'view.incoming');
+  const canViewOutgoing = userHasPermission(user, 'view.outgoing');
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [monthFilter, setMonthFilter] = useState<string>('all');
+  const [walletFilter, setWalletFilter] = useState<string>('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
+  const [incomingExpanded, setIncomingExpanded] = useState(false);
+  const [outgoingExpanded, setOutgoingExpanded] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    if (canViewIncoming) {
+      for (const t of incoming) {
+        if (t.status === 'approved' && t.txDateCairo) set.add(t.txDateCairo.slice(0, 7));
+      }
+    }
+    if (canViewOutgoing) {
+      for (const t of outgoing) {
+        if (t.status === 'approved' && t.txDateCairo) set.add(t.txDateCairo.slice(0, 7));
+      }
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [incoming, outgoing, canViewIncoming, canViewOutgoing]);
+
+  const normalizedQuery = searchQuery
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .trim()
+    .toLowerCase();
+
+  const matchesCommonFilters = (txDateCairo: string, walletId: number, searchableFields: (string | null | undefined)[]) => {
+    const day = (txDateCairo || '').slice(0, 10);
+    const month = day.slice(0, 7);
+    if (monthFilter !== 'all' && month !== monthFilter) return false;
+    if (walletFilter !== 'all' && String(walletId) !== walletFilter) return false;
+    if (dateFrom && day < dateFrom) return false;
+    if (dateTo && day > dateTo) return false;
+    if (normalizedQuery) {
+      const hit = searchableFields.some((f) => String(f ?? '').toLowerCase().includes(normalizedQuery));
+      if (!hit) return false;
+    }
+    return true;
+  };
+
+  const filteredIncoming = useMemo(() => {
+    if (!canViewIncoming) return [];
+    return incoming
+      .filter((t) => t.status === 'approved')
+      .filter((t) =>
+        matchesCommonFilters(t.txDateCairo, t.walletId, [
+          t.txCode,
+          t.senderName,
+          t.senderPhone,
+          t.walletName,
+          t.limitWalletNumber,
+          t.referenceNumber,
+          t.notes,
+        ])
+      )
+      .sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incoming, canViewIncoming, monthFilter, walletFilter, dateFrom, dateTo, normalizedQuery]);
+
+  const filteredOutgoing = useMemo(() => {
+    if (!canViewOutgoing) return [];
+    return outgoing
+      .filter((t) => t.status === 'approved')
+      .filter((t) =>
+        matchesCommonFilters(t.txDateCairo, t.walletId, [
+          t.txCode,
+          t.recipientName,
+          t.recipientPhone,
+          t.walletName,
+          t.limitWalletNumber,
+          t.referenceNumber,
+          t.notes,
+        ])
+      )
+      .sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outgoing, canViewOutgoing, monthFilter, walletFilter, dateFrom, dateTo, normalizedQuery]);
+
+  const stats = useMemo(() => {
+    const totalIncomingPiasters = filteredIncoming.reduce((a, t) => a + t.amountPiasters, 0);
+    const incomingCount = filteredIncoming.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
+
+    const totalOutgoingPiasters = filteredOutgoing.reduce((a, t) => a + t.amountPiasters, 0);
+    const totalOutgoingBankFeesPiasters = filteredOutgoing.reduce(
+      (a, t) => a + Number(t.bankFeePiasters || 0),
+      0
+    );
+    const outgoingCount = filteredOutgoing.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
+    const differencePiasters = totalIncomingPiasters - totalOutgoingPiasters;
+
+    return {
+      totalIncomingPiasters,
+      incomingCount,
+      totalOutgoingPiasters,
+      totalOutgoingBankFeesPiasters,
+      outgoingCount,
+      differencePiasters,
+    };
+  }, [filteredIncoming, filteredOutgoing]);
+
+  const hasActiveFilter =
+    monthFilter !== 'all' || walletFilter !== 'all' || Boolean(dateFrom) || Boolean(dateTo) || Boolean(normalizedQuery);
+
+  const periodSubtitle = useMemo(() => {
+    const parts: string[] = [];
+    if (monthFilter !== 'all') parts.push(formatMonthLabel(monthFilter));
+    if (dateFrom || dateTo) parts.push(`${dateFrom || 'البداية'} ← ${dateTo || 'الآن'}`);
+    if (walletFilter !== 'all') {
+      const w = wallets.find((x) => String(x.id) === walletFilter);
+      if (w) parts.push(w.name);
+    }
+    if (normalizedQuery) parts.push(`بحث: ${searchQuery.trim()}`);
+    return parts.length > 0 ? parts.join(' · ') : 'جميع الفترات والحسابات المعتمدة';
+  }, [monthFilter, dateFrom, dateTo, walletFilter, wallets, normalizedQuery, searchQuery]);
+
+  const handleCopySummary = async () => {
+    const lines = [
+      'بيان مجدي',
+      periodSubtitle,
+      '──────────────',
+      ...(canViewIncoming ? [`الوارد (${stats.incomingCount} عملية): ${formatPiasters(stats.totalIncomingPiasters)}`] : []),
+      ...(canViewOutgoing
+        ? [
+            `الصادر (${stats.outgoingCount} عملية): ${formatPiasters(stats.totalOutgoingPiasters)}`,
+            ...(stats.totalOutgoingBankFeesPiasters > 0
+              ? [`عمولات بنك الصادر: ${formatPiasters(stats.totalOutgoingBankFeesPiasters)}`]
+              : []),
+          ]
+        : []),
+      ...(canViewIncoming && canViewOutgoing
+        ? [`الفرق (الوارد − الصادر): ${formatPiasters(stats.differencePiasters)}`]
+        : []),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedSummary(true);
+      window.setTimeout(() => setCopiedSummary(false), 2000);
+    } catch {
+      // ignore clipboard denial
+    }
+  };
+
+  const handlePrint = () => {
+    if (!onPrintReport) return;
+    const summaryPairs: { label: string; value: string }[] = [];
+    if (canViewIncoming) {
+      summaryPairs.push({
+        label: `إجمالي الوارد (${stats.incomingCount} عملية)`,
+        value: formatPiasters(stats.totalIncomingPiasters),
+      });
+    }
+    if (canViewOutgoing) {
+      summaryPairs.push({
+        label: `إجمالي الصادر (${stats.outgoingCount} عملية)`,
+        value: formatPiasters(stats.totalOutgoingPiasters),
+      });
+    }
+    if (canViewIncoming && canViewOutgoing) {
+      summaryPairs.push({
+        label: 'الفرق (الوارد − الصادر)',
+        value: formatPiasters(stats.differencePiasters),
+      });
+    }
+
+    const rows: string[][] = [];
+    for (const t of filteredIncoming) {
+      rows.push([
+        'وارد',
+        t.txCode,
+        t.txDateCairo,
+        t.senderName || '—',
+        t.limitWalletNumber || t.walletName,
+        CHANNEL_LABELS[t.channel],
+        formatPiasters(t.amountPiasters),
+      ]);
+    }
+    for (const t of filteredOutgoing) {
+      rows.push([
+        'صادر',
+        t.txCode,
+        t.txDateCairo,
+        t.recipientName || '—',
+        t.limitWalletNumber || t.walletName,
+        CHANNEL_LABELS[t.channel],
+        formatPiasters(t.amountPiasters),
+      ]);
+    }
+
+    onPrintReport({
+      title: 'بيان مجدي',
+      subtitle: periodSubtitle,
+      generatedAt: getCairoNow().cairoDisplay,
+      summaryPairs,
+      headers: ['النوع', 'رقم العملية', 'التاريخ', 'الطرف', 'المحفظة / الرقم', 'القناة', 'المبلغ'],
+      rows,
+    });
+  };
+
+  const handleExportExcel = () => {
+    const wb = XLSX.utils.book_new();
+    const summaryAoA: (string | number)[][] = [
+      ['بيان مجدي'],
+      [periodSubtitle],
+      [`تاريخ التصدير: ${getCairoNow().cairoDisplay}`],
+      [],
+      ['البند', 'عدد العمليات', 'الإجمالي (ج.م)'],
+      ...(canViewIncoming ? [['الوارد', stats.incomingCount, Number((stats.totalIncomingPiasters / 100).toFixed(2))]] : []),
+      ...(canViewOutgoing ? [['الصادر', stats.outgoingCount, Number((stats.totalOutgoingPiasters / 100).toFixed(2))]] : []),
+      ...(canViewIncoming && canViewOutgoing
+        ? [['الفرق (الوارد − الصادر)', '', Number((stats.differencePiasters / 100).toFixed(2))]]
+        : []),
+    ];
+    const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoA);
+    wsSummary['!cols'] = [{ wch: 24 }, { wch: 14 }, { wch: 18 }];
+    XLSX.utils.book_append_sheet(wb, wsSummary, 'الملخص');
+
+    if (canViewIncoming) {
+      const incAoA: (string | number)[][] = [
+        ['رقم العملية', 'التاريخ', 'المرسل', 'الهاتف', 'المحفظة', 'رقم المحفظة', 'القناة', 'المبلغ (ج.م)', 'ملاحظات'],
+        ...filteredIncoming.map((t) => [
+          t.txCode,
+          t.txDateCairo,
+          t.senderName || '',
+          t.senderPhone || '',
+          t.walletName,
+          t.limitWalletNumber || '',
+          CHANNEL_LABELS[t.channel],
+          Number((t.amountPiasters / 100).toFixed(2)),
+          t.notes || '',
+        ]),
+      ];
+      const wsInc = XLSX.utils.aoa_to_sheet(incAoA);
+      XLSX.utils.book_append_sheet(wb, wsInc, 'الوارد');
+    }
+
+    if (canViewOutgoing) {
+      const outAoA: (string | number)[][] = [
+        ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة', 'رقم المحفظة', 'القناة', 'المبلغ (ج.م)', 'عمولة البنك (ج.م)', 'ملاحظات'],
+        ...filteredOutgoing.map((t) => [
+          t.txCode,
+          t.txDateCairo,
+          t.recipientName || '',
+          t.recipientPhone || '',
+          t.walletName,
+          t.limitWalletNumber || '',
+          CHANNEL_LABELS[t.channel],
+          Number((t.amountPiasters / 100).toFixed(2)),
+          Number((Number(t.bankFeePiasters || 0) / 100).toFixed(2)),
+          t.notes || '',
+        ]),
+      ];
+      const wsOut = XLSX.utils.aoa_to_sheet(outAoA);
+      XLSX.utils.book_append_sheet(wb, wsOut, 'الصادر');
+    }
+
+    XLSX.writeFile(wb, `بيان_مجدي_${getCairoNow().cairoDate}.xlsx`);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Header & Quick Actions */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900">بيان مجدي</h2>
+            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">{periodSubtitle}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopySummary()}
+              className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedSummary ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedSummary ? 'تم النسخ' : 'نسخ الملخص'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl flex items-center gap-1.5 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Excel</span>
+            </button>
+            {onPrintReport && (
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>طباعة</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Filters */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          <div className="relative lg:col-span-2">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="بحث بالاسم، الرقم، المرجع، رقم المحفظة..."
+              className="w-full pr-9 pl-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-400/40"
+            />
+          </div>
+          <select
+            value={monthFilter}
+            onChange={(e) => setMonthFilter(e.target.value)}
+            className="px-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl"
+          >
+            <option value="all">جميع الشهور</option>
+            {availableMonths.map((m) => (
+              <option key={m} value={m}>
+                {formatMonthLabel(m)}
+              </option>
+            ))}
+          </select>
+          <select
+            value={walletFilter}
+            onChange={(e) => setWalletFilter(e.target.value)}
+            className="px-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl"
+          >
+            <option value="all">جميع الحسابات</option>
+            {wallets.map((w) => (
+              <option key={w.id} value={String(w.id)}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+          <div className="grid grid-cols-2 gap-1.5">
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              aria-label="من تاريخ"
+              className="w-full px-2 py-2 text-[11px] font-mono-num bg-slate-50 border border-slate-200 rounded-xl"
+            />
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              aria-label="إلى تاريخ"
+              className="w-full px-2 py-2 text-[11px] font-mono-num bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+        </div>
+
+        {hasActiveFilter && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setMonthFilter('all');
+                setWalletFilter('all');
+                setDateFrom('');
+                setDateTo('');
+              }}
+              className="text-xs font-semibold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+            >
+              مسح الفلاتر وإظهار الكل
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Main Two Boxes: مربع الوارد & مربع الصادر */}
+      <div className={`grid grid-cols-1 ${canViewIncoming && canViewOutgoing ? 'lg:grid-cols-2' : ''} gap-4 items-start`}>
+        {/* مربع الوارد */}
+        {canViewIncoming && (
+          <div className="border-2 border-emerald-300 bg-emerald-50/70 rounded-2xl overflow-hidden shadow-xs">
+            <div className="p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <ArrowDownLeft className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-bold text-emerald-950">الوارد</h3>
+                    <div className="text-xs text-emerald-800">
+                      <span className="font-mono-num font-bold">{stats.incomingCount}</span> عملية معتمدة
+                    </div>
+                  </div>
+                </div>
+                <div className="text-left">
+                  <div className="text-[11px] font-medium text-emerald-800">إجمالي الوارد</div>
+                  <div className="text-2xl sm:text-3xl font-extrabold font-mono-num text-emerald-900">
+                    {formatPiasters(stats.totalIncomingPiasters)}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIncomingExpanded((v) => !v)}
+                className="w-full py-2 px-3 rounded-xl bg-white/80 hover:bg-white border border-emerald-200 text-xs font-bold text-emerald-900 flex items-center justify-between cursor-pointer transition-colors"
+              >
+                <span>{incomingExpanded ? 'إخفاء تفاصيل عمليات الوارد' : `عرض تفاصيل عمليات الوارد (${filteredIncoming.length})`}</span>
+                {incomingExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+            </div>
+
+            {incomingExpanded && (
+              <div className="bg-white border-t border-emerald-200 divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
+                {filteredIncoming.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500">لا توجد عمليات وارد مطابقة حالياً</div>
+                ) : (
+                  filteredIncoming.map((tx) => {
+                    const isRev = tx.entryKind === 'reversal';
+                    return (
+                      <div
+                        key={tx.id}
+                        className={`px-4 py-3 flex items-center justify-between gap-3 text-xs ${
+                          isRev ? 'bg-amber-50/70' : tx.hasReversal ? 'opacity-60' : ''
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono-num font-bold text-slate-900">{tx.txCode}</span>
+                            {isRev && <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">عكسي</span>}
+                            {tx.hasReversal && <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">معكوسة</span>}
+                          </div>
+                          <div className="text-slate-700 font-medium truncate">
+                            {tx.senderName || tx.senderPhone || '—'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono-num flex items-center gap-2 flex-wrap">
+                            <span>{tx.txDateCairo}</span>
+                            {(tx.limitWalletNumber || tx.walletName) && (
+                              <span className="inline-flex items-center gap-1 text-slate-600">
+                                <Wallet className="w-3 h-3" />
+                                <span dir="ltr">{tx.limitWalletNumber || tx.walletName}</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div
+                          className={`font-mono-num font-extrabold text-sm shrink-0 ${
+                            tx.amountPiasters < 0 ? 'text-amber-700' : 'text-emerald-700'
+                          }`}
+                        >
+                          {formatPiasters(tx.amountPiasters)}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* مربع الصادر */}
+        {canViewOutgoing && (
+          <div className="border-2 border-rose-300 bg-rose-50/70 rounded-2xl overflow-hidden shadow-xs">
+            <div className="p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
+                    <ArrowUpRight className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-bold text-rose-950">الصادر</h3>
+                    <div className="text-xs text-rose-800">
+                      <span className="font-mono-num font-bold">{stats.outgoingCount}</span> تحويل معتمد
+                      {stats.totalOutgoingBankFeesPiasters > 0 && (
+                        <span className="block font-mono-num text-[11px] text-rose-700 mt-0.5">
+                          عمولات البنك: {formatPiasters(stats.totalOutgoingBankFeesPiasters)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-left">
+                  <div className="text-[11px] font-medium text-rose-800">إجمالي الصادر</div>
+                  <div className="text-2xl sm:text-3xl font-extrabold font-mono-num text-rose-900">
+                    {formatPiasters(stats.totalOutgoingPiasters)}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setOutgoingExpanded((v) => !v)}
+                className="w-full py-2 px-3 rounded-xl bg-white/80 hover:bg-white border border-rose-200 text-xs font-bold text-rose-900 flex items-center justify-between cursor-pointer transition-colors"
+              >
+                <span>{outgoingExpanded ? 'إخفاء تفاصيل عمليات الصادر' : `عرض تفاصيل عمليات الصادر (${filteredOutgoing.length})`}</span>
+                {outgoingExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+            </div>
+
+            {outgoingExpanded && (
+              <div className="bg-white border-t border-rose-200 divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
+                {filteredOutgoing.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500">لا توجد عمليات صادر مطابقة حالياً</div>
+                ) : (
+                  filteredOutgoing.map((tx) => {
+                    const isRev = tx.entryKind === 'reversal';
+                    const fee = Number(tx.bankFeePiasters || 0);
+                    return (
+                      <div
+                        key={tx.id}
+                        className={`px-4 py-3 flex items-center justify-between gap-3 text-xs ${
+                          isRev ? 'bg-amber-50/70' : tx.hasReversal ? 'opacity-60' : ''
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono-num font-bold text-slate-900">{tx.txCode}</span>
+                            {isRev && <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">عكسي</span>}
+                            {tx.hasReversal && <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">معكوسة</span>}
+                          </div>
+                          <div className="text-slate-700 font-medium truncate">
+                            {tx.recipientName || tx.recipientPhone || '—'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono-num flex items-center gap-2 flex-wrap">
+                            <span>{tx.txDateCairo}</span>
+                            {(tx.limitWalletNumber || tx.walletName) && (
+                              <span className="inline-flex items-center gap-1 text-slate-600">
+                                <Wallet className="w-3 h-3" />
+                                <span dir="ltr">{tx.limitWalletNumber || tx.walletName}</span>
+                              </span>
+                            )}
+                            {fee !== 0 && (
+                              <span className="text-amber-700">عمولة: {formatPiasters(fee)}</span>
+                            )}
+                          </div>
+                        </div>
+                        <div
+                          className={`font-mono-num font-extrabold text-sm shrink-0 ${
+                            tx.amountPiasters < 0 ? 'text-amber-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {formatPiasters(tx.amountPiasters)}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Compact Net Difference Bar */}
+      {canViewIncoming && canViewOutgoing && (
+        <div className="bg-slate-900 text-white rounded-2xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-xs text-slate-300">الفرق (الوارد − الصادر)</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              قبل احتساب الأرباح والتوفير أو عمولات البنك
+            </div>
+          </div>
+          <div
+            className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
+              stats.differencePiasters < 0 ? 'text-rose-300' : 'text-emerald-300'
+            }`}
+          >
+            {formatPiasters(stats.differencePiasters)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
