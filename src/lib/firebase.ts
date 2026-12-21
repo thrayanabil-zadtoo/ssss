@@ -87,17 +87,59 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+let connectionTestStarted = false;
+
 export async function testConnection(): Promise<void> {
+  if (typeof window !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const code = String((error as { code?: unknown })?.code || '').toLowerCase();
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    const isTransientNetwork =
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      code === 'unavailable' ||
+      code === 'auth/network-request-failed' ||
+      msg.includes('network-request-failed') ||
+      msg.includes('fetching auth token failed') ||
+      msg.includes('failed to fetch') ||
+      msg.includes('could not reach cloud firestore backend');
+    if (isTransientNetwork) {
+      return;
+    }
+    if (msg.includes('the client is offline')) {
+      // Retry once after a short delay in case the browser just woke up or resumed network
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+      } catch (retryError) {
+        const retryMsg =
+          retryError instanceof Error ? retryError.message.toLowerCase() : String(retryError).toLowerCase();
+        if (
+          retryMsg.includes('network-request-failed') ||
+          retryMsg.includes('fetching auth token failed') ||
+          retryMsg.includes('could not reach cloud firestore backend') ||
+          (typeof navigator !== 'undefined' && navigator.onLine === false)
+        ) {
+          return;
+        }
+        if (retryMsg.includes('the client is offline')) {
+          console.error('Please check your Firebase configuration.');
+        }
+      }
     }
   }
 }
 
-void testConnection();
+if (typeof window !== 'undefined' && !connectionTestStarted) {
+  connectionTestStarted = true;
+  void testConnection();
+}
 
 export function usernameToAuthEmail(username: string): string {
   return `${username.trim().toLowerCase()}@tahweelat.local`;

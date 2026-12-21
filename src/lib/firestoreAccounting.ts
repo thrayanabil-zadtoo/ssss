@@ -1562,35 +1562,65 @@ function computeSummaryFromData(
     pendingIncomingCount: inc.filter((t) => t.status === 'pending').length,
     pendingOutgoingCount: out.filter((t) => t.status === 'pending').length,
     pendingAdjustmentsCount: adj.filter((a) => a.status === 'pending').length,
-    profitStats: {
-      todayProfitPiasters:
+    profitStats: (() => {
+      const incProfitForPrefix = (prefix: string) =>
         approvedInc
-          .filter((t) => t.txDateCairo.slice(0, 10) === cairoDate)
-          .reduce((a, t) => a + t.profitPiasters - Number(t.bankFeePiasters || 0), 0) -
+          .filter((t) => t.txDateCairo.startsWith(prefix))
+          .reduce((a, t) => a + t.profitPiasters - Number(t.bankFeePiasters || 0), 0);
+      const outFeeForPrefix = (prefix: string) =>
         approvedOutProfitFees
-          .filter((t) => t.txDateCairo.slice(0, 10) === cairoDate)
-          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0) -
-        savDeductedForPrefix(cairoDate),
-      monthProfitPiasters:
-        approvedInc
-          .filter((t) => t.txDateCairo.slice(0, 7) === monthPrefix)
-          .reduce((a, t) => a + t.profitPiasters - Number(t.bankFeePiasters || 0), 0) -
-        approvedOutProfitFees
-          .filter((t) => t.txDateCairo.slice(0, 7) === monthPrefix)
-          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0) -
-        savDeductedForPrefix(monthPrefix),
-      yearProfitPiasters:
-        approvedInc
-          .filter((t) => t.txDateCairo.slice(0, 4) === yearPrefix)
-          .reduce((a, t) => a + t.profitPiasters - Number(t.bankFeePiasters || 0), 0) -
-        approvedOutProfitFees
-          .filter((t) => t.txDateCairo.slice(0, 4) === yearPrefix)
-          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0) -
-        savDeductedForPrefix(yearPrefix),
-      percentageCount: normalApprovedInc.filter((t) => t.profitMethod === 'percentage').length,
-      fixedCount: normalApprovedInc.filter((t) => t.profitMethod === 'fixed').length,
-      noneCount: normalApprovedInc.filter((t) => t.profitMethod === 'none').length,
-    },
+          .filter((t) => t.txDateCairo.startsWith(prefix))
+          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+
+      // Display-only daily profit: when outgoing transfers occur today, show today's
+      // realized profit share (weighted incoming rate * today's outgoing amount) minus
+      // today's outgoing bank fees charged to profit. Never affects savings or ledger totals.
+      const todayNormalOut = approvedOut.filter(
+        (t) => t.entryKind === 'normal' && !t.hasReversal && t.amountPiasters > 0 && t.txDateCairo.startsWith(cairoDate)
+      );
+      const todayOutAmount = todayNormalOut.reduce((a, t) => a + t.amountPiasters, 0);
+      const todayOutProfitFees = outFeeForPrefix(cairoDate);
+      const todayIncomingNetBeforeSavings = incProfitForPrefix(cairoDate);
+      const todayOutGrossShare =
+        todayOutAmount > 0 && totalIncomingPiasters > 0 && grossProfitDuePiasters > 0
+          ? Math.round((todayOutAmount * grossProfitDuePiasters) / totalIncomingPiasters)
+          : 0;
+
+      let todayProfitDisplayPiasters = 0;
+      let todayProfitSource: 'outgoing' | 'incoming' | 'none' = 'none';
+      if (todayOutAmount > 0) {
+        todayProfitDisplayPiasters = todayOutGrossShare - todayOutProfitFees;
+        todayProfitSource = 'outgoing';
+      } else if (todayIncomingNetBeforeSavings !== 0) {
+        todayProfitDisplayPiasters = todayIncomingNetBeforeSavings;
+        todayProfitSource = 'incoming';
+      } else if (todayOutProfitFees !== 0) {
+        todayProfitDisplayPiasters = -todayOutProfitFees;
+        todayProfitSource = 'none';
+      }
+
+      const todaySavingsDeductedPiasters = savDeductedForPrefix(cairoDate);
+      const monthProfitBeforeSavingsPiasters = incProfitForPrefix(monthPrefix) - outFeeForPrefix(monthPrefix);
+      const monthSavingsDeductedPiasters = savDeductedForPrefix(monthPrefix);
+      const yearProfitBeforeSavingsPiasters = incProfitForPrefix(yearPrefix) - outFeeForPrefix(yearPrefix);
+      const yearSavingsDeductedPiasters = savDeductedForPrefix(yearPrefix);
+
+      return {
+        todayProfitPiasters: todayProfitDisplayPiasters,
+        monthProfitPiasters: monthProfitBeforeSavingsPiasters - monthSavingsDeductedPiasters,
+        yearProfitPiasters: yearProfitBeforeSavingsPiasters - yearSavingsDeductedPiasters,
+        todaySavingsDeductedPiasters,
+        todayProfitSource,
+        todayIncomingExpectedPiasters: todayIncomingNetBeforeSavings,
+        monthProfitBeforeSavingsPiasters,
+        monthSavingsDeductedPiasters,
+        yearProfitBeforeSavingsPiasters,
+        yearSavingsDeductedPiasters,
+        percentageCount: normalApprovedInc.filter((t) => t.profitMethod === 'percentage').length,
+        fixedCount: normalApprovedInc.filter((t) => t.profitMethod === 'fixed').length,
+        noneCount: normalApprovedInc.filter((t) => t.profitMethod === 'none').length,
+      };
+    })(),
   };
 }
 
@@ -1935,6 +1965,13 @@ export const firestoreApi = {
               todayProfitPiasters: 0,
               monthProfitPiasters: 0,
               yearProfitPiasters: 0,
+              todaySavingsDeductedPiasters: 0,
+              todayProfitSource: 'none',
+              todayIncomingExpectedPiasters: 0,
+              monthProfitBeforeSavingsPiasters: 0,
+              monthSavingsDeductedPiasters: 0,
+              yearProfitBeforeSavingsPiasters: 0,
+              yearSavingsDeductedPiasters: 0,
               percentageCount: 0,
               fixedCount: 0,
               noneCount: 0,
@@ -2562,11 +2599,15 @@ export const firestoreApi = {
     const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
     const wallet = wallets.find((w) => w.id === orig.walletId);
     const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols, savMovs);
-    const revAmount = -orig.amountPiasters;
-    const revProfit = -orig.profitPiasters;
-    const revBankFee = -Number(orig.bankFeePiasters || 0);
-    const walletBefore = wallet ? wallet.bookBalancePiasters : 0;
-    const walletAfter = walletBefore + revAmount;
+    const toCleanInt = (v: unknown): number => {
+      const n = Math.round(Number(v) || 0);
+      return n === 0 ? 0 : n;
+    };
+    const revAmount = toCleanInt(-toCleanInt(orig.amountPiasters));
+    const revProfit = toCleanInt(-toCleanInt(orig.profitPiasters));
+    const revBankFee = toCleanInt(-toCleanInt(orig.bankFeePiasters));
+    const walletBefore = toCleanInt(wallet ? wallet.bookBalancePiasters : 0);
+    const walletAfter = toCleanInt(walletBefore + revAmount);
     const nowCairo = getCairoNow().cairoDisplay;
     const wsRef = doc(db, 'workspaces', wsKey);
 
@@ -2595,7 +2636,8 @@ export const firestoreApi = {
           attachmentData: null,
           notes: `قيد عكسي للعملية ${orig.txCode} — ${cleanReason}`.slice(0, 1000),
           profitMethod: orig.profitMethod,
-          profitPercentThousandths: orig.profitPercentThousandths,
+          profitPercentThousandths:
+            orig.profitPercentThousandths === null ? null : toCleanInt(orig.profitPercentThousandths),
           profitFixedPiasters: revProfit,
           rawProfitDisplay: null,
           profitFormulaText: `عكس ربح العملية ${orig.txCode}: ${(revProfit / 100).toLocaleString('en-US')} ج.م`,
@@ -2605,10 +2647,10 @@ export const firestoreApi = {
           status: 'approved',
           walletBalanceBeforePiasters: walletBefore,
           walletBalanceAfterPiasters: walletAfter,
-          cumulativeIncomingBeforePiasters: summaryBefore.totalIncomingPiasters,
-          cumulativeIncomingAfterPiasters: summaryBefore.totalIncomingPiasters + revAmount,
-          cumulativeProfitBeforePiasters: summaryBefore.totalProfitDuePiasters,
-          cumulativeProfitAfterPiasters: summaryBefore.totalProfitDuePiasters + revProfit,
+          cumulativeIncomingBeforePiasters: toCleanInt(summaryBefore.totalIncomingPiasters),
+          cumulativeIncomingAfterPiasters: toCleanInt(summaryBefore.totalIncomingPiasters + revAmount),
+          cumulativeProfitBeforePiasters: toCleanInt(summaryBefore.totalProfitDuePiasters),
+          cumulativeProfitAfterPiasters: toCleanInt(summaryBefore.totalProfitDuePiasters + revProfit),
           createdByUserId: actor.id,
           createdByUsername: actor.username,
           createdAtCairo: nowCairo,
@@ -3065,13 +3107,17 @@ export const firestoreApi = {
     const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
     const wallet = wallets.find((w) => w.id === orig.walletId);
     const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols);
-    const revAmount = -orig.amountPiasters;
-    const revBankFee = -Number(orig.bankFeePiasters || 0);
-    const revTotal = revAmount + revBankFee;
-    const walletBefore = wallet ? wallet.bookBalancePiasters : 0;
-    const walletAfter = walletBefore - revTotal;
-    const totalBefore = summaryBefore.availableBookBalancePiasters;
-    const totalAfter = totalBefore - revTotal;
+    const toCleanInt = (v: unknown): number => {
+      const n = Math.round(Number(v) || 0);
+      return n === 0 ? 0 : n;
+    };
+    const revAmount = toCleanInt(-toCleanInt(orig.amountPiasters));
+    const revBankFee = toCleanInt(-toCleanInt(orig.bankFeePiasters));
+    const revTotal = toCleanInt(revAmount + revBankFee);
+    const walletBefore = toCleanInt(wallet ? wallet.bookBalancePiasters : 0);
+    const walletAfter = toCleanInt(walletBefore - revTotal);
+    const totalBefore = toCleanInt(summaryBefore.availableBookBalancePiasters);
+    const totalAfter = toCleanInt(totalBefore - revTotal);
     const nowCairo = getCairoNow().cairoDisplay;
     const wsRef = doc(db, 'workspaces', wsKey);
 
@@ -3106,7 +3152,7 @@ export const firestoreApi = {
           walletBalanceAfterPiasters: walletAfter,
           totalBalanceBeforePiasters: totalBefore,
           totalBalanceAfterPiasters: totalAfter,
-          cumulativeIncomingAtTxPiasters: summaryBefore.totalIncomingPiasters,
+          cumulativeIncomingAtTxPiasters: toCleanInt(summaryBefore.totalIncomingPiasters),
           createdByUserId: actor.id,
           createdByUsername: actor.username,
           createdAtCairo: nowCairo,

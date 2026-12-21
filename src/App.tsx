@@ -233,11 +233,17 @@ export default function App() {
         setNav(getDefaultNavForUser(res.user));
       } catch (err: any) {
         if (!active) return;
+        const errCode = String(err?.code || '').toLowerCase();
+        const errMsg = String(err?.message || '').toLowerCase();
         const isOffline =
-          err?.code === 'unavailable' ||
+          errCode === 'unavailable' ||
+          errCode === 'auth/network-request-failed' ||
           err?.status === 503 ||
-          String(err?.message || '').toLowerCase().includes('offline') ||
-          String(err?.message || '').toLowerCase().includes('unavailable');
+          errMsg.includes('offline') ||
+          errMsg.includes('unavailable') ||
+          errMsg.includes('network-request-failed') ||
+          errMsg.includes('fetching auth token failed') ||
+          errMsg.includes('could not reach cloud firestore');
         if (isOffline) {
           setAuthConnectionError(
             err?.message || 'تعذر الاتصال بقاعدة البيانات السحابية حالياً. يرجى التحقق من اتصال الإنترنت ثم إعادة المحاولة.'

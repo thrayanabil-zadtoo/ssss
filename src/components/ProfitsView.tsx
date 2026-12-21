@@ -300,14 +300,42 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-xs text-slate-500">أرباح اليوم</div>
           <div className="text-base font-bold font-mono-num text-slate-900 mt-1">{formatPiasters(summary.profitStats.todayProfitPiasters)}</div>
+          <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+            {summary.profitStats.todayProfitSource === 'outgoing'
+              ? 'من صادر اليوم · بعد العمولات وقبل التوفير'
+              : summary.profitStats.todayProfitSource === 'incoming'
+              ? 'من وارد اليوم · بعد العمولات وقبل التوفير'
+              : 'بعد العمولات · قبل التوفير'}
+            {summary.profitStats.todayProfitSource === 'outgoing' &&
+              Number(summary.profitStats.todayIncomingExpectedPiasters || 0) > 0 && (
+                <span className="block font-mono-num text-sky-700 mt-0.5">
+                  متوقع وارد اليوم: {formatPiasters(Number(summary.profitStats.todayIncomingExpectedPiasters || 0))}
+                </span>
+              )}
+            {Number(summary.profitStats.todaySavingsDeductedPiasters || 0) !== 0 && (
+              <span className="block font-mono-num text-teal-700 mt-0.5">
+                توفير اليوم: {formatPiasters(Number(summary.profitStats.todaySavingsDeductedPiasters || 0))}
+              </span>
+            )}
+          </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-xs text-slate-500">أرباح الشهر</div>
           <div className="text-base font-bold font-mono-num text-slate-900 mt-1">{formatPiasters(summary.profitStats.monthProfitPiasters)}</div>
+          {Number(summary.profitStats.monthSavingsDeductedPiasters || 0) !== 0 && (
+            <div className="text-[11px] text-slate-400 mt-0.5 font-mono-num leading-snug">
+              قبل التوفير: {formatPiasters(Number(summary.profitStats.monthProfitBeforeSavingsPiasters ?? summary.profitStats.monthProfitPiasters))}
+            </div>
+          )}
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-xs text-slate-500">أرباح السنة</div>
           <div className="text-base font-bold font-mono-num text-slate-900 mt-1">{formatPiasters(summary.profitStats.yearProfitPiasters)}</div>
+          {Number(summary.profitStats.yearSavingsDeductedPiasters || 0) !== 0 && (
+            <div className="text-[11px] text-slate-400 mt-0.5 font-mono-num leading-snug">
+              قبل التوفير: {formatPiasters(Number(summary.profitStats.yearProfitBeforeSavingsPiasters ?? summary.profitStats.yearProfitPiasters))}
+            </div>
+          )}
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-xs text-slate-500">عمليات بنسبة مئوية</div>

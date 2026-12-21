@@ -344,6 +344,13 @@ export interface DashboardSummary {
     todayProfitPiasters: number;
     monthProfitPiasters: number;
     yearProfitPiasters: number;
+    todaySavingsDeductedPiasters?: number;
+    todayProfitSource?: 'outgoing' | 'incoming' | 'none';
+    todayIncomingExpectedPiasters?: number;
+    monthProfitBeforeSavingsPiasters?: number;
+    monthSavingsDeductedPiasters?: number;
+    yearProfitBeforeSavingsPiasters?: number;
+    yearSavingsDeductedPiasters?: number;
     percentageCount: number;
     fixedCount: number;
     noneCount: number;

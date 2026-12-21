@@ -2617,7 +2617,7 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
         </div>
 
         <div className="p-6 space-y-5 text-sm">
-          {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700">{error}</div>}
+          {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs sm:text-sm break-words overflow-hidden">{error}</div>}
 
           {tx.status === 'pending' && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">

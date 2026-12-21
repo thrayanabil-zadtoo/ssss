@@ -772,6 +772,63 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
+      {/* Quick Top Strip: Daily & Monthly Profit Up To Now (after bank fees, before savings) */}
+      {showProfitsSection && (
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => onNavigate({ page: 'profits', tab: 'ledger' })}
+            className="border rounded-xl px-3.5 py-2.5 text-right transition-colors cursor-pointer bg-teal-100 border-teal-300 text-teal-950 hover:bg-teal-200/70"
+          >
+            <div className="text-[11px] font-bold truncate opacity-90 flex items-center gap-1.5">
+              <TrendingUp className="w-3.5 h-3.5 shrink-0 text-teal-700" />
+              <span className="truncate">الربح اليومي</span>
+            </div>
+            <div
+              className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate ${
+                summary.profitStats.todayProfitPiasters < 0 ? 'text-rose-700' : 'text-teal-900'
+              }`}
+            >
+              {formatPiasters(summary.profitStats.todayProfitPiasters)}
+            </div>
+            <div className="text-[10px] font-medium text-teal-800/80 mt-0.5 truncate">
+              {summary.profitStats.todayProfitSource === 'outgoing'
+                ? 'من صادر اليوم · بعد العمولات وقبل التوفير'
+                : summary.profitStats.todayProfitSource === 'incoming'
+                ? 'من وارد اليوم · بعد العمولات وقبل التوفير'
+                : 'حتى الآن · بعد العمولات وقبل التوفير'}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onNavigate(canViewProfitTotals ? { page: 'monthly_profits' } : { page: 'profits', tab: 'ledger' })
+            }
+            className="border rounded-xl px-3.5 py-2.5 text-right transition-colors cursor-pointer bg-violet-100 border-violet-300 text-violet-950 hover:bg-violet-200/70"
+          >
+            <div className="text-[11px] font-bold truncate opacity-90 flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 shrink-0 text-violet-700" />
+              <span className="truncate">الربح الشهري</span>
+            </div>
+            <div
+              className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate ${
+                Number(summary.profitStats.monthProfitBeforeSavingsPiasters ?? summary.profitStats.monthProfitPiasters) < 0
+                  ? 'text-rose-700'
+                  : 'text-violet-900'
+              }`}
+            >
+              {formatPiasters(
+                Number(summary.profitStats.monthProfitBeforeSavingsPiasters ?? summary.profitStats.monthProfitPiasters)
+              )}
+            </div>
+            <div className="text-[10px] font-medium text-violet-800/80 mt-0.5 truncate">
+              حتى الآن · بعد العمولات وقبل التوفير
+            </div>
+          </button>
+        </div>
+      )}
+
       {/* Quick Top Strip: Used Wallet Numbers & Current Balances */}
       {canViewLimits && walletNumberBalances.length > 0 && (
         <div
