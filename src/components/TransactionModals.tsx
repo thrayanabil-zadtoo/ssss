@@ -2397,12 +2397,14 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
     (userHasPermission(user, 'op.incoming.approve') ||
       userHasPermission(user, 'fin.tx.correct') ||
       (tx.status === 'pending' && userHasPermission(user, 'op.incoming.create')));
+  const canDeleteApproved = user.isSuperAdmin && tx.status === 'approved' && !tx.hasReversal;
   const canReverse = tx.status === 'approved' && tx.entryKind === 'normal' && !tx.hasReversal && userHasPermission(user, 'fin.reversal.create');
 
-  const [mode, setMode] = useState<'view' | 'reverse' | 'editProfit' | 'editLimitWallet' | 'editPending' | 'confirmDelete'>(
+  const [mode, setMode] = useState<'view' | 'reverse' | 'editProfit' | 'editLimitWallet' | 'editPending' | 'confirmDelete' | 'confirmDeleteApproved'>(
     initialMode === 'editLimitWallet' && canEditLimitWallet ? 'editLimitWallet' : 'view'
   );
   const [reason, setReason] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
   const [profitMethod, setProfitMethod] = useState<ProfitMethod>(tx.profitMethod);
   const [percentStr, setPercentStr] = useState(
     tx.profitPercentThousandths !== null ? formatPercentFromThousandths(tx.profitPercentThousandths).replace('%', '') : '2.5'
@@ -2592,6 +2594,21 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
       onClose();
     } catch (err: any) {
       setError(err.message || 'تعذر حذف عملية الانتظار');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteApproved = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await api.deleteIncomingApproved(tx.id, deleteReason);
+      onUpdated();
+      onClose();
+    } catch (err: any) {
+      setError(err.message || 'تعذر حذف العملية نهائياً');
     } finally {
       setBusy(false);
     }
@@ -3146,6 +3163,39 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
             </div>
           )}
 
+          {mode === 'confirmDeleteApproved' && canDeleteApproved && (
+            <form onSubmit={handleDeleteApproved} className="border border-rose-300 bg-rose-50 rounded-xl p-4 space-y-3">
+              <div className="text-sm font-bold text-rose-900">تأكيد الحذف النهائي لهذه العملية</div>
+              <p className="text-xs text-rose-800 leading-relaxed">
+                سيتم حذف العملية <strong className="font-mono-num">{tx.txCode}</strong> بمبلغ{' '}
+                <strong className="font-mono-num">{formatPiasters(tx.amountPiasters)}</strong> نهائياً ومحو أثرها بالكامل من الإجماليات والرصيد والربح والحدود، مع توثيق الحذف في سجل التدقيق.
+              </p>
+              <input
+                type="text"
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                placeholder="سبب الحذف (اختياري، مثال: أُدخل كوارد بالخطأ)"
+                className="w-full px-3.5 py-2 text-xs sm:text-sm bg-white border border-rose-300 rounded-lg"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMode('view')}
+                  className="px-3.5 py-1.5 text-xs text-slate-700 hover:bg-white rounded-lg cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 rounded-lg cursor-pointer"
+                >
+                  {busy ? 'جارٍ الحذف...' : 'تأكيد الحذف النهائي'}
+                </button>
+              </div>
+            </form>
+          )}
+
           {/* Action Footer */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
             <div className="flex flex-wrap items-center gap-2">
@@ -3215,6 +3265,19 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>إنشاء قيد عكسي</span>
+                </button>
+              )}
+              {canDeleteApproved && mode === 'view' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setMode('confirmDeleteApproved');
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>حذف نهائي</span>
                 </button>
               )}
             </div>

@@ -2427,6 +2427,60 @@ export const firestoreApi = {
     }
   },
 
+  async deleteIncomingApproved(
+    requestedWsId: number | null,
+    id: number,
+    reason?: string
+  ): Promise<{ deletedId: number }> {
+    const actor = await getCurrentActorDoc();
+    if (!actor.isSuperAdmin) {
+      throw new BusinessError('الحذف النهائي للعمليات المعتمدة متاح للمدير العام فقط', 403);
+    }
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const txRef = doc(db, 'workspaces', wsKey, 'incomingTransactions', String(id));
+    const snap = await getDoc(txRef);
+    if (!snap.exists()) throw new BusinessError('العملية غير موجودة', 404);
+    const existing = snap.data() as IncomingTransaction;
+    if (existing.hasReversal) {
+      throw new BusinessError('لا يمكن حذف عملية لها قيد عكسي مرتبط');
+    }
+    const cleanReason =
+      (reason || '').trim().slice(0, 300) || 'تم الحذف النهائي بواسطة المدير العام (إدخال بالخطأ)';
+
+    try {
+      await deleteDoc(txRef);
+      try {
+        await reverseLinkedSavingsForIncoming(actor, wsId, existing, cleanReason);
+      } catch {
+        // Ignore if no linked legacy savings movement exists
+      }
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'incoming.delete_approved',
+        targetType: 'incoming_transaction',
+        targetRef: existing.txCode,
+        before: {
+          amountPiasters: existing.amountPiasters,
+          profitPiasters: existing.profitPiasters,
+          bankFeePiasters: Number(existing.bankFeePiasters || 0),
+          txDateCairo: existing.txDateCairo,
+          senderName: existing.senderName,
+          walletName: existing.walletName,
+          limitWalletNumber: existing.limitWalletNumber || '',
+          status: existing.status,
+          entryKind: existing.entryKind,
+        },
+        reason: cleanReason,
+      });
+      return { deletedId: id };
+    } catch (err) {
+      throwWrapped(err, OperationType.DELETE, `workspaces/${wsKey}/incomingTransactions/${id}`);
+    }
+  },
+
   async editIncomingProfit(
     requestedWsId: number | null,
     id: number,
