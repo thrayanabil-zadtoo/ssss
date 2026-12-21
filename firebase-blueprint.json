@@ -337,6 +337,25 @@
         "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
       },
       "required": ["id", "workspaceId", "movementCode", "boxId", "boxName", "type", "sourceType", "walletId", "walletName", "amountPiasters", "movementDateCairo", "notes", "createdByUserId", "createdByUsername", "createdAtCairo"]
+    },
+    "PersonalNote": {
+      "title": "PersonalNote",
+      "description": "Private personal text note or Excel-style expense table completely isolated from the accounting ledger.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "kind": { "type": "string", "enum": ["text", "table"] },
+        "content": { "type": "string", "maxLength": 50000 },
+        "rows": { "type": "array", "description": "Bounded array (max 250) of expense table row maps { id, date, label, amountPiasters, note }." },
+        "isPinned": { "type": "boolean" },
+        "totalPiasters": { "type": "integer" },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "updatedAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["id", "ownerUid", "title", "kind", "content", "rows", "isPinned", "totalPiasters", "createdAtCairo", "updatedAtCairo", "updatedAtMs"]
     }
   },
   "firestore": {
@@ -355,6 +374,10 @@
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "User profiles keyed by Firebase Auth UID with scope and permission list."
+    },
+    "/users/{uid}/personalNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/PersonalNote" },
+      "description": "Private per-user text notes and Excel-like personal expense tables completely isolated from accounting workspaces."
     },
     "/workspaces/{wsDocId}": {
       "schema": { "$ref": "#/entities/WorkspaceMeta" },

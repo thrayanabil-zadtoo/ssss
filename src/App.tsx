@@ -12,6 +12,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  NotebookPen,
   Pencil,
   PiggyBank,
   Plus,
@@ -31,6 +32,7 @@ import { LimitsView } from './components/LimitsView.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { MonthlyProfitsView } from './components/MonthlyProfitsView.tsx';
 import { OutgoingView } from './components/OutgoingView.tsx';
+import { PersonalNotebookView } from './components/PersonalNotebookView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ProfitsView } from './components/ProfitsView.tsx';
 import { ReconciliationView } from './components/ReconciliationView.tsx';
@@ -110,6 +112,7 @@ const PAGE_ORDER: NavTarget['page'][] = [
   'limits',
   'reconciliation',
   'reports',
+  'notebook',
   'supervisors',
   'audit',
   'settings',
@@ -149,6 +152,8 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
       );
     case 'reports':
       return userHasPermission(u, 'view.reports');
+    case 'notebook':
+      return true;
     case 'supervisors':
       return (u.isSuperAdmin && u.accountScope === 'shared_main') || Boolean(u.isBranchOwner);
     case 'audit':
@@ -708,6 +713,7 @@ export default function App() {
       badgeTone: 'amber',
     },
     { page: 'reports', label: 'التقارير والتصدير', icon: BarChart3, visible: isPageVisibleForUser(user, 'reports') },
+    { page: 'notebook', label: 'مفكرتي', icon: NotebookPen, visible: isPageVisibleForUser(user, 'notebook') },
     { page: 'supervisors', label: 'إدارة المشرفين', icon: Users, visible: isPageVisibleForUser(user, 'supervisors') },
     { page: 'audit', label: 'سجل التدقيق', icon: FileSearch, visible: isPageVisibleForUser(user, 'audit') },
     { page: 'settings', label: 'الإعدادات والنسخ', icon: Settings, visible: isPageVisibleForUser(user, 'settings') },
@@ -1188,6 +1194,10 @@ export default function App() {
                     canViewProfitTotals={canViewProfitTotals}
                     onPrintReport={handlePrintReport}
                   />
+                )}
+
+                {nav.page === 'notebook' && (
+                  <PersonalNotebookView onPrintReport={handlePrintReport} />
                 )}
 
                 {nav.page === 'supervisors' && (

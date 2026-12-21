@@ -408,6 +408,25 @@ service cloud.firestore {
         && d.createdAtMs is int && d.createdAtMs >= 0;
     }
 
+    function isValidPersonalNote(d, uid, noteId) {
+      return d.keys().hasAll(['id', 'ownerUid', 'title', 'kind', 'content', 'rows', 'isPinned', 'totalPiasters', 'createdAtCairo', 'updatedAtCairo', 'updatedAtMs'])
+        && d.keys().hasOnly(['id', 'ownerUid', 'title', 'kind', 'content', 'rows', 'isPinned', 'totalPiasters', 'createdAtCairo', 'updatedAtCairo', 'updatedAtMs'])
+        && isValidId(d.id)
+        && d.id == noteId
+        && isValidId(d.ownerUid)
+        && d.ownerUid == uid
+        && d.title is string && d.title.size() >= 1 && d.title.size() <= 160
+        && d.kind in ['text', 'table']
+        && d.content is string && d.content.size() <= 50000
+        && d.rows is list && d.rows.size() <= 250
+        && (d.rows.size() == 0 || d.rows[0] is map)
+        && d.isPinned is bool
+        && d.totalPiasters is int
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && d.updatedAtCairo is string && d.updatedAtCairo.size() >= 1 && d.updatedAtCairo.size() <= 32
+        && d.updatedAtMs is int && d.updatedAtMs >= 0;
+    }
+
     // ==================== COLLECTION RULES ====================
 
     // 1. One-time bootstrap sentinel (contains no PII; bound atomically to superAdmin user creation)
@@ -550,6 +569,38 @@ service cloud.firestore {
             && existing().workspaceId == currentUser().workspaceId
           )
         );
+
+      // Strictly private personal notebook (text notes & expense tables) — isolated from all accounting workspaces
+      match /personalNotes/{noteId} {
+        allow get: if isValidId(uid)
+          && isValidId(noteId)
+          && isActiveUser()
+          && uid == request.auth.uid
+          && existing().ownerUid == request.auth.uid;
+        allow list: if isActiveUser()
+          && uid == request.auth.uid
+          && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(uid)
+          && isValidId(noteId)
+          && isActiveUser()
+          && uid == request.auth.uid
+          && isValidPersonalNote(incoming(), uid, noteId);
+        allow update: if isValidId(uid)
+          && isValidId(noteId)
+          && isActiveUser()
+          && uid == request.auth.uid
+          && isValidPersonalNote(incoming(), uid, noteId)
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().kind == existing().kind
+          && incoming().createdAtCairo == existing().createdAtCairo
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'rows', 'isPinned', 'totalPiasters', 'updatedAtCairo', 'updatedAtMs']);
+        allow delete: if isValidId(uid)
+          && isValidId(noteId)
+          && isActiveUser()
+          && uid == request.auth.uid
+          && existing().ownerUid == request.auth.uid;
+      }
     }
 
     // 5. Workspace roots & isolated accounting subcollections
