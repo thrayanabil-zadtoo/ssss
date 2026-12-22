@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Clock, FileText, Gauge, Image as ImageIcon, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeftRight, CheckCircle2, Clock, FileText, Gauge, Image as ImageIcon, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
   CHANNEL_LIMIT_RULES,
@@ -1141,6 +1141,10 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
   const [outgoingRiskConfirmed, setOutgoingRiskConfirmed] = useState(false);
   const [savingClient, setSavingClient] = useState(false);
   const [savedClientSuccess, setSavedClientSuccess] = useState(false);
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [splitSecondaryKey, setSplitSecondaryKey] = useState('');
+  const [splitSecondaryWalletId, setSplitSecondaryWalletId] = useState<number>(0);
+  const [splitLeg1SavedCode, setSplitLeg1SavedCode] = useState<string | null>(null);
 
   const amountPiasters = parseEgpToPiasters(amountStr);
   const bankFeePiasters = bankFeeStr.trim() ? parseEgpToPiasters(bankFeeStr) : 0;
@@ -1309,6 +1313,153 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
         )
       : null;
 
+  const splitPart1Amount =
+    exceedsLimitWalletNumber && limitNumberMaxAllowedPiasters !== null
+      ? Math.max(0, Math.min(validAmount, limitNumberMaxAllowedPiasters))
+      : validAmount;
+  const splitPart2Amount = exceedsLimitWalletNumber ? Math.max(0, validAmount - splitPart1Amount) : 0;
+
+  const splitSecondaryCandidates = useMemo(() => {
+    if (!exceedsLimitWalletNumber || !selectedLimitNumberEntry) return [];
+    const results: Array<{
+      key: string;
+      channel: 'vodafone_cash' | 'instapay';
+      walletNumberDisplay: string;
+      walletNumberNormalized: string;
+      linkedWalletNames: string[];
+      linkedWalletId: number;
+      remainingPiasters: number;
+      canCoverFullShortage: boolean;
+    }> = [];
+    for (const entry of walletNumberBalMap.values()) {
+      if (entry.key === selectedLimitNumberEntry.key) continue;
+      const rem = getNumberRemainingPiasters(entry);
+      if (rem <= 0) continue;
+      const matchedByNum = activeWallets.find(
+        (w) =>
+          w.walletType === entry.channel &&
+          normalizeWalletNumberKey(w.accountIdentifier) === entry.walletNumberNormalized
+      );
+      const matchedByName = !matchedByNum
+        ? activeWallets.find((w) => entry.linkedWalletNames.includes(w.name))
+        : undefined;
+      const linkedWalletId = matchedByNum?.id ?? matchedByName?.id ?? walletId;
+      results.push({
+        key: entry.key,
+        channel: entry.channel,
+        walletNumberDisplay: entry.walletNumberDisplay,
+        walletNumberNormalized: entry.walletNumberNormalized,
+        linkedWalletNames: entry.linkedWalletNames,
+        linkedWalletId,
+        remainingPiasters: rem,
+        canCoverFullShortage: rem >= splitPart2Amount,
+      });
+    }
+    results.sort((a, b) => {
+      if (a.canCoverFullShortage !== b.canCoverFullShortage) return a.canCoverFullShortage ? -1 : 1;
+      const aSameCh = a.channel === channel ? 0 : 1;
+      const bSameCh = b.channel === channel ? 0 : 1;
+      if (aSameCh !== bSameCh) return aSameCh - bSameCh;
+      return b.remainingPiasters - a.remainingPiasters;
+    });
+    return results;
+  }, [
+    exceedsLimitWalletNumber,
+    selectedLimitNumberEntry,
+    walletNumberBalMap,
+    activeWallets,
+    walletId,
+    channel,
+    splitPart2Amount,
+    canViewProfitTotals,
+  ]);
+
+  const canOfferSplit =
+    exceedsLimitWalletNumber &&
+    selectedLimitNumberRemainingPiasters !== null &&
+    splitPart1Amount > 0 &&
+    splitPart2Amount > 0 &&
+    splitSecondaryCandidates.length > 0;
+
+  useEffect(() => {
+    if (!canOfferSplit && splitEnabled && !splitLeg1SavedCode) {
+      setSplitEnabled(false);
+    }
+  }, [canOfferSplit, splitEnabled, splitLeg1SavedCode]);
+
+  const selectedSplitCandidate = useMemo(() => {
+    if (!splitSecondaryCandidates.length) return null;
+    return splitSecondaryCandidates.find((c) => c.key === splitSecondaryKey) ?? splitSecondaryCandidates[0];
+  }, [splitSecondaryCandidates, splitSecondaryKey]);
+
+  useEffect(() => {
+    if (!splitEnabled || !selectedSplitCandidate) return;
+    if (splitSecondaryKey !== selectedSplitCandidate.key) {
+      setSplitSecondaryKey(selectedSplitCandidate.key);
+    }
+    if (!splitSecondaryWalletId || !activeWallets.some((w) => w.id === splitSecondaryWalletId)) {
+      setSplitSecondaryWalletId(selectedSplitCandidate.linkedWalletId);
+    }
+  }, [splitEnabled, selectedSplitCandidate, splitSecondaryKey, splitSecondaryWalletId, activeWallets]);
+
+  const isSplitActive = canOfferSplit && splitEnabled && selectedSplitCandidate !== null;
+  const effectiveSplitWalletId =
+    isSplitActive && selectedSplitCandidate
+      ? activeWallets.some((w) => w.id === splitSecondaryWalletId)
+        ? splitSecondaryWalletId
+        : selectedSplitCandidate.linkedWalletId
+      : walletId;
+  const secondaryAccountWallet = activeWallets.find((w) => w.id === effectiveSplitWalletId) ?? null;
+  const splitSameAccount = effectiveSplitWalletId === walletId;
+  const splitLeg1TotalDeduction = splitPart1Amount + validBankFee;
+  const splitSecondaryNumberOk = Boolean(
+    selectedSplitCandidate && selectedSplitCandidate.remainingPiasters >= splitPart2Amount
+  );
+  const splitAccountsOk = isSplitActive
+    ? splitSameAccount
+      ? splitLeg1TotalDeduction + splitPart2Amount <= availablePiasters
+      : splitLeg1TotalDeduction <= availablePiasters &&
+        Boolean(secondaryAccountWallet && splitPart2Amount <= secondaryAccountWallet.bookBalancePiasters)
+    : !insufficient;
+  const isSplitValid = isSplitActive && splitPart1Amount > 0 && splitPart2Amount > 0 && splitSecondaryNumberOk && splitAccountsOk;
+
+  const splitLeg1LimitPreview = useMemo(
+    () =>
+      isSplitActive && canViewOutgoingHistory
+        ? previewTransactionLimitImpact({
+            direction: 'send',
+            channel,
+            walletNumber: effectiveLimitWalletNumber,
+            amountPiasters: splitPart1Amount,
+            txDateCairo,
+            outgoing: existingOutgoing,
+            wallets,
+          })
+        : null,
+    [isSplitActive, canViewOutgoingHistory, channel, effectiveLimitWalletNumber, splitPart1Amount, txDateCairo, existingOutgoing, wallets]
+  );
+
+  const splitLeg2LimitPreview = useMemo(
+    () =>
+      isSplitActive && canViewOutgoingHistory && selectedSplitCandidate
+        ? previewTransactionLimitImpact({
+            direction: 'send',
+            channel: selectedSplitCandidate.channel,
+            walletNumber: selectedSplitCandidate.walletNumberDisplay,
+            amountPiasters: splitPart2Amount,
+            txDateCairo,
+            outgoing: existingOutgoing,
+            wallets,
+          })
+        : null,
+    [isSplitActive, canViewOutgoingHistory, selectedSplitCandidate, splitPart2Amount, txDateCairo, existingOutgoing, wallets]
+  );
+
+  const splitSecondaryPrimaryShortage =
+    isSplitActive && !splitSameAccount && splitLeg1TotalDeduction > availablePiasters
+      ? splitLeg1TotalDeduction - availablePiasters
+      : 0;
+
   const clientSuggestions = useMemo(
     () =>
       buildClientSuggestions({
@@ -1322,6 +1473,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
 
   const alternativeSuggestion = useMemo(() => {
     if (!canViewOutgoingHistory) return null;
+    if (isSplitActive) return null;
     const limitTriggered =
       Boolean(limitPreview && (limitPreview.nearLimit || limitPreview.exceedsDaily || limitPreview.exceedsMonthly));
     if (!limitTriggered && !insufficient && !exceedsNetAfterProfit && !exceedsLimitWalletNumber) return null;
@@ -1335,7 +1487,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
       wallets,
       minActualBalanceNeeded: validAmount,
     });
-  }, [canViewOutgoingHistory, limitPreview, insufficient, exceedsNetAfterProfit, exceedsLimitWalletNumber, channel, effectiveLimitWalletNumber, txDateCairo, existingIncoming, existingOutgoing, wallets, validAmount]);
+  }, [canViewOutgoingHistory, isSplitActive, limitPreview, insufficient, exceedsNetAfterProfit, exceedsLimitWalletNumber, channel, effectiveLimitWalletNumber, txDateCairo, existingIncoming, existingOutgoing, wallets, validAmount]);
 
   const duplicateMatches = useMemo(
     () =>
@@ -1357,11 +1509,16 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
     setDuplicateConfirmed(false);
   }, [amountStr, recipientName, recipientPhone, referenceNumber, txDateCairo]);
 
-  const outgoingLimitExceeded = Boolean(limitPreview && (limitPreview.exceedsDaily || limitPreview.exceedsMonthly));
+  const outgoingLimitExceeded = isSplitActive
+    ? Boolean(
+        (splitLeg1LimitPreview && (splitLeg1LimitPreview.exceedsDaily || splitLeg1LimitPreview.exceedsMonthly)) ||
+          (splitLeg2LimitPreview && (splitLeg2LimitPreview.exceedsDaily || splitLeg2LimitPreview.exceedsMonthly))
+      )
+    : Boolean(limitPreview && (limitPreview.exceedsDaily || limitPreview.exceedsMonthly));
   const outgoingHasRisk = outgoingLimitExceeded || exceedsNetAfterProfit || exceedsProfit;
   useEffect(() => {
     setOutgoingRiskConfirmed(false);
-  }, [amountStr, bankFeeStr, bankFeeSource, channel, walletId, limitWalletNumber, txDateCairo]);
+  }, [amountStr, bankFeeStr, bankFeeSource, channel, walletId, limitWalletNumber, txDateCairo, splitEnabled, splitSecondaryKey, splitSecondaryWalletId]);
 
   const handleQuickSaveRecipient = async () => {
     const cleanName = recipientName.trim();
@@ -1410,22 +1567,41 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
       setError('يرجى اختيار الحساب المصدر للتحويل');
       return;
     }
-    if (totalWalletDeduction > availablePiasters) {
-      setError(
-        validBankFee > 0
-          ? `المبلغ لا يكفي لتنفيذ هذا التحويل. المتوفر في "${selectedWallet?.name}": ${formatPiasters(availablePiasters)} · المطلوب (شامل عمولة البنك): ${formatPiasters(totalWalletDeduction)} · يجب ألا يتجاوز المبلغ المحول: ${formatPiasters(maxAllowedAmountPiasters)}.`
-          : `المبلغ لا يكفي لتنفيذ هذا التحويل. المتوفر في "${selectedWallet?.name}": ${formatPiasters(availablePiasters)} · يجب ألا يتجاوز المبلغ المحول: ${formatPiasters(maxAllowedAmountPiasters)}.`
-      );
-      return;
-    }
-    if (
-      exceedsLimitWalletNumber &&
-      selectedLimitNumberRemainingPiasters !== null &&
-      limitNumberMaxAllowedPiasters !== null
-    ) {
-      setError(
-        `النتيجة: لا — لا يجوز لأنك تجاوزت المبلغ المتبقي داخل هذه المحفظة (${effectiveLimitWalletNumber}). المتبقي: ${formatPiasters(selectedLimitNumberRemainingPiasters)} · المطلوب خصمه: ${formatPiasters(limitNumberDeductionPiasters)} · يجب ألا يتجاوز المبلغ المحول: ${formatPiasters(limitNumberMaxAllowedPiasters)}.`
-      );
+    if (!isSplitActive) {
+      if (totalWalletDeduction > availablePiasters) {
+        setError(
+          validBankFee > 0
+            ? `المبلغ لا يكفي لتنفيذ هذا التحويل. المتوفر في "${selectedWallet?.name}": ${formatPiasters(availablePiasters)} · المطلوب (شامل عمولة البنك): ${formatPiasters(totalWalletDeduction)} · يجب ألا يتجاوز المبلغ المحول: ${formatPiasters(maxAllowedAmountPiasters)}.`
+            : `المبلغ لا يكفي لتنفيذ هذا التحويل. المتوفر في "${selectedWallet?.name}": ${formatPiasters(availablePiasters)} · يجب ألا يتجاوز المبلغ المحول: ${formatPiasters(maxAllowedAmountPiasters)}.`
+        );
+        return;
+      }
+      if (
+        exceedsLimitWalletNumber &&
+        selectedLimitNumberRemainingPiasters !== null &&
+        limitNumberMaxAllowedPiasters !== null
+      ) {
+        setError(
+          `النتيجة: لا — لا يجوز لأنك تجاوزت المبلغ المتبقي داخل هذه المحفظة (${effectiveLimitWalletNumber}). المتبقي: ${formatPiasters(selectedLimitNumberRemainingPiasters)} · المطلوب خصمه: ${formatPiasters(limitNumberDeductionPiasters)} · يجب ألا يتجاوز المبلغ المحول: ${formatPiasters(limitNumberMaxAllowedPiasters)}.`
+        );
+        return;
+      }
+    } else if (!isSplitValid || !selectedSplitCandidate) {
+      if (!splitSecondaryNumberOk && selectedSplitCandidate) {
+        setError(
+          `رصيد المحفظة التعويضية (${selectedSplitCandidate.walletNumberDisplay}) غير كافٍ لتغطية العجز (${formatPiasters(splitPart2Amount)}) — المتبقي داخلها: ${formatPiasters(selectedSplitCandidate.remainingPiasters)}.`
+        );
+      } else if (!splitAccountsOk) {
+        setError(
+          splitSameAccount
+            ? `إجمالي المبلغ المطلوب خصمه من الحساب "${selectedWallet?.name}" (${formatPiasters(totalWalletDeduction)}) يتجاوز الرصيد المتاح (${formatPiasters(availablePiasters)}).`
+            : splitSecondaryPrimaryShortage > 0
+            ? `رصيد الحساب الأساسي "${selectedWallet?.name}" (${formatPiasters(availablePiasters)}) لا يكفي للجزء الأول (${formatPiasters(splitLeg1TotalDeduction)}).`
+            : `رصيد الحساب التعويضي "${secondaryAccountWallet?.name}" (${formatPiasters(secondaryAccountWallet?.bookBalancePiasters ?? 0)}) لا يكفي لتعويض العجز (${formatPiasters(splitPart2Amount)}).`
+        );
+      } else {
+        setError('يرجى مراجعة بيانات تقسيم المبلغ بين المحفظتين قبل المتابعة.');
+      }
       return;
     }
     if (duplicateMatches.length > 0 && !duplicateConfirmed) {
@@ -1439,22 +1615,89 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
     setError(null);
     setSubmitting(true);
     try {
-      await api.createOutgoing({
-        idempotencyKey,
-        amountPiasters,
-        bankFeePiasters: validBankFee,
-        bankFeeSource,
-        txDateCairo: txDateCairo.trim() || undefined,
-        recipientName: recipientName.trim(),
-        recipientPhone: recipientPhone.trim(),
-        channel,
-        walletId,
-        limitWalletNumber: cleanWalletNumberInput(limitWalletNumber),
-        referenceNumber,
-        attachmentData,
-        notes,
-        approveImmediately,
-      });
+      if (!isSplitActive || !selectedSplitCandidate) {
+        await api.createOutgoing({
+          idempotencyKey,
+          amountPiasters,
+          bankFeePiasters: validBankFee,
+          bankFeeSource,
+          txDateCairo: txDateCairo.trim() || undefined,
+          recipientName: recipientName.trim(),
+          recipientPhone: recipientPhone.trim(),
+          channel,
+          walletId,
+          limitWalletNumber: cleanWalletNumberInput(limitWalletNumber),
+          referenceNumber,
+          attachmentData,
+          notes,
+          approveImmediately,
+        });
+        onCreated();
+        onClose();
+        return;
+      }
+
+      const trimmedNotes = notes.trim();
+      const leg1Note = [
+        trimmedNotes,
+        `[مقسم 1/2 من إجمالي ${formatPiasters(validAmount)} — تعويض ${formatPiasters(splitPart2Amount)} من ${selectedSplitCandidate.walletNumberDisplay}]`,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      const leg2Note = [
+        trimmedNotes,
+        `[مقسم 2/2 من إجمالي ${formatPiasters(validAmount)} — تعويض عجز ${effectiveLimitWalletNumber}]`,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+
+      let leg1Code = splitLeg1SavedCode;
+      if (!leg1Code) {
+        const res1 = await api.createOutgoing({
+          idempotencyKey: `${idempotencyKey}-p1`,
+          amountPiasters: splitPart1Amount,
+          bankFeePiasters: validBankFee,
+          bankFeeSource,
+          txDateCairo: txDateCairo.trim() || undefined,
+          recipientName: recipientName.trim(),
+          recipientPhone: recipientPhone.trim(),
+          channel,
+          walletId,
+          limitWalletNumber: effectiveLimitWalletNumber,
+          referenceNumber,
+          attachmentData,
+          notes: leg1Note,
+          approveImmediately,
+        });
+        leg1Code = res1.transaction.txCode;
+        setSplitLeg1SavedCode(leg1Code);
+        onCreated();
+      }
+
+      try {
+        await api.createOutgoing({
+          idempotencyKey: `${idempotencyKey}-p2`,
+          amountPiasters: splitPart2Amount,
+          bankFeePiasters: 0,
+          bankFeeSource: 'balance',
+          txDateCairo: txDateCairo.trim() || undefined,
+          recipientName: recipientName.trim(),
+          recipientPhone: recipientPhone.trim(),
+          channel: selectedSplitCandidate.channel,
+          walletId: effectiveSplitWalletId,
+          limitWalletNumber: selectedSplitCandidate.walletNumberDisplay,
+          referenceNumber,
+          attachmentData: null,
+          notes: leg2Note,
+          approveImmediately,
+        });
+      } catch (err2: any) {
+        setError(
+          `تم تسجيل الجزء الأول (${leg1Code}) بمبلغ ${formatPiasters(splitPart1Amount)} من (${effectiveLimitWalletNumber})، لكن تعذر تسجيل الجزء الثاني من (${selectedSplitCandidate.walletNumberDisplay}): ${err2?.message || 'خطأ غير متوقع'}. اضغط الزر مرة أخرى لإكمال الجزء الثاني فقط دون تكرار الأول.`
+        );
+        return;
+      }
+
       onCreated();
       onClose();
     } catch (err: any) {
@@ -1558,7 +1801,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                 )}
               </div>
 
-              {selectedWallet && validAmount > 0 && insufficient && (
+              {selectedWallet && validAmount > 0 && insufficient && !isSplitActive && (
                 <div className="sm:col-span-2 rounded-xl border-2 border-rose-400 bg-rose-50 px-4 py-3 text-rose-950 space-y-2">
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -1601,6 +1844,19 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                       </button>
                     </div>
                   )}
+                </div>
+              )}
+
+              {selectedWallet && validAmount > 0 && isSplitActive && !splitSameAccount && splitAccountsOk && (
+                <div className="sm:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-indigo-950 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold flex items-center gap-1.5">
+                    <ArrowLeftRight className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                    سيُخصم المبلغ من حسابين بدون أي عجز
+                  </span>
+                  <span className="font-mono-num">
+                    «{selectedWallet.name}»: <strong>{formatPiasters(splitLeg1TotalDeduction)}</strong> + «
+                    {secondaryAccountWallet?.name}»: <strong>{formatPiasters(splitPart2Amount)}</strong>
+                  </span>
                 </div>
               )}
 
@@ -1824,12 +2080,24 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                 </div>
                 {isLimitChannel(channel) && effectiveLimitWalletNumber && selectedLimitNumberRemainingPiasters !== null && (
                   exceedsLimitWalletNumber ? (
-                    <div className="rounded-xl border-2 border-rose-400 bg-rose-50 px-4 py-3 text-rose-950 space-y-2">
+                    <div
+                      className={`rounded-xl border-2 px-4 py-3 space-y-3 ${
+                        isSplitActive && isSplitValid
+                          ? 'border-indigo-400 bg-indigo-50/70 text-indigo-950'
+                          : 'border-rose-400 bg-rose-50 text-rose-950'
+                      }`}
+                    >
                       <div className="flex items-start gap-2">
-                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        {isSplitActive && isSplitValid ? (
+                          <ArrowLeftRight className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        )}
                         <div className="space-y-1 text-xs leading-relaxed">
-                          <div className="font-bold text-rose-900">
-                            النتيجة: لا — لا يجوز لأنك تجاوزت المبلغ المتبقي داخل هذه المحفظة
+                          <div className={`font-bold ${isSplitActive && isSplitValid ? 'text-indigo-950' : 'text-rose-900'}`}>
+                            {isSplitActive && isSplitValid
+                              ? 'تم تفعيل تقسيم المبلغ وتعويض العجز من محفظة أخرى (بدون عجز)'
+                              : 'النتيجة: لا — لا يجوز لأنك تجاوزت المبلغ المتبقي داخل هذه المحفظة'}
                           </div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-num">
                             <span>
@@ -1846,17 +2114,21 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                             </span>
                             <span>
                               · المطلوب خصمه:{' '}
-                              <strong className="text-rose-700">{formatPiasters(limitNumberDeductionPiasters)}</strong>
+                              <strong className={isSplitActive && isSplitValid ? 'text-indigo-900' : 'text-rose-700'}>
+                                {formatPiasters(limitNumberDeductionPiasters)}
+                              </strong>
                               {bankFeeSource === 'balance' &&
                                 validBankFee > 0 &&
                                 ` (شامل عمولة ${formatPiasters(validBankFee)})`}
                             </span>
                             <span>
                               · العجز:{' '}
-                              <strong className="text-rose-700">{formatPiasters(limitNumberShortagePiasters)}</strong>
+                              <strong className={isSplitActive && isSplitValid ? 'text-indigo-700' : 'text-rose-700'}>
+                                {formatPiasters(limitNumberShortagePiasters)}
+                              </strong>
                             </span>
                           </div>
-                          {limitNumberMaxAllowedPiasters !== null && (
+                          {!isSplitActive && limitNumberMaxAllowedPiasters !== null && (
                             <div className="font-bold text-rose-900">
                               يجب ألا يتجاوز المبلغ المحول:{' '}
                               <span className="font-mono-num underline">
@@ -1866,21 +2138,176 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                           )}
                         </div>
                       </div>
-                      {limitNumberMaxAllowedPiasters !== null && limitNumberMaxAllowedPiasters > 0 && (
-                        <div className="flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setAmountStr(
-                                limitNumberMaxAllowedPiasters % 100 === 0
-                                  ? String(limitNumberMaxAllowedPiasters / 100)
-                                  : (limitNumberMaxAllowedPiasters / 100).toFixed(2)
-                              )
-                            }
-                            className="px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer"
-                          >
-                            تعديل إلى المتبقي داخل المحفظة ({formatPiasters(limitNumberMaxAllowedPiasters)})
-                          </button>
+
+                      {!isSplitActive && (
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {canOfferSplit && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const best = splitSecondaryCandidates[0];
+                                setSplitEnabled(true);
+                                if (best) {
+                                  setSplitSecondaryKey(best.key);
+                                  setSplitSecondaryWalletId(best.linkedWalletId);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer"
+                            >
+                              <ArrowLeftRight className="w-3.5 h-3.5" />
+                              تعويض العجز ({formatPiasters(splitPart2Amount)}) من محفظة أخرى
+                            </button>
+                          )}
+                          {limitNumberMaxAllowedPiasters !== null && limitNumberMaxAllowedPiasters > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAmountStr(
+                                  limitNumberMaxAllowedPiasters % 100 === 0
+                                    ? String(limitNumberMaxAllowedPiasters / 100)
+                                    : (limitNumberMaxAllowedPiasters / 100).toFixed(2)
+                                )
+                              }
+                              className="px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer"
+                            >
+                              تعديل إلى المتبقي داخل المحفظة ({formatPiasters(limitNumberMaxAllowedPiasters)})
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {isSplitActive && selectedSplitCandidate && (
+                        <div className="bg-white border border-indigo-200 rounded-lg p-3 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900">
+                              اختر المحفظة التي سيتقاسم منها العجز ({formatPiasters(splitPart2Amount)})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSplitEnabled(false)}
+                              className="text-[11px] font-semibold text-slate-500 hover:text-rose-700 cursor-pointer"
+                            >
+                              إلغاء التقسيم
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                المحفظة التعويضية (الجزء الثاني)
+                              </label>
+                              <select
+                                dir="rtl"
+                                value={selectedSplitCandidate.key}
+                                onChange={(e) => {
+                                  const picked = splitSecondaryCandidates.find((c) => c.key === e.target.value);
+                                  setSplitSecondaryKey(e.target.value);
+                                  if (picked) {
+                                    setSplitSecondaryWalletId(picked.linkedWalletId);
+                                  }
+                                }}
+                                className="w-full px-3 py-2 text-xs font-mono-num text-right border border-slate-300 rounded-lg bg-white"
+                              >
+                                {splitSecondaryCandidates.map((c) => (
+                                  <option key={c.key} value={c.key}>
+                                    {c.walletNumberDisplay} ({CHANNEL_LABELS[c.channel]}) — المتبقي:{' '}
+                                    {formatPiasters(c.remainingPiasters)}
+                                    {c.canCoverFullShortage ? '' : ' (غير كافٍ)'}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                الحساب المصدر للجزء الثاني
+                              </label>
+                              <select
+                                value={effectiveSplitWalletId}
+                                onChange={(e) => setSplitSecondaryWalletId(Number(e.target.value))}
+                                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                              >
+                                {activeWallets.map((w) => (
+                                  <option key={w.id} value={w.id}>
+                                    {w.name} — متاح: {formatPiasters(w.bookBalancePiasters)}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 space-y-0.5">
+                              <div className="text-[11px] text-slate-500">الجزء 1 — المحفظة الأساسية</div>
+                              <div className="font-bold font-mono-num text-slate-900">
+                                <span dir="ltr" className="inline-block">{effectiveLimitWalletNumber}</span>
+                                {' · '}
+                                {formatPiasters(splitPart1Amount)}
+                              </div>
+                              <div className="text-[11px] text-slate-600 font-mono-num">
+                                المتبقي بعدها:{' '}
+                                <strong>
+                                  {formatPiasters(
+                                    selectedLimitNumberRemainingPiasters -
+                                      (splitPart1Amount + (bankFeeSource === 'balance' ? validBankFee : 0))
+                                  )}
+                                </strong>
+                                {validBankFee > 0 && ` (تشمل عمولة ${formatPiasters(validBankFee)})`}
+                              </div>
+                            </div>
+
+                            <div
+                              className={`rounded-lg border px-3 py-2 space-y-0.5 ${
+                                splitSecondaryNumberOk
+                                  ? 'border-emerald-200 bg-emerald-50/70'
+                                  : 'border-rose-300 bg-rose-50'
+                              }`}
+                            >
+                              <div className="text-[11px] text-slate-600">الجزء 2 — المحفظة التعويضية</div>
+                              <div className="font-bold font-mono-num text-slate-900">
+                                <span dir="ltr" className="inline-block">
+                                  {selectedSplitCandidate.walletNumberDisplay}
+                                </span>
+                                {' · '}
+                                {formatPiasters(splitPart2Amount)}
+                              </div>
+                              <div
+                                className={`text-[11px] font-mono-num ${
+                                  splitSecondaryNumberOk ? 'text-emerald-800' : 'text-rose-700 font-semibold'
+                                }`}
+                              >
+                                {splitSecondaryNumberOk
+                                  ? `المتبقي بعدها: ${formatPiasters(
+                                      selectedSplitCandidate.remainingPiasters - splitPart2Amount
+                                    )}`
+                                  : `غير كافٍ — المتبقي: ${formatPiasters(selectedSplitCandidate.remainingPiasters)}`}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 text-xs">
+                            <span className="font-semibold text-slate-700">
+                              إجمالي العمليتين:{' '}
+                              <strong className="font-mono-num text-slate-900">
+                                {formatPiasters(splitPart1Amount + splitPart2Amount)}
+                              </strong>
+                            </span>
+                            {isSplitValid ? (
+                              <span className="font-bold text-emerald-700">
+                                النتيجة: مسموح — تم تعويض العجز بالكامل بدون أي خلل
+                              </span>
+                            ) : (
+                              <span className="font-bold text-rose-700">
+                                {!splitSecondaryNumberOk
+                                  ? 'النتيجة: لا — المحفظة التعويضية لا تكفي لتغطية العجز'
+                                  : splitSameAccount
+                                  ? `النتيجة: لا — رصيد الحساب "${selectedWallet?.name}" لا يكفي للإجمالي (${formatPiasters(totalWalletDeduction)})`
+                                  : splitSecondaryPrimaryShortage > 0
+                                  ? `النتيجة: لا — رصيد الحساب "${selectedWallet?.name}" لا يكفي للجزء الأول`
+                                  : `النتيجة: لا — رصيد الحساب "${secondaryAccountWallet?.name}" لا يكفي للجزء الثاني`}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1917,10 +2344,19 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                 <LimitImpactStrip
                   channel={channel}
                   direction="send"
-                  preview={limitPreview}
+                  preview={isSplitActive ? splitLeg1LimitPreview : limitPreview}
                   hasWalletNumber={Boolean(effectiveLimitWalletNumber)}
                   canViewHistory={canViewOutgoingHistory}
                 />
+                {isSplitActive && selectedSplitCandidate && (
+                  <LimitImpactStrip
+                    channel={selectedSplitCandidate.channel}
+                    direction="send"
+                    preview={splitLeg2LimitPreview}
+                    hasWalletNumber={Boolean(selectedSplitCandidate.walletNumberDisplay)}
+                    canViewHistory={canViewOutgoingHistory}
+                  />
+                )}
                 <AlternativeSuggestionCard
                   suggestion={alternativeSuggestion}
                   direction="send"
@@ -2181,10 +2617,10 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={insufficient || exceedsLimitWalletNumber}
+                disabled={isSplitActive ? !isSplitValid : insufficient || exceedsLimitWalletNumber}
                 className="px-5 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 rounded-lg cursor-pointer"
               >
-                مراجعة التحويل قبل الاعتماد
+                {isSplitActive ? 'مراجعة التحويل المقسم (عمليتان)' : 'مراجعة التحويل قبل الاعتماد'}
               </button>
             </div>
           </form>
@@ -2193,10 +2629,66 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
             {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
 
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3 text-sm">
-              <h3 className="font-bold text-slate-900">مراجعة التحويل الصادر</h3>
+              <h3 className="font-bold text-slate-900">
+                {isSplitActive ? 'مراجعة التحويل الصادر المقسم (عمليتان)' : 'مراجعة التحويل الصادر'}
+              </h3>
+              {isSplitActive && selectedSplitCandidate && selectedLimitNumberRemainingPiasters !== null && (
+                <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 space-y-2.5 text-xs">
+                  <div className="flex items-center gap-1.5 font-bold text-indigo-950">
+                    <ArrowLeftRight className="w-4 h-4 text-indigo-700 shrink-0" />
+                    سيتم تسجيل عمليتي صادر مترابطتين لخصم المبلغ بالكامل بدون أي عجز
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="bg-white border border-indigo-200/80 rounded-lg p-2.5 space-y-1">
+                      <div className="font-bold text-slate-900">العملية 1 — المحفظة الأساسية</div>
+                      <div className="text-slate-600">
+                        المحفظة: <strong dir="ltr" className="font-mono-num inline-block text-slate-900">{effectiveLimitWalletNumber}</strong> ({CHANNEL_LABELS[channel]})
+                      </div>
+                      <div className="text-slate-600">
+                        الحساب: <strong className="text-slate-900">{selectedWallet?.name}</strong>
+                      </div>
+                      <div className="font-mono-num text-rose-700 font-bold text-sm">
+                        {formatPiasters(splitPart1Amount)}
+                        {validBankFee > 0 && ` (+ عمولة ${formatPiasters(validBankFee)})`}
+                      </div>
+                      <div className="text-[11px] font-mono-num text-slate-500">
+                        المتبقي داخلها: {formatPiasters(selectedLimitNumberRemainingPiasters)} ←{' '}
+                        {formatPiasters(
+                          selectedLimitNumberRemainingPiasters -
+                            (splitPart1Amount + (bankFeeSource === 'balance' ? validBankFee : 0))
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="bg-white border border-emerald-200 rounded-lg p-2.5 space-y-1">
+                      <div className="font-bold text-emerald-900">العملية 2 — المحفظة التعويضية</div>
+                      <div className="text-slate-600">
+                        المحفظة: <strong dir="ltr" className="font-mono-num inline-block text-slate-900">{selectedSplitCandidate.walletNumberDisplay}</strong> ({CHANNEL_LABELS[selectedSplitCandidate.channel]})
+                      </div>
+                      <div className="text-slate-600">
+                        الحساب: <strong className="text-slate-900">{secondaryAccountWallet?.name}</strong>
+                      </div>
+                      <div className="font-mono-num text-emerald-700 font-bold text-sm">
+                        {formatPiasters(splitPart2Amount)} (بدون عمولة إضافية)
+                      </div>
+                      <div className="text-[11px] font-mono-num text-slate-500">
+                        المتبقي داخلها: {formatPiasters(selectedSplitCandidate.remainingPiasters)} ←{' '}
+                        {formatPiasters(selectedSplitCandidate.remainingPiasters - splitPart2Amount)}
+                      </div>
+                    </div>
+                  </div>
+                  {splitLeg1SavedCode && (
+                    <div className="rounded-lg bg-amber-100 border border-amber-300 px-3 py-2 text-amber-950 font-semibold">
+                      تنبيه: تم تسجيل الجزء الأول بالفعل برقم ({splitLeg1SavedCode}) — عند الضغط الآن سيتم استكمال الجزء الثاني فقط.
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
-                  <span className="text-slate-500 block text-xs">المبلغ المحول</span>
+                  <span className="text-slate-500 block text-xs">
+                    {isSplitActive ? 'إجمالي المبلغ المحول' : 'المبلغ المحول'}
+                  </span>
                   <span className="font-bold text-rose-700 font-mono-num text-base">{formatPiasters(amountPiasters)}</span>
                 </div>
                 <div>
@@ -2220,12 +2712,18 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                 </div>
                 <div>
                   <span className="text-slate-500 block text-xs">وسيلة التحويل</span>
-                  <span className="font-medium text-slate-900">{CHANNEL_LABELS[channel]}</span>
+                  <span className="font-medium text-slate-900">
+                    {isSplitActive && selectedSplitCandidate && selectedSplitCandidate.channel !== channel
+                      ? `${CHANNEL_LABELS[channel]} + ${CHANNEL_LABELS[selectedSplitCandidate.channel]}`
+                      : CHANNEL_LABELS[channel]}
+                  </span>
                 </div>
                 <div>
                   <span className="text-slate-500 block text-xs">رقم المحفظة (للحدود)</span>
                   <span dir="ltr" className="font-mono-num font-medium text-slate-900 inline-block">
-                    {cleanWalletNumberInput(limitWalletNumber) || effectiveLimitWalletNumber || 'غير محدد'}
+                    {isSplitActive && selectedSplitCandidate
+                      ? `${effectiveLimitWalletNumber} + ${selectedSplitCandidate.walletNumberDisplay}`
+                      : cleanWalletNumberInput(limitWalletNumber) || effectiveLimitWalletNumber || 'غير محدد'}
                   </span>
                 </div>
                 <div>
@@ -2368,7 +2866,12 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
-              <button type="button" onClick={() => setStep('form')} className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+              <button
+                type="button"
+                disabled={submitting || Boolean(splitLeg1SavedCode)}
+                onClick={() => setStep('form')}
+                className="px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer disabled:opacity-40"
+              >
                 رجوع للتعديل
               </button>
               <div className="flex items-center gap-3">
@@ -2378,7 +2881,11 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   onClick={() => handleConfirm(false)}
                   className="px-4 py-2 text-sm font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-50"
                 >
-                  حفظ كقيد معلق
+                  {splitLeg1SavedCode
+                    ? 'إكمال الجزء الثاني كمعلق'
+                    : isSplitActive
+                    ? 'حفظ العمليتين كقيد معلق'
+                    : 'حفظ كقيد معلق'}
                 </button>
                 {canApproveDirectly && (
                   <button
@@ -2387,7 +2894,13 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                     onClick={() => handleConfirm(true)}
                     className="px-5 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-50"
                   >
-                    {submitting ? 'جارٍ التنفيذ...' : 'اعتماد وتنفيذ التحويل'}
+                    {submitting
+                      ? 'جارٍ التنفيذ...'
+                      : splitLeg1SavedCode
+                      ? 'إكمال واعتماد الجزء الثاني'
+                      : isSplitActive
+                      ? 'اعتماد وتنفيذ التحويل المقسم (عمليتان)'
+                      : 'اعتماد وتنفيذ التحويل'}
                   </button>
                 )}
               </div>
