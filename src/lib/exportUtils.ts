@@ -41,6 +41,7 @@ export interface PrintableReportPage {
   minimalBoxes?: {
     label: string;
     value?: string;
+    highlightText?: string;
     subtext?: string;
     tone?: 'emerald' | 'rose' | 'indigo' | 'amber' | 'neutral';
     isNotice?: boolean;

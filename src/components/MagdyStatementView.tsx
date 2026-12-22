@@ -64,6 +64,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
   const canViewOutgoing = canViewMagdy || userHasPermission(user, 'view.outgoing');
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [yearFilter, setYearFilter] = useState<string>('all');
   const [monthFilter, setMonthFilter] = useState<string>('all');
   const [walletFilter, setWalletFilter] = useState<string>('all');
   const [dateFrom, setDateFrom] = useState('');
@@ -99,20 +100,45 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     }
   };
 
-  const availableMonths = useMemo(() => {
-    const set = new Set<string>();
+  const availableYears = useMemo(() => {
+    const set = new Set<string>(['2026', '2027']);
     if (canViewIncoming) {
       for (const t of incoming) {
-        if (t.status === 'approved' && t.txDateCairo) set.add(t.txDateCairo.slice(0, 7));
+        if (t.status === 'approved' && t.txDateCairo && t.txDateCairo.length >= 4) {
+          set.add(t.txDateCairo.slice(0, 4));
+        }
       }
     }
     if (canViewOutgoing) {
       for (const t of outgoing) {
-        if (t.status === 'approved' && t.txDateCairo) set.add(t.txDateCairo.slice(0, 7));
+        if (t.status === 'approved' && t.txDateCairo && t.txDateCairo.length >= 4) {
+          set.add(t.txDateCairo.slice(0, 4));
+        }
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [incoming, outgoing, canViewIncoming, canViewOutgoing]);
+
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    if (canViewIncoming) {
+      for (const t of incoming) {
+        if (t.status === 'approved' && t.txDateCairo) {
+          const mk = t.txDateCairo.slice(0, 7);
+          if (yearFilter === 'all' || mk.startsWith(`${yearFilter}-`)) set.add(mk);
+        }
+      }
+    }
+    if (canViewOutgoing) {
+      for (const t of outgoing) {
+        if (t.status === 'approved' && t.txDateCairo) {
+          const mk = t.txDateCairo.slice(0, 7);
+          if (yearFilter === 'all' || mk.startsWith(`${yearFilter}-`)) set.add(mk);
+        }
       }
     }
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [incoming, outgoing, canViewIncoming, canViewOutgoing]);
+  }, [incoming, outgoing, canViewIncoming, canViewOutgoing, yearFilter]);
 
   const normalizedQuery = searchQuery
     .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
@@ -121,7 +147,9 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
 
   const matchesCommonFilters = (txDateCairo: string, walletId: number, searchableFields: (string | null | undefined)[]) => {
     const day = (txDateCairo || '').slice(0, 10);
+    const year = day.slice(0, 4);
     const month = day.slice(0, 7);
+    if (yearFilter !== 'all' && year !== yearFilter) return false;
     if (monthFilter !== 'all' && month !== monthFilter) return false;
     if (walletFilter !== 'all' && String(walletId) !== walletFilter) return false;
     if (dateFrom && day < dateFrom) return false;
@@ -150,7 +178,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       )
       .sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [incoming, canViewIncoming, monthFilter, walletFilter, dateFrom, dateTo, normalizedQuery]);
+  }, [incoming, canViewIncoming, yearFilter, monthFilter, walletFilter, dateFrom, dateTo, normalizedQuery]);
 
   const filteredOutgoing = useMemo(() => {
     if (!canViewOutgoing) return [];
@@ -169,7 +197,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       )
       .sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [outgoing, canViewOutgoing, monthFilter, walletFilter, dateFrom, dateTo, normalizedQuery]);
+  }, [outgoing, canViewOutgoing, yearFilter, monthFilter, walletFilter, dateFrom, dateTo, normalizedQuery]);
 
   const stats = useMemo(() => {
     const totalIncomingPiasters = filteredIncoming.reduce((a, t) => a + t.amountPiasters, 0);
@@ -180,6 +208,15 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     const differencePiasters = totalIncomingPiasters - totalOutgoingPiasters;
     const profit3PercentPiasters = Math.round((totalIncomingPiasters * 3) / 100);
     const remainingAfterProfitPiasters = differencePiasters - profit3PercentPiasters;
+    const totalIncomingBankFeesPiasters = filteredIncoming.reduce(
+      (a, t) => a + Number(t.bankFeePiasters || 0),
+      0
+    );
+    const totalOutgoingBankFeesPiasters = filteredOutgoing.reduce(
+      (a, t) => a + Number(t.bankFeePiasters || 0),
+      0
+    );
+    const totalBankFeesPiasters = totalIncomingBankFeesPiasters + totalOutgoingBankFeesPiasters;
 
     return {
       totalIncomingPiasters,
@@ -189,23 +226,33 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       differencePiasters,
       profit3PercentPiasters,
       remainingAfterProfitPiasters,
+      totalBankFeesPiasters,
     };
   }, [filteredIncoming, filteredOutgoing]);
 
   const hasActiveFilter =
-    monthFilter !== 'all' || walletFilter !== 'all' || Boolean(dateFrom) || Boolean(dateTo) || Boolean(normalizedQuery);
+    yearFilter !== 'all' ||
+    monthFilter !== 'all' ||
+    walletFilter !== 'all' ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo) ||
+    Boolean(normalizedQuery);
 
   const periodSubtitle = useMemo(() => {
     const parts: string[] = [];
-    if (monthFilter !== 'all') parts.push(formatMonthLabel(monthFilter));
+    if (monthFilter !== 'all') {
+      parts.push(formatMonthLabel(monthFilter));
+    } else if (yearFilter !== 'all') {
+      parts.push(`سنة ${yearFilter}`);
+    }
     if (dateFrom || dateTo) parts.push(`${dateFrom || 'البداية'} ← ${dateTo || 'الآن'}`);
     if (walletFilter !== 'all') {
       const w = wallets.find((x) => String(x.id) === walletFilter);
       if (w) parts.push(w.name);
     }
     if (normalizedQuery) parts.push(`بحث: ${searchQuery.trim()}`);
-    return parts.length > 0 ? parts.join(' · ') : 'جميع الفترات والحسابات المعتمدة';
-  }, [monthFilter, dateFrom, dateTo, walletFilter, wallets, normalizedQuery, searchQuery]);
+    return parts.length > 0 ? parts.join(' · ') : 'جميع الأشهر والأرصدة المعتمدة';
+  }, [yearFilter, monthFilter, dateFrom, dateTo, walletFilter, wallets, normalizedQuery, searchQuery]);
 
   const formatTxNotesWithStatus = (
     notes: string | null | undefined,
@@ -256,9 +303,10 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       ...(canViewIncoming && canViewOutgoing
         ? [
             `المبلغ المتبقي (الفرق): ${formatPiasters(stats.differencePiasters)}`,
-            `المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم): ${formatPiasters(stats.remainingAfterProfitPiasters)}`,
+            `المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم): ${formatPiasters(stats.remainingAfterProfitPiasters)} (متاح للإرسال)`,
             `الربح المخصوم (3%): ${formatPiasters(stats.profit3PercentPiasters)}`,
             'تنويه: خصم عمولات البنك تكون من الربح 3%',
+            `عمولات البنك حتى الآن: ${formatPiasters(stats.totalBankFeesPiasters)}`,
           ]
         : []),
     ];
@@ -432,12 +480,14 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
           {
             label: 'المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم)',
             value: formatPiasters(stats.remainingAfterProfitPiasters),
+            highlightText: 'متاح للإرسال',
             subtext: `الربح المخصوم (3%): ${formatPiasters(stats.profit3PercentPiasters)}`,
             tone: stats.remainingAfterProfitPiasters < 0 ? 'rose' : 'indigo',
           },
           {
             label: 'تنويه',
             subtext: 'خصم عمولات البنك تكون من الربح 3%',
+            value: `عمولات البنك حتى الآن: ${formatPiasters(stats.totalBankFeesPiasters)}`,
             tone: 'amber',
             isNotice: true,
           },
@@ -471,6 +521,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
             ['المبلغ المتبقي (الفرق)', '', Number((stats.differencePiasters / 100).toFixed(2))],
             ['المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم)', '', Number((stats.remainingAfterProfitPiasters / 100).toFixed(2))],
             ['تنويه: خصم عمولات البنك تكون من الربح 3%', '', ''],
+            ['عمولات البنك حتى الآن', '', Number((stats.totalBankFeesPiasters / 100).toFixed(2))],
           ]
         : []),
     ];
@@ -558,6 +609,46 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
           </div>
         </div>
 
+        {/* Year Quick Selector: 2026 / 2027 / جميع الأشهر والأرصدة */}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              setYearFilter('all');
+              setMonthFilter('all');
+            }}
+            className={`px-3.5 py-2 text-xs font-bold rounded-xl border transition-colors cursor-pointer ${
+              yearFilter === 'all' && monthFilter === 'all'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            جميع الأشهر والأرصدة
+          </button>
+          {availableYears.map((yr) => {
+            const active = yearFilter === yr;
+            return (
+              <button
+                key={yr}
+                type="button"
+                onClick={() => {
+                  setYearFilter(yr);
+                  if (monthFilter !== 'all' && !monthFilter.startsWith(`${yr}-`)) {
+                    setMonthFilter('all');
+                  }
+                }}
+                className={`px-4 py-2 text-xs font-bold font-mono-num rounded-xl border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-800'
+                }`}
+              >
+                {yr}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Filters */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           <div className="relative lg:col-span-2">
@@ -575,7 +666,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
             onChange={(e) => setMonthFilter(e.target.value)}
             className="px-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl"
           >
-            <option value="all">جميع الشهور</option>
+            <option value="all">{yearFilter === 'all' ? 'جميع الشهور' : `جميع شهور ${yearFilter}`}</option>
             {availableMonths.map((m) => (
               <option key={m} value={m}>
                 {formatMonthLabel(m)}
@@ -618,6 +709,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
               type="button"
               onClick={() => {
                 setSearchQuery('');
+                setYearFilter('all');
                 setMonthFilter('all');
                 setWalletFilter('all');
                 setDateFrom('');
@@ -878,30 +970,45 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
               </div>
             </div>
 
-            <div className="border-2 border-indigo-300 bg-indigo-50/80 text-indigo-950 rounded-2xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-xs sm:text-sm font-bold text-indigo-950">
-                  المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم)
+            <div className="border-2 border-indigo-300 bg-indigo-50/80 text-indigo-950 rounded-2xl px-4 sm:px-6 py-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs sm:text-sm font-bold text-indigo-950">
+                    المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم)
+                  </div>
+                  <div className="text-[11px] text-indigo-800 mt-0.5 font-mono-num">
+                    الربح المخصوم (3%): {formatPiasters(stats.profit3PercentPiasters)}
+                  </div>
                 </div>
-                <div className="text-[11px] text-indigo-800 mt-0.5 font-mono-num">
-                  الربح المخصوم (3%): {formatPiasters(stats.profit3PercentPiasters)}
+                <div
+                  className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
+                    stats.remainingAfterProfitPiasters < 0 ? 'text-rose-700' : 'text-indigo-900'
+                  }`}
+                >
+                  {formatPiasters(stats.remainingAfterProfitPiasters)}
                 </div>
               </div>
-              <div
-                className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
-                  stats.remainingAfterProfitPiasters < 0 ? 'text-rose-700' : 'text-indigo-900'
-                }`}
-              >
-                {formatPiasters(stats.remainingAfterProfitPiasters)}
+              <div className="pt-2 border-t border-indigo-200/80 text-center">
+                <span className="text-base sm:text-lg font-extrabold text-indigo-950">
+                  متاح للإرسال
+                </span>
               </div>
             </div>
           </div>
 
-          <div className="border border-amber-300 bg-amber-50 rounded-2xl px-4 py-3 text-center">
-            <span className="text-xs font-bold text-amber-800">تنويه: </span>
-            <span className="text-xs sm:text-sm font-bold text-amber-950">
-              خصم عمولات البنك تكون من الربح 3%
-            </span>
+          <div className="border border-amber-300 bg-amber-50 rounded-2xl px-4 py-3.5 text-center space-y-2.5">
+            <div>
+              <span className="text-xs font-bold text-amber-800">تنويه: </span>
+              <span className="text-xs sm:text-sm font-bold text-amber-950">
+                خصم عمولات البنك تكون من الربح 3%
+              </span>
+            </div>
+            <div className="pt-2 border-t border-amber-200/80 text-center">
+              <div className="text-xs font-semibold text-amber-900">عمولات البنك حتى الآن</div>
+              <div className="text-lg sm:text-xl font-extrabold font-mono-num text-amber-950 mt-0.5">
+                {formatPiasters(stats.totalBankFeesPiasters)}
+              </div>
+            </div>
           </div>
         </div>
       )}

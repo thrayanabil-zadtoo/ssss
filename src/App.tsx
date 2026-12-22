@@ -1410,6 +1410,11 @@ export default function App() {
                                   {box.subtext}
                                 </div>
                               )}
+                              {box.value && (
+                                <div className="mt-3 pt-3 border-t border-amber-200/80 text-base font-extrabold font-mono-num text-amber-950 text-center">
+                                  {box.value}
+                                </div>
+                              )}
                             </div>
                           );
                         }
@@ -1432,6 +1437,11 @@ export default function App() {
                             {box.value && (
                               <div className="text-5xl font-extrabold font-mono-num">
                                 {box.value}
+                              </div>
+                            )}
+                            {box.highlightText && (
+                              <div className="text-2xl font-extrabold text-indigo-950 mt-3 text-center">
+                                {box.highlightText}
                               </div>
                             )}
                             {box.subtext && (

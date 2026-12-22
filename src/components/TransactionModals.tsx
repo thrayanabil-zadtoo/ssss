@@ -7,6 +7,7 @@ import {
   collectKnownWalletNumbers,
   getDirectionLimits,
   isLimitChannel,
+  makeWalletGroupKey,
   normalizeWalletNumberKey,
   previewTransactionLimitImpact,
   resolveTxLimitWalletNumber,
@@ -1251,6 +1252,12 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
     !insufficient &&
     mainBalanceDeduction > netAfterProfitPiasters;
   const exceedsProfit = canViewProfitTotals && bankFeeSource === 'profit' && validBankFee > totalWorkspaceProfit;
+  const maxAllowedAmountPiasters = Math.max(0, availablePiasters - validBankFee);
+  const shortagePiasters = Math.max(0, totalWalletDeduction - availablePiasters);
+  const maxAllowedWithoutProfitPiasters = Math.max(
+    0,
+    netAfterProfitPiasters - (bankFeeSource === 'balance' ? validBankFee : 0)
+  );
 
   const referenceOptions = useMemo(
     () => buildReferenceWalletOptions(wallets, existingIncoming, existingOutgoing),
@@ -1261,6 +1268,46 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
     () => getWalletNumberBalanceMap(existingIncoming, existingOutgoing, wallets),
     [existingIncoming, existingOutgoing, wallets]
   );
+
+  const getNumberRemainingPiasters = (entry: {
+    netRemainingPiasters: number;
+    totalIncomingPiasters: number;
+    totalOutgoingPiasters: number;
+    totalOutgoingBankFeesFromBalancePiasters: number;
+  }) =>
+    canViewProfitTotals
+      ? entry.netRemainingPiasters
+      : entry.totalIncomingPiasters -
+        entry.totalOutgoingPiasters -
+        entry.totalOutgoingBankFeesFromBalancePiasters;
+
+  const selectedLimitNumberEntry = useMemo(() => {
+    if (!isLimitChannel(channel)) return null;
+    const norm = normalizeWalletNumberKey(effectiveLimitWalletNumber);
+    if (!norm) return null;
+    return walletNumberBalMap.get(makeWalletGroupKey(channel, norm)) ?? null;
+  }, [channel, effectiveLimitWalletNumber, walletNumberBalMap]);
+
+  const selectedLimitNumberRemainingPiasters = selectedLimitNumberEntry
+    ? getNumberRemainingPiasters(selectedLimitNumberEntry)
+    : null;
+
+  const limitNumberDeductionPiasters = mainBalanceDeduction;
+  const exceedsLimitWalletNumber =
+    selectedLimitNumberRemainingPiasters !== null &&
+    limitNumberDeductionPiasters > 0 &&
+    limitNumberDeductionPiasters > selectedLimitNumberRemainingPiasters;
+  const limitNumberShortagePiasters =
+    selectedLimitNumberRemainingPiasters !== null
+      ? Math.max(0, limitNumberDeductionPiasters - selectedLimitNumberRemainingPiasters)
+      : 0;
+  const limitNumberMaxAllowedPiasters =
+    selectedLimitNumberRemainingPiasters !== null
+      ? Math.max(
+          0,
+          selectedLimitNumberRemainingPiasters - (bankFeeSource === 'balance' ? validBankFee : 0)
+        )
+      : null;
 
   const clientSuggestions = useMemo(
     () =>
@@ -1277,7 +1324,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
     if (!canViewOutgoingHistory) return null;
     const limitTriggered =
       Boolean(limitPreview && (limitPreview.nearLimit || limitPreview.exceedsDaily || limitPreview.exceedsMonthly));
-    if (!limitTriggered && !insufficient && !exceedsNetAfterProfit) return null;
+    if (!limitTriggered && !insufficient && !exceedsNetAfterProfit && !exceedsLimitWalletNumber) return null;
     return findLeastUsedAlternative({
       channel,
       direction: 'send',
@@ -1288,7 +1335,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
       wallets,
       minActualBalanceNeeded: validAmount,
     });
-  }, [canViewOutgoingHistory, limitPreview, insufficient, exceedsNetAfterProfit, channel, effectiveLimitWalletNumber, txDateCairo, existingIncoming, existingOutgoing, wallets, validAmount]);
+  }, [canViewOutgoingHistory, limitPreview, insufficient, exceedsNetAfterProfit, exceedsLimitWalletNumber, channel, effectiveLimitWalletNumber, txDateCairo, existingIncoming, existingOutgoing, wallets, validAmount]);
 
   const duplicateMatches = useMemo(
     () =>
@@ -1366,8 +1413,18 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
     if (totalWalletDeduction > availablePiasters) {
       setError(
         validBankFee > 0
-          ? `إجمالي المطلوب سحبه من المحفظة (${formatPiasters(validAmount)} + عمولة البنك ${formatPiasters(validBankFee)} = ${formatPiasters(totalWalletDeduction)}) يتجاوز رصيد "${selectedWallet?.name}" المتاح (${formatPiasters(availablePiasters)})`
-          : `الرصيد المتاح في "${selectedWallet?.name}" (${formatPiasters(availablePiasters)}) غير كافٍ لتنفيذ التحويل`
+          ? `المبلغ لا يكفي لتنفيذ هذا التحويل. المتوفر في "${selectedWallet?.name}": ${formatPiasters(availablePiasters)} · المطلوب (شامل عمولة البنك): ${formatPiasters(totalWalletDeduction)} · يجب ألا يتجاوز المبلغ المحول: ${formatPiasters(maxAllowedAmountPiasters)}.`
+          : `المبلغ لا يكفي لتنفيذ هذا التحويل. المتوفر في "${selectedWallet?.name}": ${formatPiasters(availablePiasters)} · يجب ألا يتجاوز المبلغ المحول: ${formatPiasters(maxAllowedAmountPiasters)}.`
+      );
+      return;
+    }
+    if (
+      exceedsLimitWalletNumber &&
+      selectedLimitNumberRemainingPiasters !== null &&
+      limitNumberMaxAllowedPiasters !== null
+    ) {
+      setError(
+        `النتيجة: لا — لا يجوز لأنك تجاوزت المبلغ المتبقي داخل هذه المحفظة (${effectiveLimitWalletNumber}). المتبقي: ${formatPiasters(selectedLimitNumberRemainingPiasters)} · المطلوب خصمه: ${formatPiasters(limitNumberDeductionPiasters)} · يجب ألا يتجاوز المبلغ المحول: ${formatPiasters(limitNumberMaxAllowedPiasters)}.`
       );
       return;
     }
@@ -1441,10 +1498,9 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   }`}
                 />
                 {insufficient && (
-                  <p className="text-xs text-rose-600 mt-1">
-                    {validBankFee > 0
-                      ? `إجمالي السحب من المحفظة (${formatPiasters(totalWalletDeduction)}) يتجاوز رصيد الحساب المتاح (${formatPiasters(availablePiasters)})`
-                      : `يتجاوز رصيد الحساب المتاح (${formatPiasters(availablePiasters)})`}
+                  <p className="text-xs font-semibold text-rose-700 mt-1">
+                    المبلغ لا يكفي · المتوفر: {formatPiasters(availablePiasters)} · يجب ألا يتجاوز:{' '}
+                    {formatPiasters(maxAllowedAmountPiasters)}
                   </p>
                 )}
                 {exceedsNetAfterProfit && (
@@ -1501,6 +1557,95 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   </p>
                 )}
               </div>
+
+              {selectedWallet && validAmount > 0 && insufficient && (
+                <div className="sm:col-span-2 rounded-xl border-2 border-rose-400 bg-rose-50 px-4 py-3 text-rose-950 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div className="space-y-1 text-xs leading-relaxed">
+                      <div className="font-bold text-rose-900">المبلغ لا يكفي لتنفيذ هذه المهمة</div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-num">
+                        <span>
+                          المتوفر في «{selectedWallet.name}»:{' '}
+                          <strong className="text-slate-900">{formatPiasters(availablePiasters)}</strong>
+                        </span>
+                        <span>
+                          · المطلوب خصمه:{' '}
+                          <strong className="text-rose-700">{formatPiasters(totalWalletDeduction)}</strong>
+                          {validBankFee > 0 && ` (شامل عمولة ${formatPiasters(validBankFee)})`}
+                        </span>
+                        <span>
+                          · العجز: <strong className="text-rose-700">{formatPiasters(shortagePiasters)}</strong>
+                        </span>
+                      </div>
+                      <div className="font-bold text-rose-900">
+                        يجب ألا يتجاوز المبلغ المحول:{' '}
+                        <span className="font-mono-num underline">{formatPiasters(maxAllowedAmountPiasters)}</span>
+                      </div>
+                    </div>
+                  </div>
+                  {maxAllowedAmountPiasters > 0 && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAmountStr(
+                            maxAllowedAmountPiasters % 100 === 0
+                              ? String(maxAllowedAmountPiasters / 100)
+                              : (maxAllowedAmountPiasters / 100).toFixed(2)
+                          )
+                        }
+                        className="px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer"
+                      >
+                        تعديل إلى الحد الأقصى ({formatPiasters(maxAllowedAmountPiasters)})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {selectedWallet && validAmount > 0 && !insufficient && exceedsNetAfterProfit && (
+                <div className="sm:col-span-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div className="space-y-1 text-xs leading-relaxed">
+                      <div className="font-bold">تنبيه: المبلغ يتجاوز الرصيد المتاح بعد خصم الأرباح</div>
+                      <div className="font-mono-num">
+                        المتوفر دون المساس بالأرباح: <strong>{formatPiasters(netAfterProfitPiasters)}</strong> · يجب ألا
+                        يتجاوز المبلغ المحول: <strong>{formatPiasters(maxAllowedWithoutProfitPiasters)}</strong>
+                      </div>
+                    </div>
+                  </div>
+                  {maxAllowedWithoutProfitPiasters > 0 && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAmountStr(
+                            maxAllowedWithoutProfitPiasters % 100 === 0
+                              ? String(maxAllowedWithoutProfitPiasters / 100)
+                              : (maxAllowedWithoutProfitPiasters / 100).toFixed(2)
+                          )
+                        }
+                        className="px-3 py-1.5 text-xs font-semibold text-amber-950 bg-amber-200 hover:bg-amber-300 rounded-lg cursor-pointer"
+                      >
+                        ضبط على المتاح دون الأرباح ({formatPiasters(maxAllowedWithoutProfitPiasters)})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {selectedWallet && validAmount > 0 && !insufficient && !exceedsNetAfterProfit && (
+                <div className="sm:col-span-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-emerald-900 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold">الرصيد كافٍ لتنفيذ التحويل من «{selectedWallet.name}»</span>
+                  <span className="font-mono-num">
+                    المتوفر: <strong>{formatPiasters(availablePiasters)}</strong> · الحد الأقصى:{' '}
+                    <strong>{formatPiasters(maxAllowedAmountPiasters)}</strong> · المتبقي بعد التحويل:{' '}
+                    <strong>{formatPiasters(availablePiasters - totalWalletDeduction)}</strong>
+                  </span>
+                </div>
+              )}
 
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -1597,7 +1742,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   {presetNumbersForChannel.length > 0 ? (
                     <div className="space-y-2">
                       <select
-                        dir="ltr"
+                        dir="rtl"
                         value={
                           useCustomWalletNumber
                             ? '__custom__'
@@ -1618,11 +1763,17 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                         }}
                         className="w-full px-3.5 py-2.5 text-sm font-mono-num text-right border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-rose-600/20 focus:border-rose-600"
                       >
-                        {presetNumbersForChannel.map((num) => (
-                          <option key={num} value={num}>
-                            {num}
-                          </option>
-                        ))}
+                        {presetNumbersForChannel.map((num) => {
+                          const numEntry = isLimitChannel(channel)
+                            ? walletNumberBalMap.get(makeWalletGroupKey(channel, normalizeWalletNumberKey(num)))
+                            : undefined;
+                          const numRem = numEntry ? getNumberRemainingPiasters(numEntry) : null;
+                          return (
+                            <option key={num} value={num}>
+                              {numRem !== null ? `${num} — المتبقي: ${formatPiasters(numRem)}` : num}
+                            </option>
+                          );
+                        })}
                         <option value="__custom__">رقم آخر (إدخال يدوي)</option>
                       </select>
                       {useCustomWalletNumber && (
@@ -1671,6 +1822,98 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                     </>
                   )}
                 </div>
+                {isLimitChannel(channel) && effectiveLimitWalletNumber && selectedLimitNumberRemainingPiasters !== null && (
+                  exceedsLimitWalletNumber ? (
+                    <div className="rounded-xl border-2 border-rose-400 bg-rose-50 px-4 py-3 text-rose-950 space-y-2">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <div className="space-y-1 text-xs leading-relaxed">
+                          <div className="font-bold text-rose-900">
+                            النتيجة: لا — لا يجوز لأنك تجاوزت المبلغ المتبقي داخل هذه المحفظة
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-num">
+                            <span>
+                              المحفظة:{' '}
+                              <strong dir="ltr" className="inline-block text-slate-900">
+                                {effectiveLimitWalletNumber}
+                              </strong>
+                            </span>
+                            <span>
+                              · المتبقي داخلها:{' '}
+                              <strong className="text-slate-900">
+                                {formatPiasters(selectedLimitNumberRemainingPiasters)}
+                              </strong>
+                            </span>
+                            <span>
+                              · المطلوب خصمه:{' '}
+                              <strong className="text-rose-700">{formatPiasters(limitNumberDeductionPiasters)}</strong>
+                              {bankFeeSource === 'balance' &&
+                                validBankFee > 0 &&
+                                ` (شامل عمولة ${formatPiasters(validBankFee)})`}
+                            </span>
+                            <span>
+                              · العجز:{' '}
+                              <strong className="text-rose-700">{formatPiasters(limitNumberShortagePiasters)}</strong>
+                            </span>
+                          </div>
+                          {limitNumberMaxAllowedPiasters !== null && (
+                            <div className="font-bold text-rose-900">
+                              يجب ألا يتجاوز المبلغ المحول:{' '}
+                              <span className="font-mono-num underline">
+                                {formatPiasters(limitNumberMaxAllowedPiasters)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      {limitNumberMaxAllowedPiasters !== null && limitNumberMaxAllowedPiasters > 0 && (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAmountStr(
+                                limitNumberMaxAllowedPiasters % 100 === 0
+                                  ? String(limitNumberMaxAllowedPiasters / 100)
+                                  : (limitNumberMaxAllowedPiasters / 100).toFixed(2)
+                              )
+                            }
+                            className="px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer"
+                          >
+                            تعديل إلى المتبقي داخل المحفظة ({formatPiasters(limitNumberMaxAllowedPiasters)})
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : validAmount > 0 ? (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-emerald-900 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold">
+                        النتيجة: مسموح — المبلغ داخل حصيلة المحفظة{' '}
+                        <span dir="ltr" className="font-mono-num inline-block">
+                          {effectiveLimitWalletNumber}
+                        </span>
+                      </span>
+                      <span className="font-mono-num">
+                        المتبقي داخلها الآن:{' '}
+                        <strong>{formatPiasters(selectedLimitNumberRemainingPiasters)}</strong> · بعد التحويل:{' '}
+                        <strong>
+                          {formatPiasters(selectedLimitNumberRemainingPiasters - limitNumberDeductionPiasters)}
+                        </strong>
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-3.5 py-2.5 text-teal-900 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        المتبقي داخل المحفظة{' '}
+                        <span dir="ltr" className="font-mono-num inline-block">
+                          {effectiveLimitWalletNumber}
+                        </span>
+                      </span>
+                      <strong className="font-mono-num text-sm">
+                        {formatPiasters(selectedLimitNumberRemainingPiasters)}
+                      </strong>
+                    </div>
+                  )
+                )}
                 <LimitImpactStrip
                   channel={channel}
                   direction="send"
@@ -1938,7 +2181,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={insufficient}
+                disabled={insufficient || exceedsLimitWalletNumber}
                 className="px-5 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 rounded-lg cursor-pointer"
               >
                 مراجعة التحويل قبل الاعتماد
