@@ -136,12 +136,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     updateExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const getCashBoxLabel = (boxName: string) => {
-    const clean = boxName.trim();
-    const stripped = clean.replace(/^(توفير|أرباح|ارباح)\s+/, '').trim();
-    return stripped ? `توفير نقدي ${stripped}` : `توفير نقدي ${clean}`;
-  };
-
   const savingsStats = useMemo(() => {
     const perBox = new Map<
       number,
@@ -189,6 +183,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
       const signed = m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters;
       const isCashBucket = m.sourceType === 'cash' && !m.deductFromProfit;
+      const monthKey = (m.movementDateCairo || '').slice(0, 7);
       entry.balance += signed;
       entry.movementCount += 1;
       totalBalance += signed;
@@ -199,7 +194,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         entry.appBalance += signed;
         totalAppBalance += signed;
       }
-      if (m.type === 'deposit' && (m.movementDateCairo || '').slice(0, 7) === currentMonthKey) {
+      if (m.type === 'deposit' && monthKey === currentMonthKey) {
         entry.monthDeposits += m.amountPiasters;
         totalMonthDeposits += m.amountPiasters;
         if (!isCashBucket) {
@@ -215,7 +210,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     const activeBoxes = savingsBoxes.filter((b) => b.isActive);
     const displayedBoxes = activeBoxes.length > 0 ? activeBoxes : savingsBoxes;
-    const cashBoxes = savingsBoxes.filter((b) => (perBox.get(b.id)?.cashBalance ?? 0) !== 0);
 
     const findMatch = (keywords: string[], excludeIds: Set<number>) =>
       displayedBoxes.find((b) => !excludeIds.has(b.id) && keywords.some((k) => b.name.includes(k))) ||
@@ -244,7 +238,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       perBox,
       activeBoxes,
       displayedBoxes,
-      cashBoxes,
       quickBoxes,
       totalBalance,
       totalAppBalance,
@@ -344,7 +337,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const outDay = outgoing.filter((t) => t.status === 'approved' && (t.txDateCairo || '').slice(0, 10) === targetDay);
     const incDayIds = new Set(incDay.map((t) => t.id));
 
-    const savOnDate = savingsMovements.filter((m) => (m.movementDateCairo || '').slice(0, 10) === targetDay);
+    const savOnDate = savingsMovements.filter(
+      (m) => (m.movementDateCairo || '').slice(0, 10) === targetDay && !(m.sourceType === 'cash' && !m.deductFromProfit)
+    );
     const isBulkOrPriorSavings = (m: SavingsMovement) =>
       m.entryKind === 'retroactive' ||
       Boolean(m.autoKey && (m.autoKey.startsWith('retro:') || m.autoKey.startsWith('weekly:'))) ||
@@ -783,33 +778,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                   <div className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate ${valueColor}`}>
                     {formatPiasters(boxAppBalance)}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Quick Top Strip: Independent Cash Savings Boxes (منفصلة عن البرنامج) */}
-      {canViewSavings && savingsStats.cashBoxes.length > 0 && (
-        <div className={`grid gap-2.5 ${savingsStats.cashBoxes.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
-          {savingsStats.cashBoxes.map((box) => {
-            const boxCashBalance = savingsStats.perBox.get(box.id)?.cashBalance ?? 0;
-            return (
-              <button
-                key={`quick-cash-${box.id}`}
-                type="button"
-                onClick={() => onNavigate({ page: 'savings' })}
-                className="border rounded-xl px-3.5 py-2.5 text-right transition-colors cursor-pointer bg-teal-50 border-teal-300 text-teal-950 hover:bg-teal-100/80 flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="text-[11px] font-bold truncate opacity-90 flex items-center gap-1.5">
-                    <Banknote className="w-3.5 h-3.5 shrink-0 text-teal-700" />
-                    <span className="truncate">{getCashBoxLabel(box.name)}</span>
-                  </div>
-                  <div className="text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate text-teal-800">
-                    {formatPiasters(boxCashBalance)}
                   </div>
                 </div>
               </button>
@@ -1495,37 +1463,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                 );
               })}
-            </div>
-          )}
-
-          {savingsStats.cashBoxes.length > 0 && (
-            <div className="px-4 pb-4 pt-2 border-t border-teal-100 bg-teal-50/40 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-teal-950 flex items-center gap-1.5">
-                  <Banknote className="w-4 h-4 text-teal-700" />
-                  <span>صندوق التوفير النقدي (منفصل بالكامل عن البرنامج)</span>
-                </span>
-                <span className="font-mono-num font-bold text-teal-800">
-                  {formatPiasters(savingsStats.totalCashBalance)}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {savingsStats.cashBoxes.map((box) => (
-                  <button
-                    key={`dash-cash-${box.id}`}
-                    type="button"
-                    onClick={() => onNavigate({ page: 'savings' })}
-                    className="text-right rounded-lg bg-white border border-teal-200 hover:border-teal-400 px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors"
-                  >
-                    <span className="text-xs font-semibold text-teal-950 truncate">
-                      {getCashBoxLabel(box.name)}
-                    </span>
-                    <span className="text-sm font-bold font-mono-num text-teal-800 shrink-0">
-                      {formatPiasters(savingsStats.perBox.get(box.id)?.cashBalance ?? 0)}
-                    </span>
-                  </button>
-                ))}
-              </div>
             </div>
           )}
         </div>
