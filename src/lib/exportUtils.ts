@@ -38,6 +38,13 @@ export interface PrintableReportPage {
     value: string;
     tone?: 'emerald' | 'rose' | 'neutral';
   };
+  minimalBoxes?: {
+    label: string;
+    value?: string;
+    subtext?: string;
+    tone?: 'emerald' | 'rose' | 'indigo' | 'amber' | 'neutral';
+    isNotice?: boolean;
+  }[];
 }
 
 export interface PrintableReportData {

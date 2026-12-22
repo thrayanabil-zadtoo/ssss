@@ -643,8 +643,8 @@ service cloud.firestore {
         && wsDocId != 'ws_1';
 
       match /wallets/{walletDocId} {
-        allow get: if isValidId(walletDocId) && canAccessWorkspace(wsDocId) && canReadWorkspaceBalances();
-        allow list: if canAccessWorkspace(wsDocId) && canReadWorkspaceBalances();
+        allow get: if isValidId(walletDocId) && canAccessWorkspace(wsDocId) && (canReadWorkspaceBalances() || hasPerm('view.magdy_statement'));
+        allow list: if canAccessWorkspace(wsDocId) && (canReadWorkspaceBalances() || hasPerm('view.magdy_statement'));
         allow create: if isValidId(walletDocId)
           && isValidWallet(incoming())
           && ('ws_' + string(incoming().workspaceId)) == wsDocId
@@ -691,9 +691,9 @@ service cloud.firestore {
       match /incomingTransactions/{txDocId} {
         allow get: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasPerm('view.incoming') || canReadWorkspaceBalances());
+          && (hasPerm('view.incoming') || hasPerm('view.magdy_statement') || canReadWorkspaceBalances());
         allow list: if canAccessWorkspace(wsDocId)
-          && (hasPerm('view.incoming') || canReadWorkspaceBalances());
+          && (hasPerm('view.incoming') || hasPerm('view.magdy_statement') || canReadWorkspaceBalances());
         allow create: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
           && hasAnyPerm(['op.incoming.create', 'fin.reversal.create'])
@@ -735,9 +735,9 @@ service cloud.firestore {
       match /outgoingTransactions/{txDocId} {
         allow get: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
-          && (hasPerm('view.outgoing') || canReadWorkspaceBalances());
+          && (hasPerm('view.outgoing') || hasPerm('view.magdy_statement') || canReadWorkspaceBalances());
         allow list: if canAccessWorkspace(wsDocId)
-          && (hasPerm('view.outgoing') || canReadWorkspaceBalances());
+          && (hasPerm('view.outgoing') || hasPerm('view.magdy_statement') || canReadWorkspaceBalances());
         allow create: if isValidId(txDocId)
           && canAccessWorkspace(wsDocId)
           && hasAnyPerm(['op.outgoing.create', 'fin.reversal.create'])

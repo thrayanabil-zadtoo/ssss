@@ -59,8 +59,9 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
   wallets,
   onPrintReport,
 }) => {
-  const canViewIncoming = userHasPermission(user, 'view.incoming');
-  const canViewOutgoing = userHasPermission(user, 'view.outgoing');
+  const canViewMagdy = userHasPermission(user, 'view.magdy_statement');
+  const canViewIncoming = canViewMagdy || userHasPermission(user, 'view.incoming');
+  const canViewOutgoing = canViewMagdy || userHasPermission(user, 'view.outgoing');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [monthFilter, setMonthFilter] = useState<string>('all');
@@ -177,6 +178,8 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     const totalOutgoingPiasters = filteredOutgoing.reduce((a, t) => a + t.amountPiasters, 0);
     const outgoingCount = filteredOutgoing.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
     const differencePiasters = totalIncomingPiasters - totalOutgoingPiasters;
+    const profit3PercentPiasters = Math.round((totalIncomingPiasters * 3) / 100);
+    const remainingAfterProfitPiasters = differencePiasters - profit3PercentPiasters;
 
     return {
       totalIncomingPiasters,
@@ -184,6 +187,8 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       totalOutgoingPiasters,
       outgoingCount,
       differencePiasters,
+      profit3PercentPiasters,
+      remainingAfterProfitPiasters,
     };
   }, [filteredIncoming, filteredOutgoing]);
 
@@ -249,7 +254,12 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
         ? [`الصادر (${stats.outgoingCount} عملية): ${formatPiasters(stats.totalOutgoingPiasters)}`]
         : []),
       ...(canViewIncoming && canViewOutgoing
-        ? [`المتبقي (الوارد − الصادر): ${formatPiasters(stats.differencePiasters)}`]
+        ? [
+            `المبلغ المتبقي (الفرق): ${formatPiasters(stats.differencePiasters)}`,
+            `المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم): ${formatPiasters(stats.remainingAfterProfitPiasters)}`,
+            `الربح المخصوم (3%): ${formatPiasters(stats.profit3PercentPiasters)}`,
+            'تنويه: خصم عمولات البنك تكون من الربح 3%',
+          ]
         : []),
     ];
     if (await copyTextSafe(lines.join('\n'))) {
@@ -410,14 +420,28 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     }
 
     if (canViewIncoming && canViewOutgoing) {
-      // Page 3: Remaining balance only, with NO other details.
+      // Page 3: Three boxes — Difference, Remaining after 3% incoming profit deduction, and Notice.
       pages.push({
-        title: 'المتبقي',
-        minimalCenter: {
-          label: 'المتبقي',
-          value: formatPiasters(stats.differencePiasters),
-          tone: stats.differencePiasters < 0 ? 'rose' : 'emerald',
-        },
+        title: 'الملخص النهائي',
+        minimalBoxes: [
+          {
+            label: 'المبلغ المتبقي (الفرق)',
+            value: formatPiasters(stats.differencePiasters),
+            tone: stats.differencePiasters < 0 ? 'rose' : 'emerald',
+          },
+          {
+            label: 'المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم)',
+            value: formatPiasters(stats.remainingAfterProfitPiasters),
+            subtext: `الربح المخصوم (3%): ${formatPiasters(stats.profit3PercentPiasters)}`,
+            tone: stats.remainingAfterProfitPiasters < 0 ? 'rose' : 'indigo',
+          },
+          {
+            label: 'تنويه',
+            subtext: 'خصم عمولات البنك تكون من الربح 3%',
+            tone: 'amber',
+            isNotice: true,
+          },
+        ],
       });
     }
 
@@ -443,11 +467,15 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       ...(canViewIncoming ? [['الوارد', stats.incomingCount, Number((stats.totalIncomingPiasters / 100).toFixed(2))]] : []),
       ...(canViewOutgoing ? [['الصادر', stats.outgoingCount, Number((stats.totalOutgoingPiasters / 100).toFixed(2))]] : []),
       ...(canViewIncoming && canViewOutgoing
-        ? [['المتبقي (الوارد − الصادر)', '', Number((stats.differencePiasters / 100).toFixed(2))]]
+        ? [
+            ['المبلغ المتبقي (الفرق)', '', Number((stats.differencePiasters / 100).toFixed(2))],
+            ['المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم)', '', Number((stats.remainingAfterProfitPiasters / 100).toFixed(2))],
+            ['تنويه: خصم عمولات البنك تكون من الربح 3%', '', ''],
+          ]
         : []),
     ];
     const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoA);
-    wsSummary['!cols'] = [{ wch: 24 }, { wch: 14 }, { wch: 18 }];
+    wsSummary['!cols'] = [{ wch: 46 }, { wch: 14 }, { wch: 18 }];
     XLSX.utils.book_append_sheet(wb, wsSummary, 'الملخص');
 
     if (canViewIncoming) {
@@ -830,21 +858,50 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
         )}
       </div>
 
-      {/* Compact Net Difference Bar */}
+      {/* Net Remaining & Profit-Deducted Boxes + Notice */}
       {canViewIncoming && canViewOutgoing && (
-        <div className="bg-slate-900 text-white rounded-2xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-xs text-slate-300">المتبقي (الوارد − الصادر)</div>
-            <div className="text-[11px] text-slate-400 mt-0.5">
-              بدون أي خصومات
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="bg-slate-900 text-white rounded-2xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs text-slate-300">المبلغ المتبقي (الفرق)</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  بدون أي خصومات
+                </div>
+              </div>
+              <div
+                className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
+                  stats.differencePiasters < 0 ? 'text-rose-300' : 'text-emerald-300'
+                }`}
+              >
+                {formatPiasters(stats.differencePiasters)}
+              </div>
+            </div>
+
+            <div className="border-2 border-indigo-300 bg-indigo-50/80 text-indigo-950 rounded-2xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs sm:text-sm font-bold text-indigo-950">
+                  المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم)
+                </div>
+                <div className="text-[11px] text-indigo-800 mt-0.5 font-mono-num">
+                  الربح المخصوم (3%): {formatPiasters(stats.profit3PercentPiasters)}
+                </div>
+              </div>
+              <div
+                className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
+                  stats.remainingAfterProfitPiasters < 0 ? 'text-rose-700' : 'text-indigo-900'
+                }`}
+              >
+                {formatPiasters(stats.remainingAfterProfitPiasters)}
+              </div>
             </div>
           </div>
-          <div
-            className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
-              stats.differencePiasters < 0 ? 'text-rose-300' : 'text-emerald-300'
-            }`}
-          >
-            {formatPiasters(stats.differencePiasters)}
+
+          <div className="border border-amber-300 bg-amber-50 rounded-2xl px-4 py-3 text-center">
+            <span className="text-xs font-bold text-amber-800">تنويه: </span>
+            <span className="text-xs sm:text-sm font-bold text-amber-950">
+              خصم عمولات البنك تكون من الربح 3%
+            </span>
           </div>
         </div>
       )}

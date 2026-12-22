@@ -2040,7 +2040,7 @@ export const firestoreApi = {
 
   async listIncoming(requestedWsId: number | null): Promise<{ transactions: IncomingTransaction[] }> {
     const actor = await getCurrentActorDoc();
-    assertPerm(actor, ['view.incoming', 'view.profits', 'view.reports']);
+    assertPerm(actor, ['view.incoming', 'view.profits', 'view.reports', 'view.magdy_statement']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const rows = await fetchRawIncoming(wsId);
     rows.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
@@ -2736,7 +2736,7 @@ export const firestoreApi = {
 
   async listOutgoing(requestedWsId: number | null): Promise<{ transactions: OutgoingTransaction[] }> {
     const actor = await getCurrentActorDoc();
-    assertPerm(actor, ['view.outgoing', 'view.reports']);
+    assertPerm(actor, ['view.outgoing', 'view.reports', 'view.magdy_statement']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const rows = await fetchRawOutgoing(wsId);
     rows.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
@@ -4234,8 +4234,42 @@ export const firestoreApi = {
       'op.outgoing.create',
       'op.profit.collect',
       'view.reports',
+      'view.magdy_statement',
     ]);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const hasBalanceAccess =
+      actor.isSuperAdmin ||
+      actor.permissions.some((p) =>
+        [
+          'view.wallets',
+          'view.reconciliation',
+          'fin.reversal.create',
+          'fin.adjustment.approve',
+          'op.incoming.create',
+          'op.outgoing.create',
+          'op.profit.collect',
+          'view.reports',
+        ].includes(p)
+      );
+    if (!hasBalanceAccess) {
+      const rawWallets = await fetchRawWallets(wsId);
+      return {
+        wallets: rawWallets.map((w) => ({
+          ...w,
+          totalIncomingPiasters: 0,
+          totalOutgoingPiasters: 0,
+          totalOutgoingBankFeesPiasters: 0,
+          totalOutgoingBankFeesFromBalancePiasters: 0,
+          totalOutgoingBankFeesFromProfitPiasters: 0,
+          totalAdjustmentsPiasters: 0,
+          bookBalancePiasters: 0,
+          grossProfitDuePiasters: 0,
+          totalProfitDuePiasters: 0,
+          netBalanceAfterProfitPiasters: 0,
+          collectedProfitPiasters: 0,
+        })),
+      };
+    }
     const [rawWallets, inc, out, adj, cols] = await Promise.all([
       fetchRawWallets(wsId),
       fetchRawIncoming(wsId),

@@ -123,6 +123,11 @@ const PAGE_ORDER: NavTarget['page'][] = [
 
 const VALID_PERM_SET = new Set<string>(ALL_PERMISSION_KEYS);
 
+function isMagdyOnlyUser(u: AuthUser | null | undefined): boolean {
+  if (!u || u.isSuperAdmin || u.isBranchOwner) return false;
+  return u.permissions.length > 0 && u.permissions.every((p) => p === 'view.magdy_statement');
+}
+
 function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
   switch (page) {
     case 'dashboard':
@@ -156,9 +161,13 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
     case 'reports':
       return userHasPermission(u, 'view.reports');
     case 'magdy_statement':
-      return userHasPermission(u, 'view.incoming') || userHasPermission(u, 'view.outgoing');
+      return (
+        userHasPermission(u, 'view.magdy_statement') ||
+        userHasPermission(u, 'view.incoming') ||
+        userHasPermission(u, 'view.outgoing')
+      );
     case 'notebook':
-      return true;
+      return !isMagdyOnlyUser(u);
     case 'supervisors':
       return (u.isSuperAdmin && u.accountScope === 'shared_main') || Boolean(u.isBranchOwner);
     case 'audit':
@@ -334,11 +343,15 @@ export default function App() {
     try {
       const tasks: Promise<void>[] = [];
 
-      tasks.push(
-        api.getSettings().then((r) => setSettings(r.settings)).catch(() => {})
-      );
+      const magdyOnly = isMagdyOnlyUser(activeUser);
+      if (!magdyOnly) {
+        tasks.push(
+          api.getSettings().then((r) => setSettings(r.settings)).catch(() => {})
+        );
+      }
 
       const canFetchDashboard = userHasPermission(activeUser, 'view.dashboard');
+      const canFetchMagdy = userHasPermission(activeUser, 'view.magdy_statement');
       const canFetchWallets =
         userHasPermission(activeUser, 'view.wallets') ||
         userHasPermission(activeUser, 'view.reconciliation') ||
@@ -347,12 +360,17 @@ export default function App() {
         userHasPermission(activeUser, 'op.incoming.create') ||
         userHasPermission(activeUser, 'op.outgoing.create') ||
         userHasPermission(activeUser, 'op.profit.collect') ||
-        userHasPermission(activeUser, 'view.reports');
+        userHasPermission(activeUser, 'view.reports') ||
+        canFetchMagdy;
       const canFetchIncoming =
         userHasPermission(activeUser, 'view.incoming') ||
         userHasPermission(activeUser, 'view.profits') ||
-        userHasPermission(activeUser, 'view.reports');
-      const canFetchOutgoing = userHasPermission(activeUser, 'view.outgoing') || userHasPermission(activeUser, 'view.reports');
+        userHasPermission(activeUser, 'view.reports') ||
+        canFetchMagdy;
+      const canFetchOutgoing =
+        userHasPermission(activeUser, 'view.outgoing') ||
+        userHasPermission(activeUser, 'view.reports') ||
+        canFetchMagdy;
       const canFetchProfits =
         userHasPermission(activeUser, 'view.profits') ||
         userHasPermission(activeUser, 'view.reports') ||
@@ -742,6 +760,7 @@ export default function App() {
   const currentPageAllowed = isPageVisibleForUser(user, nav.page);
   const currentTitle = currentPageAllowed ? navItems.find((n) => n.page === nav.page)?.label || 'تحويلات' : 'تحويلات';
 
+  const magdyOnly = isMagdyOnlyUser(user);
   const canAddIncoming = userHasPermission(user, 'op.incoming.create');
   const canAddOutgoing = userHasPermission(user, 'op.outgoing.create');
   const canCollectProfit = userHasPermission(user, 'op.profit.collect');
@@ -771,8 +790,8 @@ export default function App() {
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <div className="text-lg font-bold text-slate-900 leading-tight">تحويلات</div>
-              <div className="text-xs text-slate-500">الإدارة المحاسبية</div>
+              <div className="text-lg font-bold text-slate-900 leading-tight">{magdyOnly ? 'بيان مجدي' : 'تحويلات'}</div>
+              <div className="text-xs text-slate-500">{magdyOnly ? 'عرض وتصدير فقط' : 'الإدارة المحاسبية'}</div>
             </div>
           </div>
 
@@ -808,27 +827,29 @@ export default function App() {
           </nav>
 
           <div className="p-4 border-t border-slate-200 space-y-3">
-            <button
-              type="button"
-              onClick={() => setShowProfileModal(true)}
-              title="تعديل الاسم الشخصي وكلمة المرور"
-              className="w-full text-right text-xs rounded-lg px-2.5 py-2 border border-transparent hover:border-slate-200 hover:bg-slate-50 transition-colors cursor-pointer group"
-            >
-              <div className="font-bold text-slate-900 flex items-center justify-between gap-2">
-                <span className="truncate">{displayName}</span>
-                <Pencil className="w-3 h-3 text-slate-400 group-hover:text-slate-700 shrink-0" />
-              </div>
-              <div className="text-slate-500 mt-0.5 truncate">
-                <span className="font-mono-num">{user.username}</span> ·{' '}
-                {user.isSuperAdmin
-                  ? 'المدير العام'
-                  : user.isBranchOwner
-                  ? 'حساب فرعي مستقل'
-                  : visibleNavItems.length === 0
-                  ? 'لا توجد أقسام متاحة'
-                  : `${visibleNavItems.length} أقسام متاحة`}
-              </div>
-            </button>
+            {!magdyOnly && (
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(true)}
+                title="تعديل الاسم الشخصي وكلمة المرور"
+                className="w-full text-right text-xs rounded-lg px-2.5 py-2 border border-transparent hover:border-slate-200 hover:bg-slate-50 transition-colors cursor-pointer group"
+              >
+                <div className="font-bold text-slate-900 flex items-center justify-between gap-2">
+                  <span className="truncate">{displayName}</span>
+                  <Pencil className="w-3 h-3 text-slate-400 group-hover:text-slate-700 shrink-0" />
+                </div>
+                <div className="text-slate-500 mt-0.5 truncate">
+                  <span className="font-mono-num">{user.username}</span> ·{' '}
+                  {user.isSuperAdmin
+                    ? 'المدير العام'
+                    : user.isBranchOwner
+                    ? 'حساب فرعي مستقل'
+                    : visibleNavItems.length === 0
+                    ? 'لا توجد أقسام متاحة'
+                    : `${visibleNavItems.length} أقسام متاحة`}
+                </div>
+              </button>
+            )}
             <PWAInstallButton />
             <button
               onClick={handleLogout}
@@ -846,7 +867,7 @@ export default function App() {
             <div className="fixed inset-0 bg-slate-900/50" onClick={() => setMobileMenuOpen(false)} />
             <div className="relative w-72 bg-white h-full flex flex-col z-10 shadow-xl">
               <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-                <span className="text-lg font-bold text-slate-900">تحويلات</span>
+                <span className="text-lg font-bold text-slate-900">{magdyOnly ? 'بيان مجدي' : 'تحويلات'}</span>
                 <button onClick={() => setMobileMenuOpen(false)} className="p-1.5 text-slate-500">
                   <X className="w-5 h-5" />
                 </button>
@@ -913,16 +934,18 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowGlobalSearch(true)}
-                className="px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                title="بحث سريع في جميع العمليات والمحافظ والعملاء"
-                aria-label="بحث سريع"
-              >
-                <Search className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">بحث سريع</span>
-              </button>
+              {!magdyOnly && (
+                <button
+                  type="button"
+                  onClick={() => setShowGlobalSearch(true)}
+                  className="px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  title="بحث سريع في جميع العمليات والمحافظ والعملاء"
+                  aria-label="بحث سريع"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">بحث سريع</span>
+                </button>
+              )}
               {canAddIncoming && (
                 <button
                   onClick={() => setShowNewIncoming(true)}
@@ -954,70 +977,20 @@ export default function App() {
           </header>
 
           <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-5">
-            {/* Top Executive User Identity Bar */}
-            <section
-              aria-label="حساب المستخدم الحالي"
-              className="relative overflow-hidden rounded-2xl bg-gradient-to-l from-slate-950 via-slate-900 to-slate-800 border border-slate-800 px-4 sm:px-7 py-4 sm:py-5 text-white shadow-sm"
-            >
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-l from-transparent via-amber-400/75 to-transparent"
-              />
-              <div className="relative flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-5">
-                <button
-                  type="button"
-                  onClick={() => setShowProfileModal(true)}
-                  title="اضغط لتعديل الاسم الشخصي وكلمة المرور"
-                  className="group flex items-center gap-3.5 sm:gap-4 min-w-[200px] sm:min-w-0 flex-1 text-right rounded-xl -m-1.5 p-1.5 hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 transition-colors cursor-pointer"
-                >
-                  <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-amber-400/15 border border-amber-300/35 group-hover:bg-amber-400/20 group-hover:border-amber-300/60 text-amber-200 font-display font-extrabold text-xl sm:text-2xl flex items-center justify-center shrink-0 transition-colors">
-                    {monogram}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[11px] sm:text-xs font-medium text-amber-200/90 leading-snug truncate">
-                      {roleLabel}
-                    </div>
-                    <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 mt-0.5">
-                      <span className="font-display text-2xl sm:text-3xl lg:text-[34px] font-black text-white leading-tight truncate">
-                        {displayName}
-                      </span>
-                      <Pencil className="w-4 h-4 text-slate-400 group-hover:text-amber-300 transition-colors shrink-0" />
-                    </div>
-                    <div className="text-[11px] sm:text-xs text-slate-400 group-hover:text-slate-300 transition-colors mt-0.5 truncate">
-                      <span className="font-mono-num">@{user.username}</span> · اضغط لتعديل الاسم وكلمة المرور
-                    </div>
-                  </div>
-                </button>
-
-                <div className="flex items-center gap-2 shrink-0 mr-auto">
-                  {canViewProfitTotals && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isPageVisibleForUser(user, 'profits')) {
-                          navigateTo({ page: 'profits', tab: 'ledger' });
-                        }
-                      }}
-                      className={`min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border font-mono-num text-sm sm:text-base font-extrabold whitespace-nowrap shrink-0 transition-colors ${
-                        isPageVisibleForUser(user, 'profits') ? 'cursor-pointer hover:bg-amber-400/20' : 'cursor-default'
-                      } ${
-                        summary.uncollectedProfitPiasters < 0
-                          ? 'bg-rose-500/15 border-rose-400/35 text-rose-200'
-                          : 'bg-amber-400/10 border-amber-300/30 text-emerald-300'
-                      }`}
-                    >
-                      {formatPiasters(summary.uncollectedProfitPiasters)}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setShowLoginLogsModal(true)}
-                    className="min-h-[44px] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-slate-100 bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
-                  >
-                    <History className="w-4 h-4 text-amber-300 shrink-0" />
-                    <span>سجلات الدخول</span>
-                  </button>
+            {/* Top Executive Header Bar */}
+            {magdyOnly ? (
+              <section
+                aria-label="بيان مجدي"
+                className="relative overflow-hidden rounded-2xl bg-gradient-to-l from-slate-950 via-slate-900 to-slate-800 border border-slate-800 px-5 sm:px-7 py-4 sm:py-5 text-white shadow-sm"
+              >
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-l from-transparent via-amber-400/75 to-transparent"
+                />
+                <div className="relative flex items-center justify-between gap-4">
+                  <h2 className="font-display text-2xl sm:text-3xl font-black text-white leading-tight">
+                    بيان مجدي
+                  </h2>
                   <button
                     type="button"
                     onClick={handleLogout}
@@ -1028,8 +1001,84 @@ export default function App() {
                     <LogOut className="w-[18px] h-[18px]" />
                   </button>
                 </div>
-              </div>
-            </section>
+              </section>
+            ) : (
+              <section
+                aria-label="حساب المستخدم الحالي"
+                className="relative overflow-hidden rounded-2xl bg-gradient-to-l from-slate-950 via-slate-900 to-slate-800 border border-slate-800 px-4 sm:px-7 py-4 sm:py-5 text-white shadow-sm"
+              >
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-l from-transparent via-amber-400/75 to-transparent"
+                />
+                <div className="relative flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-5">
+                  <button
+                    type="button"
+                    onClick={() => setShowProfileModal(true)}
+                    title="اضغط لتعديل الاسم الشخصي وكلمة المرور"
+                    className="group flex items-center gap-3.5 sm:gap-4 min-w-[200px] sm:min-w-0 flex-1 text-right rounded-xl -m-1.5 p-1.5 hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 transition-colors cursor-pointer"
+                  >
+                    <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-amber-400/15 border border-amber-300/35 group-hover:bg-amber-400/20 group-hover:border-amber-300/60 text-amber-200 font-display font-extrabold text-xl sm:text-2xl flex items-center justify-center shrink-0 transition-colors">
+                      {monogram}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] sm:text-xs font-medium text-amber-200/90 leading-snug truncate">
+                        {roleLabel}
+                      </div>
+                      <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 mt-0.5">
+                        <span className="font-display text-2xl sm:text-3xl lg:text-[34px] font-black text-white leading-tight truncate">
+                          {displayName}
+                        </span>
+                        <Pencil className="w-4 h-4 text-slate-400 group-hover:text-amber-300 transition-colors shrink-0" />
+                      </div>
+                      <div className="text-[11px] sm:text-xs text-slate-400 group-hover:text-slate-300 transition-colors mt-0.5 truncate">
+                        <span className="font-mono-num">@{user.username}</span> · اضغط لتعديل الاسم وكلمة المرور
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-2 shrink-0 mr-auto">
+                    {canViewProfitTotals && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isPageVisibleForUser(user, 'profits')) {
+                            navigateTo({ page: 'profits', tab: 'ledger' });
+                          }
+                        }}
+                        className={`min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border font-mono-num text-sm sm:text-base font-extrabold whitespace-nowrap shrink-0 transition-colors ${
+                          isPageVisibleForUser(user, 'profits') ? 'cursor-pointer hover:bg-amber-400/20' : 'cursor-default'
+                        } ${
+                          summary.uncollectedProfitPiasters < 0
+                            ? 'bg-rose-500/15 border-rose-400/35 text-rose-200'
+                            : 'bg-amber-400/10 border-amber-300/30 text-emerald-300'
+                        }`}
+                      >
+                        {formatPiasters(summary.uncollectedProfitPiasters)}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowLoginLogsModal(true)}
+                      className="min-h-[44px] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-slate-100 bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
+                    >
+                      <History className="w-4 h-4 text-amber-300 shrink-0" />
+                      <span>سجلات الدخول</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      title="تسجيل الخروج"
+                      aria-label="تسجيل الخروج"
+                      className="min-w-[44px] min-h-[44px] p-2.5 text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-600 border border-rose-400/30 hover:border-rose-500 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                    >
+                      <LogOut className="w-[18px] h-[18px]" />
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
 
             {inspectedBranch && (
               <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-3 text-sm">
@@ -1337,6 +1386,66 @@ export default function App() {
           {printReport.pages && printReport.pages.length > 0 ? (
             printReport.pages.map((page, pageIdx) => {
               const isLast = pageIdx === printReport.pages!.length - 1;
+              if (page.minimalBoxes && page.minimalBoxes.length > 0) {
+                return (
+                  <div
+                    key={pageIdx}
+                    className={`min-h-[220mm] flex flex-col items-center justify-center p-8 gap-6 ${
+                      isLast ? '' : 'print-page-break'
+                    }`}
+                  >
+                    <div className="w-full max-w-xl flex flex-col gap-5">
+                      {page.minimalBoxes.map((box, bi) => {
+                        if (box.isNotice) {
+                          return (
+                            <div
+                              key={bi}
+                              className="border-2 border-amber-300 bg-amber-50/70 rounded-2xl px-8 py-6 text-center print-avoid-break"
+                            >
+                              <div className="text-sm font-bold text-amber-800 mb-1.5">
+                                {box.label}
+                              </div>
+                              {box.subtext && (
+                                <div className="text-lg font-bold text-amber-950 leading-relaxed">
+                                  {box.subtext}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        }
+                        const toneClass =
+                          box.tone === 'rose'
+                            ? 'border-rose-300 bg-rose-50/50 text-rose-700'
+                            : box.tone === 'emerald'
+                            ? 'border-emerald-300 bg-emerald-50/50 text-emerald-700'
+                            : box.tone === 'indigo'
+                            ? 'border-indigo-300 bg-indigo-50/50 text-indigo-800'
+                            : 'border-slate-300 bg-slate-50/50 text-slate-900';
+                        return (
+                          <div
+                            key={bi}
+                            className={`border-2 rounded-3xl px-10 py-9 text-center print-avoid-break ${toneClass}`}
+                          >
+                            <div className="text-xl font-bold text-slate-800 mb-3 leading-snug">
+                              {box.label}
+                            </div>
+                            {box.value && (
+                              <div className="text-5xl font-extrabold font-mono-num">
+                                {box.value}
+                              </div>
+                            )}
+                            {box.subtext && (
+                              <div className="text-xs font-medium text-slate-600 mt-3 font-mono-num">
+                                {box.subtext}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              }
               if (page.minimalCenter) {
                 const toneClass =
                   page.minimalCenter.tone === 'rose'

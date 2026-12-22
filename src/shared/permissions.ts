@@ -8,6 +8,7 @@ export type PermissionKey =
   | 'view.wallets'
   | 'view.reconciliation'
   | 'view.reports'
+  | 'view.magdy_statement'
   | 'view.audit'
   | 'op.incoming.create'
   | 'op.incoming.approve'
@@ -47,6 +48,7 @@ export const PERMISSIONS: PermissionDef[] = [
   { key: 'view.wallets', label: 'مشاهدة المحافظ والحسابات وأرصدتها', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.reconciliation', label: 'مشاهدة المطابقة والتسويات', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.reports', label: 'مشاهدة التقارير والتصدير', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
+  { key: 'view.magdy_statement', label: 'مشاهدة وتصدير بيان مجدي فقط (دون تعديل)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.audit', label: 'مشاهدة سجل التدقيق', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
 
   // 2. صلاحيات العمليات
@@ -86,6 +88,12 @@ export interface RoleTemplate {
 }
 
 export const ROLE_TEMPLATES: RoleTemplate[] = [
+  {
+    id: 'magdy_statement_only',
+    label: 'مشرف بيان مجدي فقط',
+    description: 'اطلاع وتصدير صفحة بيان مجدي فقط دون تعديل ودون عرض اسم المدير العام أو أي إحصائيات أخرى.',
+    permissions: ['view.magdy_statement'],
+  },
   {
     id: 'view_only',
     label: 'مشرف عرض فقط',
@@ -195,6 +203,7 @@ export type SectionId =
   | 'wallets'
   | 'reconciliation'
   | 'reports'
+  | 'magdy_statement'
   | 'audit';
 
 export interface SectionAccessDef {
@@ -271,6 +280,14 @@ export const SECTION_ACCESS_CONFIG: SectionAccessDef[] = [
     description: 'عرض وطباعة وتصدير التقارير إلى Excel وPDF',
     supportsEdit: false,
     viewPerms: ['view.reports'],
+    editPerms: [],
+  },
+  {
+    id: 'magdy_statement',
+    label: 'بيان مجدي',
+    description: 'الاطلاع على تفاصيل بيان مجدي والتصدير والطباعة فقط دون أي تعديل (يظهر وحده دون اسم المدير أو الإحصائيات)',
+    supportsEdit: false,
+    viewPerms: ['view.magdy_statement'],
     editPerms: [],
   },
   {

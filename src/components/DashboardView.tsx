@@ -136,6 +136,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     updateExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const getCashBoxLabel = (boxName: string) => {
+    const clean = boxName.trim();
+    const stripped = clean.replace(/^(توفير|أرباح|ارباح)\s+/, '').trim();
+    return stripped ? `توفير نقدي ${stripped}` : `توفير نقدي ${clean}`;
+  };
+
   const savingsStats = useMemo(() => {
     const perBox = new Map<
       number,
@@ -144,6 +150,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         appBalance: number;
         cashBalance: number;
         monthDeposits: number;
+        monthAppDeposits: number;
         deductedFromProfit: number;
         movementCount: number;
       }
@@ -154,6 +161,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         appBalance: 0,
         cashBalance: 0,
         monthDeposits: 0,
+        monthAppDeposits: 0,
         deductedFromProfit: 0,
         movementCount: 0,
       });
@@ -162,6 +170,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let totalAppBalance = 0;
     let totalCashBalance = 0;
     let totalMonthDeposits = 0;
+    let totalMonthAppDeposits = 0;
     let totalDeductedFromProfit = 0;
 
     for (const m of savingsMovements) {
@@ -172,16 +181,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           appBalance: 0,
           cashBalance: 0,
           monthDeposits: 0,
+          monthAppDeposits: 0,
           deductedFromProfit: 0,
           movementCount: 0,
         };
         perBox.set(m.boxId, entry);
       }
       const signed = m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters;
+      const isCashBucket = m.sourceType === 'cash' && !m.deductFromProfit;
       entry.balance += signed;
       entry.movementCount += 1;
       totalBalance += signed;
-      if (m.sourceType === 'cash' && !m.deductFromProfit) {
+      if (isCashBucket) {
         entry.cashBalance += signed;
         totalCashBalance += signed;
       } else {
@@ -191,6 +202,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       if (m.type === 'deposit' && (m.movementDateCairo || '').slice(0, 7) === currentMonthKey) {
         entry.monthDeposits += m.amountPiasters;
         totalMonthDeposits += m.amountPiasters;
+        if (!isCashBucket) {
+          entry.monthAppDeposits += m.amountPiasters;
+          totalMonthAppDeposits += m.amountPiasters;
+        }
       }
       if (m.deductFromProfit) {
         entry.deductedFromProfit += signed;
@@ -200,6 +215,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     const activeBoxes = savingsBoxes.filter((b) => b.isActive);
     const displayedBoxes = activeBoxes.length > 0 ? activeBoxes : savingsBoxes;
+    const cashBoxes = savingsBoxes.filter((b) => (perBox.get(b.id)?.cashBalance ?? 0) !== 0);
 
     const findMatch = (keywords: string[], excludeIds: Set<number>) =>
       displayedBoxes.find((b) => !excludeIds.has(b.id) && keywords.some((k) => b.name.includes(k))) ||
@@ -228,11 +244,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       perBox,
       activeBoxes,
       displayedBoxes,
+      cashBoxes,
       quickBoxes,
       totalBalance,
       totalAppBalance,
       totalCashBalance,
       totalMonthDeposits,
+      totalMonthAppDeposits,
       totalDeductedFromProfit,
     };
   }, [savingsBoxes, savingsMovements, currentMonthKey]);
@@ -717,11 +735,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ? [
           {
             id: 'savings-total',
-            title: 'إجمالي صناديق التوفير',
-            value: formatPiasters(savingsStats.totalBalance),
+            title: 'إجمالي توفير البرنامج',
+            value: formatPiasters(savingsStats.totalAppBalance),
             sub:
               savingsStats.activeBoxes.length > 0
-                ? `${savingsStats.activeBoxes.length} صندوق نشط · هذا الشهر: ${formatPiasters(savingsStats.totalMonthDeposits)}`
+                ? `${savingsStats.activeBoxes.length} صندوق نشط · هذا الشهر: ${formatPiasters(savingsStats.totalMonthAppDeposits)}`
                 : 'عرض وإدارة صناديق التوفير',
             accent: 'text-emerald-700',
             icon: PiggyBank,
@@ -740,11 +758,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Quick Top Strip: Savings Boxes (ثريا & نبيل) */}
+      {/* Quick Top Strip: Program Savings Boxes (ثريا & نبيل) */}
       {canViewSavings && savingsStats.quickBoxes.length > 0 && (
         <div className="grid grid-cols-2 gap-2.5">
           {savingsStats.quickBoxes.map((box, idx) => {
-            const boxBalance = savingsStats.perBox.get(box.id)?.balance ?? 0;
+            const boxAppBalance = savingsStats.perBox.get(box.id)?.appBalance ?? 0;
             const isFirst = idx === 0;
             const colorClass = isFirst
               ? 'bg-emerald-100 border-emerald-300 text-emerald-950 hover:bg-emerald-200/70'
@@ -764,7 +782,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <span className="truncate">{box.name}</span>
                   </div>
                   <div className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate ${valueColor}`}>
-                    {formatPiasters(boxBalance)}
+                    {formatPiasters(boxAppBalance)}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Quick Top Strip: Independent Cash Savings Boxes (منفصلة عن البرنامج) */}
+      {canViewSavings && savingsStats.cashBoxes.length > 0 && (
+        <div className={`grid gap-2.5 ${savingsStats.cashBoxes.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+          {savingsStats.cashBoxes.map((box) => {
+            const boxCashBalance = savingsStats.perBox.get(box.id)?.cashBalance ?? 0;
+            return (
+              <button
+                key={`quick-cash-${box.id}`}
+                type="button"
+                onClick={() => onNavigate({ page: 'savings' })}
+                className="border rounded-xl px-3.5 py-2.5 text-right transition-colors cursor-pointer bg-teal-50 border-teal-300 text-teal-950 hover:bg-teal-100/80 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold truncate opacity-90 flex items-center gap-1.5">
+                    <Banknote className="w-3.5 h-3.5 shrink-0 text-teal-700" />
+                    <span className="truncate">{getCashBoxLabel(box.name)}</span>
+                  </div>
+                  <div className="text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate text-teal-800">
+                    {formatPiasters(boxCashBalance)}
                   </div>
                 </div>
               </button>
@@ -1258,9 +1303,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {savingsStats.displayedBoxes.length > 0 && (
                 <>
                   <div className="text-xs text-slate-600">
-                    الإجمالي:{' '}
+                    إجمالي البرنامج:{' '}
                     <strong className="font-mono-num text-emerald-700">
-                      {formatPiasters(savingsStats.totalBalance)}
+                      {formatPiasters(savingsStats.totalAppBalance)}
                     </strong>
                   </div>
                   <button
@@ -1316,12 +1361,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   appBalance: 0,
                   cashBalance: 0,
                   monthDeposits: 0,
+                  monthAppDeposits: 0,
                   deductedFromProfit: 0,
                   movementCount: 0,
                 };
                 const hasTarget = box.targetAmountPiasters > 0;
                 const progressPct = hasTarget
-                  ? Math.min(100, Math.max(0, Math.round((st.balance / box.targetAmountPiasters) * 100)))
+                  ? Math.min(100, Math.max(0, Math.round((st.appBalance / box.targetAmountPiasters) * 100)))
                   : 0;
                 const autoMode = box.autoMode || (box.autoPercentThousandths > 0 ? 'percent' : 'none');
                 const autoEnabled = autoMode !== 'none' && (box.autoEnabled !== undefined ? box.autoEnabled : true);
@@ -1371,7 +1417,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <div className="text-xl font-bold font-mono-num text-emerald-700">
-                          {formatPiasters(st.balance)}
+                          {formatPiasters(st.appBalance)}
                         </div>
                         <ChevronDown
                           className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
@@ -1411,12 +1457,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 {formatPiasters(st.appBalance)}
                               </strong>
                             </span>
-                            <span>
-                              نقدي:{' '}
-                              <strong className="font-mono-num text-teal-700">
-                                {formatPiasters(st.cashBalance)}
-                              </strong>
-                            </span>
                             {st.deductedFromProfit !== 0 && (
                               <span>
                                 من الربح:{' '}
@@ -1428,7 +1468,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             <span>
                               هذا الشهر:{' '}
                               <strong className="font-mono-num text-indigo-700">
-                                {formatPiasters(st.monthDeposits)}
+                                {formatPiasters(st.monthAppDeposits)}
                               </strong>
                             </span>
                             <span className="font-mono-num text-slate-500">{st.movementCount} حركة</span>
@@ -1455,6 +1495,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {savingsStats.cashBoxes.length > 0 && (
+            <div className="px-4 pb-4 pt-2 border-t border-teal-100 bg-teal-50/40 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-teal-950 flex items-center gap-1.5">
+                  <Banknote className="w-4 h-4 text-teal-700" />
+                  <span>صندوق التوفير النقدي (منفصل بالكامل عن البرنامج)</span>
+                </span>
+                <span className="font-mono-num font-bold text-teal-800">
+                  {formatPiasters(savingsStats.totalCashBalance)}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {savingsStats.cashBoxes.map((box) => (
+                  <button
+                    key={`dash-cash-${box.id}`}
+                    type="button"
+                    onClick={() => onNavigate({ page: 'savings' })}
+                    className="text-right rounded-lg bg-white border border-teal-200 hover:border-teal-400 px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <span className="text-xs font-semibold text-teal-950 truncate">
+                      {getCashBoxLabel(box.name)}
+                    </span>
+                    <span className="text-sm font-bold font-mono-num text-teal-800 shrink-0">
+                      {formatPiasters(savingsStats.perBox.get(box.id)?.cashBalance ?? 0)}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
