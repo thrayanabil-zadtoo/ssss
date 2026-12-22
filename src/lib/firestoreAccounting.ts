@@ -21,12 +21,14 @@ import {
   query,
   runTransaction,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
   type DocumentData,
   type DocumentReference,
   type DocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import { cleanWalletNumberInput } from '../shared/limits.ts';
 import { calculatePercentageProfit, getCairoNow } from '../shared/money.ts';
@@ -526,13 +528,53 @@ async function fetchRawWallets(workspaceId: number): Promise<any[]> {
   }
 }
 
+const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+const idempotencyInFlight = new Map<string, Promise<any>>();
+const idempotencyRecent = new Map<string, { value: any; expiresAt: number }>();
+
+async function runWithIdempotency<T>(rawKey: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const key = (rawKey || '').trim();
+  if (!key) return fn();
+  const now = Date.now();
+  for (const [k, v] of idempotencyRecent) {
+    if (v.expiresAt <= now) idempotencyRecent.delete(k);
+  }
+  const cached = idempotencyRecent.get(key);
+  if (cached) return cached.value as T;
+  const inflight = idempotencyInFlight.get(key);
+  if (inflight) return inflight as Promise<T>;
+  const promise = fn()
+    .then((result) => {
+      idempotencyRecent.set(key, { value: result, expiresAt: Date.now() + IDEMPOTENCY_TTL_MS });
+      return result;
+    })
+    .finally(() => {
+      idempotencyInFlight.delete(key);
+    });
+  idempotencyInFlight.set(key, promise);
+  return promise;
+}
+
+async function fetchAllDocsByIdDesc(path: string, pageSize = 500, maxPages = 20): Promise<DocumentData[]> {
+  const all: DocumentData[] = [];
+  const colRef = collection(db, path);
+  let cursor: DocumentSnapshot<DocumentData> | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    const snap: QuerySnapshot<DocumentData> = cursor
+      ? await getDocs(query(colRef, orderBy('id', 'desc'), startAfter(cursor), limit(pageSize)))
+      : await getDocs(query(colRef, orderBy('id', 'desc'), limit(pageSize)));
+    for (const d of snap.docs) all.push(d.data());
+    if (snap.docs.length < pageSize) break;
+    cursor = snap.docs[snap.docs.length - 1] ?? null;
+  }
+  return all;
+}
+
 async function fetchRawIncoming(workspaceId: number): Promise<IncomingTransaction[]> {
   const path = `workspaces/${wsDocId(workspaceId)}/incomingTransactions`;
   try {
-    const q = query(collection(db, path), orderBy('id', 'desc'), limit(500));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data() as any;
+    const docs = await fetchAllDocsByIdDesc(path, 500);
+    return docs.map((data: any) => {
       return {
         ...data,
         entryKind: data.entryKind === 'reversal' ? 'reversal' : 'normal',
@@ -549,10 +591,8 @@ async function fetchRawIncoming(workspaceId: number): Promise<IncomingTransactio
 async function fetchRawOutgoing(workspaceId: number): Promise<OutgoingTransaction[]> {
   const path = `workspaces/${wsDocId(workspaceId)}/outgoingTransactions`;
   try {
-    const q = query(collection(db, path), orderBy('id', 'desc'), limit(500));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data() as any;
+    const docs = await fetchAllDocsByIdDesc(path, 500);
+    return docs.map((data: any) => {
       return {
         ...data,
         entryKind: data.entryKind === 'reversal' ? 'reversal' : 'normal',
@@ -570,9 +610,8 @@ async function fetchRawOutgoing(workspaceId: number): Promise<OutgoingTransactio
 async function fetchRawCollections(workspaceId: number): Promise<ProfitCollection[]> {
   const path = `workspaces/${wsDocId(workspaceId)}/profitCollections`;
   try {
-    const q = query(collection(db, path), orderBy('id', 'desc'), limit(500));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as ProfitCollection);
+    const docs = await fetchAllDocsByIdDesc(path, 500);
+    return docs.map((d) => d as ProfitCollection);
   } catch (err) {
     throwWrapped(err, OperationType.LIST, path);
   }
@@ -592,10 +631,8 @@ async function fetchRawSavingsBoxes(workspaceId: number): Promise<SavingsBox[]> 
 async function fetchRawSavingsMovements(workspaceId: number): Promise<SavingsMovement[]> {
   const path = `workspaces/${wsDocId(workspaceId)}/savingsMovements`;
   try {
-    const q = query(collection(db, path), orderBy('id', 'desc'), limit(1000));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data() as any;
+    const docs = await fetchAllDocsByIdDesc(path, 1000, 10);
+    return docs.map((data: any) => {
       return {
         ...data,
         id: Number(data.id),
@@ -925,6 +962,7 @@ async function applyAutoSavingsForApprovedOutgoing(
             .filter(
               (m) =>
                 m.boxId === box.id &&
+                m.deductFromProfit &&
                 (m.entryKind === 'auto_deposit' || m.entryKind === 'retroactive' || m.entryKind === 'reversal')
             )
             .reduce((a, m) => a + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters), 0)
@@ -1092,6 +1130,7 @@ async function syncLinkedSavingsForEditedOutgoing(
             (om) =>
               om.id !== m.id &&
               om.boxId === box.id &&
+              om.deductFromProfit &&
               (om.entryKind === 'auto_deposit' || om.entryKind === 'retroactive' || om.entryKind === 'reversal')
           )
           .reduce((a, om) => a + (om.type === 'deposit' ? om.amountPiasters : -om.amountPiasters), 0)
@@ -1393,9 +1432,8 @@ function assertCanManageSavings(actor: RawUserDoc): void {
 async function fetchRawAdjustments(workspaceId: number): Promise<ReconciliationAdjustment[]> {
   const path = `workspaces/${wsDocId(workspaceId)}/reconciliationAdjustments`;
   try {
-    const q = query(collection(db, path), orderBy('id', 'desc'), limit(300));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as ReconciliationAdjustment);
+    const docs = await fetchAllDocsByIdDesc(path, 300);
+    return docs.map((d) => d as ReconciliationAdjustment);
   } catch (err) {
     throwWrapped(err, OperationType.LIST, path);
   }
@@ -2072,6 +2110,9 @@ export const firestoreApi = {
     const actor = await getCurrentActorDoc();
     assertPerm(actor, ['op.incoming.create']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
+    return runWithIdempotency(
+      body.idempotencyKey ? `inc:${wsId}:${body.idempotencyKey}` : undefined,
+      async () => {
     if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
       throw new BusinessError('مبلغ الوارد يجب أن يكون أكبر من صفر');
     }
@@ -2216,6 +2257,8 @@ export const firestoreApi = {
     } catch (err) {
       throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/incomingTransactions`);
     }
+      }
+    );
   },
 
   async updateIncomingPending(
@@ -2766,7 +2809,9 @@ export const firestoreApi = {
     assertPerm(actor, ['op.outgoing.create']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const wsKey = wsDocId(wsId);
-
+    return runWithIdempotency(
+      body.idempotencyKey ? `out:${wsId}:${body.idempotencyKey}` : undefined,
+      async () => {
     if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
       throw new BusinessError('مبلغ التحويل الصادر يجب أن يكون أكبر من صفر');
     }
@@ -2889,6 +2934,8 @@ export const firestoreApi = {
     } catch (err) {
       throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/outgoingTransactions`);
     }
+      }
+    );
   },
 
   async approveOutgoing(requestedWsId: number | null, id: number): Promise<{ transaction: OutgoingTransaction }> {
