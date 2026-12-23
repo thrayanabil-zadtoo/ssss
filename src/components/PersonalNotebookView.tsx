@@ -40,8 +40,12 @@ import {
   type PersonalTableRow,
 } from '../lib/personalNotes.ts';
 import { formatPiasters, getCairoNow } from '../shared/money.ts';
+import { userHasPermission } from '../shared/permissions_client.ts';
+import type { AuthUser } from '../shared/types.ts';
 
 interface PersonalNotebookViewProps {
+  user?: AuthUser;
+  previewMode?: boolean;
   onPrintReport?: (report: PrintableReportData) => void;
 }
 
@@ -58,9 +62,14 @@ function createEmptyRow(defaultDate: string): PersonalTableRow {
   };
 }
 
-export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPrintReport }) => {
+export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({
+  user,
+  previewMode = false,
+  onPrintReport,
+}) => {
+  const canManage = !previewMode && (!user || userHasPermission(user, 'op.notebook.manage'));
   const [notes, setNotes] = useState<PersonalNote[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!previewMode);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
@@ -94,6 +103,16 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
   }, []);
 
   const loadNotes = useCallback(async () => {
+    if (previewMode) {
+      setNotes([]);
+      setSelectedId(null);
+      setDraft(null);
+      latestDraftRef.current = null;
+      setAmountInputs({});
+      setLoading(false);
+      setLoadError(null);
+      return;
+    }
     setLoading(true);
     setLoadError(null);
     try {
@@ -110,12 +129,12 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
     } finally {
       setLoading(false);
     }
-  }, [selectedId, syncAmountInputsForNote]);
+  }, [previewMode, selectedId, syncAmountInputsForNote]);
 
   useEffect(() => {
     void loadNotes();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [previewMode, user?.id]);
 
   useEffect(() => {
     if (shouldFocusNewRowRef.current && lastRowLabelRef.current) {
@@ -133,6 +152,7 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
   }, []);
 
   const persistDraft = useCallback(async (target: PersonalNote) => {
+    if (!canManage) return;
     if (autoSaveTimerRef.current !== null) {
       window.clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
@@ -166,6 +186,7 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
 
   const scheduleDraftUpdate = useCallback(
     (next: PersonalNote) => {
+      if (!canManage) return;
       const stamped: PersonalNote = { ...next, updatedAtMs: Date.now() };
       latestDraftRef.current = stamped;
       setDraft(stamped);
@@ -208,6 +229,7 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
   };
 
   const handleCreateNew = async (kind: PersonalNoteKind) => {
+    if (!canManage) return;
     await flushPendingSaveIfNeeded();
     const now = getCairoNow();
     const newNote: PersonalNote = {
@@ -233,6 +255,7 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
   };
 
   const handleDeleteNote = async (noteId: string) => {
+    if (!canManage) return;
     if (autoSaveTimerRef.current !== null) {
       window.clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
@@ -260,7 +283,7 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
   };
 
   const handleTogglePin = () => {
-    if (!draft) return;
+    if (!draft || !canManage) return;
     const next = { ...draft, isPinned: !draft.isPinned, updatedAtMs: Date.now() };
     latestDraftRef.current = next;
     setDraft(next);
@@ -429,25 +452,52 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleCreateNew('text')}
-              className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
-            >
-              <FileText className="w-4 h-4 text-sky-600" />
-              <span>ملف نصي جديد</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCreateNew('table')}
-              className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
-            >
-              <Table2 className="w-4 h-4" />
-              <span>جدول مصروفات جديد</span>
-            </button>
-          </div>
+          {canManage && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCreateNew('text')}
+                className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <FileText className="w-4 h-4 text-sky-600" />
+                <span>ملف نصي جديد</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCreateNew('table')}
+                className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Table2 className="w-4 h-4" />
+                <span>جدول مصروفات جديد</span>
+              </button>
+            </div>
+          )}
         </div>
+
+        {previewMode && (
+          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-950 leading-relaxed flex items-start gap-2">
+            <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <span>
+              <strong>معاينة معزولة بالكامل:</strong> تظهر مفكرة هذا المشرف فارغة هنا ولا تُعرض مفكرتك الأساسية أبداً. هذه المفكرة خاصة بهذا المشرف فقط وليس لها علاقة بالمشرفين الآخرين أو المدير العام.
+            </span>
+          </div>
+        )}
+
+        {!previewMode && user && !user.isSuperAdmin && (
+          <div className="rounded-xl bg-teal-50/70 border border-teal-200 px-3.5 py-2 text-xs text-teal-900 leading-relaxed flex items-center gap-2">
+            <Lock className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+            <span>
+              <strong>ملاحظة:</strong> هذه المفكرة خاصة بك وحدك وليس لها علاقة بالمشرفين الآخرين أو المدير العام، ولا يمكن لأي شخص غيرك الاطلاع على محتواها أو تعديله.
+            </span>
+          </div>
+        )}
+
+        {!previewMode && !canManage && (
+          <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2 text-xs text-slate-700 flex items-center gap-2">
+            <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <span>صلاحية «مفكرتي» مفعلة للمشاهدة فقط حالياً — يمكنك التواصل مع المدير لتفعيل صلاحية الإضافة والتعديل.</span>
+          </div>
+        )}
 
         {/* Summary Strip */}
         <div className="grid grid-cols-3 gap-2.5 pt-1">
@@ -597,29 +647,37 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
                 <NotebookPen className="w-7 h-7" />
               </div>
               <div className="space-y-1 max-w-md">
-                <h3 className="text-base font-bold text-slate-900">ابدأ مفكرتك الخاصة</h3>
+                <h3 className="text-base font-bold text-slate-900">
+                  {previewMode ? 'مفكرة المشرف فارغة ومعزولة تماماً' : 'ابدأ مفكرتك الخاصة'}
+                </h3>
                 <p className="text-xs sm:text-sm text-slate-500">
-                  يمكنك إنشاء ملفات نصية للملاحظات الحرة، أو جداول مثل الإكسل لتسجيل مصروفاتك الخاصة وجمعها تلقائياً مع إمكانية التصدير إلى Excel.
+                  {previewMode
+                    ? user && userHasPermission(user, 'op.notebook.manage')
+                      ? 'عندما يسجل هذا المشرف الدخول بحسابه سيتمكن من إنشاء ملاحظات نصية وجداول مصروفات خاصة به وحده دون رؤية أي بيانات من مفكرة المدير العام أو المشرفين الآخرين.'
+                      : 'مفكرة هذا المشرف معزولة تماماً وفارغة؛ حالياً لديه صلاحية مشاهدة فقط دون إضافة أو تعديل.'
+                    : 'يمكنك إنشاء ملفات نصية للملاحظات الحرة، أو جداول مثل الإكسل لتسجيل مصروفاتك الخاصة وجمعها تلقائياً مع إمكانية التصدير إلى Excel.'}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => void handleCreateNew('text')}
-                  className="px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl flex items-center gap-2 cursor-pointer"
-                >
-                  <FileText className="w-4 h-4 text-sky-600" />
-                  ملف نصي جديد
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleCreateNew('table')}
-                  className="px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-xl flex items-center gap-2 cursor-pointer"
-                >
-                  <Table2 className="w-4 h-4" />
-                  جدول مصروفات جديد
-                </button>
-              </div>
+              {canManage && (
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateNew('text')}
+                    className="px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4 text-sky-600" />
+                    ملف نصي جديد
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateNew('table')}
+                    className="px-4 py-2.5 text-xs sm:text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-xl flex items-center gap-2 cursor-pointer"
+                  >
+                    <Table2 className="w-4 h-4" />
+                    جدول مصروفات جديد
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <>
@@ -644,6 +702,7 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
                     <input
                       type="text"
                       value={draft.title}
+                      readOnly={!canManage}
                       maxLength={MAX_NOTE_TITLE}
                       onChange={(e) => scheduleDraftUpdate({ ...draft, title: e.target.value })}
                       placeholder={draft.kind === 'table' ? 'اسم الجدول...' : 'عنوان الملاحظة...'}
@@ -654,29 +713,33 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void persistDraft(draft)}
-                      disabled={saveState === 'saving'}
-                      className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>حفظ</span>
-                    </button>
+                    {canManage && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void persistDraft(draft)}
+                          disabled={saveState === 'saving'}
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>حفظ</span>
+                        </button>
 
-                    <button
-                      type="button"
-                      onClick={handleTogglePin}
-                      title={draft.isPinned ? 'إلغاء التثبيت' : 'تثبيت بالأعلى'}
-                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border flex items-center gap-1 cursor-pointer ${
-                        draft.isPinned
-                          ? 'bg-amber-50 border-amber-300 text-amber-800'
-                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <Pin className="w-3.5 h-3.5" />
-                      <span>{draft.isPinned ? 'مثبّت' : 'تثبيت'}</span>
-                    </button>
+                        <button
+                          type="button"
+                          onClick={handleTogglePin}
+                          title={draft.isPinned ? 'إلغاء التثبيت' : 'تثبيت بالأعلى'}
+                          className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border flex items-center gap-1 cursor-pointer ${
+                            draft.isPinned
+                              ? 'bg-amber-50 border-amber-300 text-amber-800'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Pin className="w-3.5 h-3.5" />
+                          <span>{draft.isPinned ? 'مثبّت' : 'تثبيت'}</span>
+                        </button>
+                      </>
+                    )}
 
                     {draft.kind === 'text' ? (
                       <>
@@ -719,35 +782,36 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
                       </button>
                     )}
 
-                    {confirmDeleteId === draft.id ? (
-                      <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                    {canManage &&
+                      (confirmDeleteId === draft.id ? (
+                        <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                          <button
+                            type="button"
+                            disabled={deleting}
+                            onClick={() => void handleDeleteNote(draft.id)}
+                            className="text-xs font-bold text-rose-700 hover:text-rose-900 cursor-pointer disabled:opacity-60"
+                          >
+                            {deleting ? 'جارٍ الحذف...' : 'تأكيد الحذف'}
+                          </button>
+                          <span className="text-rose-200">|</span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      ) : (
                         <button
                           type="button"
-                          disabled={deleting}
-                          onClick={() => void handleDeleteNote(draft.id)}
-                          className="text-xs font-bold text-rose-700 hover:text-rose-900 cursor-pointer disabled:opacity-60"
+                          onClick={() => setConfirmDeleteId(draft.id)}
+                          className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 flex items-center gap-1 cursor-pointer"
                         >
-                          {deleting ? 'جارٍ الحذف...' : 'تأكيد الحذف'}
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>حذف</span>
                         </button>
-                        <span className="text-rose-200">|</span>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
-                        >
-                          إلغاء
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(draft.id)}
-                        className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>حذف</span>
-                      </button>
-                    )}
+                      ))}
                   </div>
 
                   <div>{renderSaveIndicator()}</div>
@@ -765,6 +829,7 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
                 <div className="flex-1 flex flex-col p-4 gap-2">
                   <textarea
                     value={draft.content}
+                    readOnly={!canManage}
                     maxLength={MAX_NOTE_CONTENT}
                     onChange={(e) => scheduleDraftUpdate({ ...draft, content: e.target.value })}
                     placeholder="اكتب ملاحظاتك، أفكارك، قوائمك أو أي نص تريده هنا... يتم الحفظ تلقائياً."
@@ -841,6 +906,7 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
                                     <input
                                       type="date"
                                       value={row.date}
+                                      readOnly={!canManage}
                                       maxLength={MAX_ROW_DATE}
                                       onChange={(e) => handleUpdateRow(row.id, { date: e.target.value })}
                                       className="w-full px-2 py-2 text-xs font-mono-num bg-transparent focus:outline-none focus:bg-white"
@@ -851,6 +917,7 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
                                       ref={isLast ? lastRowLabelRef : undefined}
                                       type="text"
                                       value={row.label}
+                                      readOnly={!canManage}
                                       maxLength={MAX_ROW_LABEL}
                                       onChange={(e) => handleUpdateRow(row.id, { label: e.target.value })}
                                       placeholder="مثال: فاتورة كهرباء، مشتريات..."
@@ -862,10 +929,11 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
                                       type="text"
                                       inputMode="decimal"
                                       dir="ltr"
+                                      readOnly={!canManage}
                                       value={amountInputs[row.id] ?? piastersToEditableString(row.amountPiasters)}
                                       onChange={(e) => handleRowAmountChange(row.id, e.target.value)}
                                       onKeyDown={(e) => {
-                                        if (e.key === 'Enter' && isLast && draft.rows.length < MAX_TABLE_ROWS) {
+                                        if (canManage && e.key === 'Enter' && isLast && draft.rows.length < MAX_TABLE_ROWS) {
                                           e.preventDefault();
                                           handleAddRow();
                                         }
@@ -878,10 +946,11 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
                                     <input
                                       type="text"
                                       value={row.note}
+                                      readOnly={!canManage}
                                       maxLength={MAX_ROW_NOTE}
                                       onChange={(e) => handleUpdateRow(row.id, { note: e.target.value })}
                                       onKeyDown={(e) => {
-                                        if (e.key === 'Enter' && isLast && draft.rows.length < MAX_TABLE_ROWS) {
+                                        if (canManage && e.key === 'Enter' && isLast && draft.rows.length < MAX_TABLE_ROWS) {
                                           e.preventDefault();
                                           handleAddRow();
                                         }
@@ -891,14 +960,16 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
                                     />
                                   </td>
                                   <td className="px-1.5 py-1.5 text-center">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteRow(row.id)}
-                                      title="حذف الصف"
-                                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
+                                    {canManage && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteRow(row.id)}
+                                        title="حذف الصف"
+                                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
                                   </td>
                                 </tr>
                               );
@@ -924,15 +995,19 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({ onPr
 
                   {/* Table Footer Controls */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      disabled={draft.rows.length >= MAX_TABLE_ROWS}
-                      onClick={handleAddRow}
-                      className="px-4 py-2 text-xs sm:text-sm font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-300 disabled:opacity-50 rounded-xl flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>إضافة صف جديد</span>
-                    </button>
+                    {canManage ? (
+                      <button
+                        type="button"
+                        disabled={draft.rows.length >= MAX_TABLE_ROWS}
+                        onClick={handleAddRow}
+                        className="px-4 py-2 text-xs sm:text-sm font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-300 disabled:opacity-50 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>إضافة صف جديد</span>
+                      </button>
+                    ) : (
+                      <span className="text-xs text-slate-500">عرض فقط</span>
+                    )}
 
                     <div className="text-[11px] text-slate-500 flex items-center gap-3">
                       <span className="font-mono-num">

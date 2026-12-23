@@ -1,8 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Pencil, Plus, Printer, Search } from 'lucide-react';
+import { Download, Link2, Pencil, Plus, Printer, Search, Unlink, X } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
 import { isLimitChannel, resolveTxLimitWalletNumber } from '../shared/limits.ts';
 import { formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
+import {
+  getLinkGroupsStorageKey,
+  readStoredLinkGroups,
+  resolveOutgoingLinkGroups,
+  type OutgoingLinkGroup,
+  type ResolvedLinkGroup,
+} from '../shared/outgoingLinkGroups.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
   BANK_FEE_SOURCE_LABELS,
@@ -47,6 +54,23 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
   const [page, setPage] = useState(1);
   const [selectedTx, setSelectedTx] = useState<OutgoingTransaction | null>(null);
   const [selectedTxMode, setSelectedTxMode] = useState<'view' | 'editBankFee' | 'editLimitWallet'>('view');
+  const [manualGroups, setManualGroups] = useState<OutgoingLinkGroup[]>(() => readStoredLinkGroups(user.workspaceId));
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [groupLabelInput, setGroupLabelInput] = useState('');
+
+  useEffect(() => {
+    setManualGroups(readStoredLinkGroups(user.workspaceId));
+    setSelectedIds([]);
+  }, [user.workspaceId]);
+
+  const persistManualGroups = (next: OutgoingLinkGroup[]) => {
+    setManualGroups(next);
+    try {
+      window.localStorage.setItem(getLinkGroupsStorageKey(user.workspaceId), JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
 
   const walletsById = useMemo(() => {
     const m = new Map<number, WalletRecord>();
@@ -144,6 +168,69 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const pagedRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  const txById = useMemo(() => {
+    const m = new Map<number, OutgoingTransaction>();
+    for (const t of transactions) m.set(t.id, t);
+    return m;
+  }, [transactions]);
+
+  const resolvedLinkGroups = useMemo<ResolvedLinkGroup[]>(
+    () => resolveOutgoingLinkGroups(transactions, manualGroups),
+    [transactions, manualGroups]
+  );
+
+  const txGroupInfoMap = useMemo(() => {
+    const m = new Map<number, { label: string; groupIndex: number; source: 'manual' | 'auto' }>();
+    resolvedLinkGroups.forEach((g, idx) => {
+      g.txs.forEach((t) => m.set(t.id, { label: g.label, groupIndex: idx + 1, source: g.source }));
+    });
+    return m;
+  }, [resolvedLinkGroups]);
+
+  const selectedTxs = useMemo(
+    () => selectedIds.map((id) => txById.get(id)).filter((t): t is OutgoingTransaction => Boolean(t)),
+    [selectedIds, txById]
+  );
+
+  const selectedTotalAmount = useMemo(
+    () => selectedTxs.reduce((acc, t) => acc + t.amountPiasters, 0),
+    [selectedTxs]
+  );
+
+  const toggleSelectTx = (id: number) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleLinkSelected = () => {
+    if (selectedTxs.length < 2) return;
+    const uniqueRecipients = Array.from(
+      new Set(selectedTxs.map((t) => `${t.recipientName || ''}${t.recipientPhone ? ` (${t.recipientPhone})` : ''}`).filter(Boolean))
+    );
+    const defaultLabel = uniqueRecipients.length === 1 ? uniqueRecipients[0] : `مجموعة ${manualGroups.length + 1} (${selectedTxs.length} تحويلات)`;
+    const label = groupLabelInput.trim() || defaultLabel;
+    const newId = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const selectedSet = new Set(selectedTxs.map((t) => t.id));
+    // Remove newly linked transactions from older manual groups so each transfer belongs to one clean group
+    const cleaned = manualGroups
+      .map((g) => ({ ...g, txIds: g.txIds.filter((id) => !selectedSet.has(id)) }))
+      .filter((g) => g.txIds.length >= 2);
+    persistManualGroups([
+      ...cleaned,
+      {
+        id: newId,
+        label,
+        txIds: selectedTxs.map((t) => t.id),
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    setSelectedIds([]);
+    setGroupLabelInput('');
+  };
+
+  const handleUnlinkGroup = (groupId: string) => {
+    persistManualGroups(manualGroups.filter((g) => g.id !== groupId));
+  };
 
   const canCreate = userHasPermission(user, 'op.outgoing.create');
   const canEditApproved = userHasPermission(user, 'op.outgoing.approve') || userHasPermission(user, 'fin.tx.correct');
@@ -322,11 +409,61 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
         </div>
       </div>
 
+      {selectedIds.length > 0 && (
+        <div className="bg-indigo-50 border-2 border-indigo-300 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center gap-1.5 text-sm font-bold text-indigo-950">
+              <Link2 className="w-4 h-4 text-indigo-700" />
+              <span>تم تحديد {selectedIds.length} تحويل</span>
+            </div>
+            <div className="text-xs sm:text-sm font-mono-num font-bold text-rose-700 bg-white border border-indigo-200 rounded-lg px-2.5 py-1">
+              المجموع: {formatPiasters(selectedTotalAmount)}
+            </div>
+            {selectedIds.length < 2 && (
+              <span className="text-xs text-indigo-800">اختر تحويلاً واحداً أو أكثر إضافياً لربطها كمجموعة</span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedIds.length >= 2 && (
+              <>
+                <input
+                  type="text"
+                  value={groupLabelInput}
+                  onChange={(e) => setGroupLabelInput(e.target.value)}
+                  placeholder="وصف اختياري (مثل: اسم أو رقم المستلم)"
+                  className="px-3 py-1.5 text-xs bg-white border border-indigo-300 rounded-lg min-w-[200px] focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                />
+                <button
+                  type="button"
+                  onClick={handleLinkSelected}
+                  className="px-3.5 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>ربط المحدد كمجموعة</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedIds([]);
+                setGroupLabelInput('');
+              }}
+              className="px-2.5 py-1.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>إلغاء التحديد</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs sm:text-sm">
             <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
               <tr>
+                <th className="text-center font-medium px-2.5 py-3 w-10" title="تحديد لربط التحويلات معاً">ربط</th>
                 <th className="text-right font-medium px-3 py-3">رقم العملية</th>
                 <th className="text-right font-medium px-3 py-3">التاريخ والوقت</th>
                 <th className="text-right font-medium px-3 py-3">المستلم</th>
@@ -344,7 +481,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {pagedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="px-4 py-12 text-center text-slate-500">
+                  <td colSpan={13} className="px-4 py-12 text-center text-slate-500">
                     لا توجد تحويلات صادرة مطابقة للبحث الحالي.
                   </td>
                 </tr>
@@ -355,6 +492,8 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                   const mainDeducted = t.amountPiasters + (feeSource === 'balance' ? fee : 0);
                   const editable = canEditRow(t);
                   const resolvedWallet = resolveTxLimitWalletNumber(t, walletsById);
+                  const isChecked = selectedIds.includes(t.id);
+                  const groupInfo = txGroupInfoMap.get(t.id);
                   return (
                     <tr
                       key={t.id}
@@ -362,9 +501,34 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                         setSelectedTxMode('view');
                         setSelectedTx(t);
                       }}
-                      className={`hover:bg-slate-50 cursor-pointer transition-colors ${t.entryKind === 'reversal' ? 'bg-amber-50/40' : ''}`}
+                      className={`hover:bg-slate-50 cursor-pointer transition-colors ${
+                        isChecked ? 'bg-indigo-50/60' : groupInfo ? 'bg-teal-50/25' : t.entryKind === 'reversal' ? 'bg-amber-50/40' : ''
+                      }`}
                     >
-                      <td className="px-3 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">{t.txCode}</td>
+                      <td
+                        className="px-2.5 py-3 text-center"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSelectTx(t.id);
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => {}}
+                          aria-label={`تحديد العملية ${t.txCode} للربط`}
+                          className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-3 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
+                        <div>{t.txCode}</div>
+                        {groupInfo && (
+                          <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-sans font-bold">
+                            <Link2 className="w-2.5 h-2.5" />
+                            <span>مجموعة {groupInfo.groupIndex}</span>
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{t.txDateCairo}</td>
                       <td className="px-3 py-3 font-medium text-slate-900">{t.recipientName}</td>
                       <td className="px-3 py-3 font-mono-num text-xs text-slate-600">{t.recipientPhone || '—'}</td>
@@ -446,7 +610,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
             </tbody>
             <tfoot className="bg-slate-50 border-t border-slate-200 font-bold text-xs sm:text-sm">
               <tr>
-                <td colSpan={4} className="px-3 py-3 text-slate-800">
+                <td colSpan={5} className="px-3 py-3 text-slate-800">
                   الإجمالي للنتائج الظاهرة ({filtered.length} تحويل)
                 </td>
                 <td className="px-3 py-3 font-mono-num text-rose-700">{formatPiasters(filteredApprovedTotal)}</td>
@@ -471,6 +635,105 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                 التالي
               </button>
             </div>
+          </div>
+        )}
+      </div>
+
+      {/* Separate Combined Totals Section for Linked Outgoing Transfers */}
+      <div className="bg-white border-2 border-indigo-200 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+              <Link2 className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                مجموع التحويلات الصادرة المرتبطة (لنفس الرقم / مقسّمة على عدة محافظ)
+              </h3>
+              <p className="text-xs text-slate-500">
+                يظهر كل ربط ومجموعه منفصلاً هنا لتوضيح المبلغ الكامل المرسل لنفس المستلم عبر أكثر من محفظة
+              </p>
+            </div>
+          </div>
+          {resolvedLinkGroups.length > 0 && (
+            <span className="text-xs font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-lg">
+              {resolvedLinkGroups.length} {resolvedLinkGroups.length === 1 ? 'مجموعة' : 'مجموعات'}
+            </span>
+          )}
+        </div>
+
+        {resolvedLinkGroups.length === 0 ? (
+          <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 px-4 py-6 text-center text-xs sm:text-sm text-slate-600">
+            لا توجد تحويلات مرتبطة بعد. حدّد <strong>تحويلين أو 3 تحويلات</strong> من عمود «ربط» في الجدول أعلاه ثم اضغط{' '}
+            <strong>«ربط المحدد كمجموعة»</strong> ليظهر مجموعها منفصلاً هنا.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3">
+            {resolvedLinkGroups.map((group, idx) => (
+              <div
+                key={group.id}
+                className="border border-indigo-200 bg-indigo-50/40 rounded-xl p-3 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-bold text-white bg-indigo-600 px-2 py-0.5 rounded-md">
+                      {idx + 1}
+                    </span>
+                    <span className="text-xs sm:text-sm font-bold text-indigo-950 truncate">{group.label}</span>
+                    <span className="text-[11px] font-medium text-indigo-800 bg-white border border-indigo-200 px-2 py-0.5 rounded-md">
+                      {group.txs.length} عمليات
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-sm sm:text-base font-extrabold font-mono-num text-rose-700">
+                      {formatPiasters(group.totalAmountPiasters)}
+                    </span>
+                    {group.source === 'manual' && (
+                      <button
+                        type="button"
+                        onClick={() => handleUnlinkGroup(group.id)}
+                        title="إلغاء الربط"
+                        className="p-1.5 text-rose-600 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg cursor-pointer"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {group.txs.map((t) => {
+                    const rw = resolveTxLimitWalletNumber(t, walletsById);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTxMode('view');
+                          setSelectedTx(t);
+                        }}
+                        className="px-2 py-1 text-[11px] bg-white hover:bg-slate-50 border border-indigo-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span className="font-mono-num font-bold text-slate-800">{t.txCode}</span>
+                        <span className="font-mono-num font-semibold text-rose-700">
+                          {formatPiasters(t.amountPiasters)}
+                        </span>
+                        {rw.source !== 'none' && (
+                          <span dir="ltr" className="font-mono-num text-slate-500">
+                            ({rw.display})
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                {group.totalBankFeesPiasters > 0 && (
+                  <div className="text-[11px] font-mono-num text-amber-800">
+                    عمولات البنك: {formatPiasters(group.totalBankFeesPiasters)}
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
         )}
       </div>

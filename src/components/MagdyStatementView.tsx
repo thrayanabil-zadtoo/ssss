@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -8,6 +8,7 @@ import {
   Copy,
   FileDown,
   FileSpreadsheet,
+  Link2,
   Printer,
   Search,
   Wallet,
@@ -15,6 +16,12 @@ import {
 import * as XLSX from 'xlsx';
 import { exportToExcel, type PrintableReportData, type PrintableReportPage } from '../lib/exportUtils.ts';
 import { formatPiasters, getCairoNow } from '../shared/money.ts';
+import {
+  getLinkGroupsStorageKey,
+  readStoredLinkGroups,
+  resolveOutgoingLinkGroups,
+  type OutgoingLinkGroup,
+} from '../shared/outgoingLinkGroups.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
   CHANNEL_LABELS,
@@ -75,6 +82,21 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [copiedIncoming, setCopiedIncoming] = useState(false);
   const [copiedOutgoing, setCopiedOutgoing] = useState(false);
+  const [manualLinkGroups, setManualLinkGroups] = useState<OutgoingLinkGroup[]>(() =>
+    readStoredLinkGroups(user.workspaceId)
+  );
+
+  useEffect(() => {
+    setManualLinkGroups(readStoredLinkGroups(user.workspaceId));
+    const storageKey = getLinkGroupsStorageKey(user.workspaceId);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === storageKey) {
+        setManualLinkGroups(readStoredLinkGroups(user.workspaceId));
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [user.workspaceId]);
 
   const copyTextSafe = async (text: string): Promise<boolean> => {
     try {
@@ -199,6 +221,41 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [outgoing, canViewOutgoing, yearFilter, monthFilter, walletFilter, dateFrom, dateTo, normalizedQuery]);
 
+  const outgoingDropdownItems = useMemo(() => {
+    const groups = resolveOutgoingLinkGroups(filteredOutgoing, manualLinkGroups);
+    const groupedTxIds = new Set<number>();
+    for (const g of groups) {
+      for (const t of g.txs) groupedTxIds.add(t.id);
+    }
+
+    type Item =
+      | { kind: 'group'; key: string; sortDate: string; sortId: number; group: (typeof groups)[number] }
+      | { kind: 'tx'; key: string; sortDate: string; sortId: number; tx: OutgoingTransaction };
+
+    const items: Item[] = [];
+    for (const g of groups) {
+      const latest = g.txs[g.txs.length - 1];
+      items.push({
+        kind: 'group',
+        key: `grp:${g.id}`,
+        sortDate: latest?.txDateCairo || '',
+        sortId: latest?.id || 0,
+        group: g,
+      });
+    }
+    for (const tx of filteredOutgoing) {
+      if (groupedTxIds.has(tx.id)) continue;
+      items.push({
+        kind: 'tx',
+        key: `tx:${tx.id}`,
+        sortDate: tx.txDateCairo,
+        sortId: tx.id,
+        tx,
+      });
+    }
+    return items.sort((a, b) => (b.sortDate !== a.sortDate ? b.sortDate.localeCompare(a.sortDate) : b.sortId - a.sortId));
+  }, [filteredOutgoing, manualLinkGroups]);
+
   const stats = useMemo(() => {
     const totalIncomingPiasters = filteredIncoming.reduce((a, t) => a + t.amountPiasters, 0);
     const incomingCount = filteredIncoming.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
@@ -207,8 +264,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     const outgoingCount = filteredOutgoing.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
     const differencePiasters = totalIncomingPiasters - totalOutgoingPiasters;
     const profit3PercentPiasters = Math.round((totalIncomingPiasters * 3) / 100);
-    const outgoingProfit3PercentPiasters = Math.round((totalOutgoingPiasters * 3) / 100);
-    const remainingAfterProfitPiasters = differencePiasters - profit3PercentPiasters;
     const totalIncomingBankFeesPiasters = filteredIncoming.reduce(
       (a, t) => a + Number(t.bankFeePiasters || 0),
       0
@@ -218,6 +273,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       0
     );
     const totalBankFeesPiasters = totalIncomingBankFeesPiasters + totalOutgoingBankFeesPiasters;
+    const remainingAfterProfitPiasters = differencePiasters - profit3PercentPiasters - totalBankFeesPiasters;
 
     return {
       totalIncomingPiasters,
@@ -226,13 +282,10 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       outgoingCount,
       differencePiasters,
       profit3PercentPiasters,
-      outgoingProfit3PercentPiasters,
       remainingAfterProfitPiasters,
       totalBankFeesPiasters,
     };
   }, [filteredIncoming, filteredOutgoing]);
-
-  const calcProfit3Piasters = (amountPiasters: number) => Math.round((amountPiasters * 3) / 100);
 
   const hasActiveFilter =
     yearFilter !== 'all' ||
@@ -292,7 +345,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       t.limitWalletNumber || t.walletName,
       CHANNEL_LABELS[t.channel],
       formatPiasters(t.amountPiasters),
-      formatPiasters(calcProfit3Piasters(t.amountPiasters)),
       formatTxNotesWithStatus(t.notes, t.entryKind, t.hasReversal) || '—',
     ]);
 
@@ -301,16 +353,21 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       'بيان مجدي',
       periodSubtitle,
       '──────────────',
-      ...(canViewIncoming ? [`الوارد (${stats.incomingCount} عملية): ${formatPiasters(stats.totalIncomingPiasters)}`] : []),
+      ...(canViewIncoming
+        ? [
+            `الوارد (${stats.incomingCount} عملية): ${formatPiasters(stats.totalIncomingPiasters)}`,
+            `الربح من الوارد (3%): ${formatPiasters(stats.profit3PercentPiasters)}`,
+          ]
+        : []),
       ...(canViewOutgoing
         ? [`الصادر (${stats.outgoingCount} عملية): ${formatPiasters(stats.totalOutgoingPiasters)}`]
         : []),
       ...(canViewIncoming && canViewOutgoing
         ? [
             `المبلغ المتبقي (الفرق): ${formatPiasters(stats.differencePiasters)}`,
-            `المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم): ${formatPiasters(stats.remainingAfterProfitPiasters)} (متاح للإرسال)`,
+            `المبلغ المتبقي بعد خصم الربح (3%) وعمولات البنك: ${formatPiasters(stats.remainingAfterProfitPiasters)} (متاح للإرسال — قبل عمولات البنك للتحويلات القادمة)`,
             `الربح المخصوم (3%): ${formatPiasters(stats.profit3PercentPiasters)}`,
-            'تنويه: خصم عمولات البنك تكون من الربح 3%',
+            `تنبيه: عمولات البنك وقدرها ${formatPiasters(stats.totalBankFeesPiasters)} تم خصمها من مبلغ الوارد الأساسي`,
             `عمولات البنك حتى الآن: ${formatPiasters(stats.totalBankFeesPiasters)}`,
           ]
         : []),
@@ -327,6 +384,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       periodSubtitle,
       `عدد العمليات المعتمدة: ${stats.incomingCount}`,
       `إجمالي الوارد: ${formatPiasters(stats.totalIncomingPiasters)}`,
+      `الربح من الوارد (3%): ${formatPiasters(stats.profit3PercentPiasters)}`,
       '──────────────',
       ...(filteredIncoming.length === 0
         ? ['لا توجد عمليات وارد مطابقة حالياً']
@@ -350,7 +408,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       periodSubtitle,
       `عدد التحويلات المعتمدة: ${stats.outgoingCount}`,
       `إجمالي الصادر: ${formatPiasters(stats.totalOutgoingPiasters)}`,
-      `نسبة الربح (3% من الصادر): ${formatPiasters(stats.outgoingProfit3PercentPiasters)}`,
+      'سيتم خصم العمولات البنكية مع كل عملية صادر حسب تعرفة البنك، وتُخصم من قيمة الوارد (المبلغ الأساسي).',
       '──────────────',
       ...(filteredOutgoing.length === 0
         ? ['لا توجد عمليات صادر مطابقة حالياً']
@@ -358,7 +416,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
             const noteStr = formatTxNotesWithStatus(t.notes, t.entryKind, t.hasReversal);
             return [
               `${i + 1}) ${t.txCode} | ${t.txDateCairo} | ${t.recipientName || t.recipientPhone || '—'}`,
-              `   المبلغ: ${formatPiasters(t.amountPiasters)} | الربح (3%): ${formatPiasters(calcProfit3Piasters(t.amountPiasters))} | ${CHANNEL_LABELS[t.channel]} | ${t.limitWalletNumber || t.walletName}${noteStr ? ` | ${noteStr}` : ''}`,
+              `   المبلغ: ${formatPiasters(t.amountPiasters)} | ${CHANNEL_LABELS[t.channel]} | ${t.limitWalletNumber || t.walletName}${noteStr ? ` | ${noteStr}` : ''}`,
             ].join('\n');
           })),
     ];
@@ -391,7 +449,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     exportToExcel(
       'الصادر',
       `بيان_مجدي_الصادر_${getCairoNow().cairoDate}`,
-      ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة', 'رقم المحفظة', 'القناة', 'المبلغ (ج.م)', 'الربح 3% (ج.م)', 'الحالة / ملاحظات'],
+      ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة', 'رقم المحفظة', 'القناة', 'المبلغ (ج.م)', 'الحالة / ملاحظات'],
       filteredOutgoing.map((t) => [
         t.txCode,
         t.txDateCairo,
@@ -401,7 +459,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
         t.limitWalletNumber || '',
         CHANNEL_LABELS[t.channel],
         Number((t.amountPiasters / 100).toFixed(2)),
-        Number((calcProfit3Piasters(t.amountPiasters) / 100).toFixed(2)),
         formatTxNotesWithStatus(t.notes, t.entryKind, t.hasReversal),
       ])
     );
@@ -415,6 +472,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       generatedAt: getCairoNow().cairoDisplay,
       summaryPairs: [
         { label: 'إجمالي الوارد', value: formatPiasters(stats.totalIncomingPiasters) },
+        { label: 'الربح من الوارد (3%)', value: formatPiasters(stats.profit3PercentPiasters) },
         { label: 'عدد العمليات المعتمدة', value: String(stats.incomingCount) },
       ],
       headers: ['رقم العملية', 'التاريخ', 'المرسل', 'الهاتف', 'المحفظة / الرقم', 'القناة', 'المبلغ', 'ملاحظات'],
@@ -430,10 +488,9 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       generatedAt: getCairoNow().cairoDisplay,
       summaryPairs: [
         { label: 'إجمالي الصادر', value: formatPiasters(stats.totalOutgoingPiasters) },
-        { label: 'الربح (3% من الصادر)', value: formatPiasters(stats.outgoingProfit3PercentPiasters) },
         { label: 'عدد التحويلات المعتمدة', value: String(stats.outgoingCount) },
       ],
-      headers: ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة / الرقم', 'القناة', 'المبلغ', 'الربح (3%)', 'ملاحظات'],
+      headers: ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة / الرقم', 'القناة', 'المبلغ', 'ملاحظات'],
       rows: buildOutgoingRows(),
     });
   };
@@ -451,6 +508,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
         pageLabel: canViewOutgoing ? 'صفحة 1 من 3' : 'صفحة 1 من 1',
         summaryPairs: [
           { label: 'إجمالي الوارد', value: formatPiasters(stats.totalIncomingPiasters) },
+          { label: 'الربح من الوارد (3%)', value: formatPiasters(stats.profit3PercentPiasters) },
           { label: 'عدد العمليات المعتمدة', value: String(stats.incomingCount) },
         ],
         headers: ['رقم العملية', 'التاريخ', 'المرسل', 'الهاتف', 'المحفظة / الرقم', 'القناة', 'المبلغ', 'ملاحظات'],
@@ -467,10 +525,9 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
         pageLabel: canViewIncoming ? 'صفحة 2 من 3' : 'صفحة 1 من 1',
         summaryPairs: [
           { label: 'إجمالي الصادر', value: formatPiasters(stats.totalOutgoingPiasters) },
-          { label: 'الربح (3% من الصادر)', value: formatPiasters(stats.outgoingProfit3PercentPiasters) },
           { label: 'عدد التحويلات المعتمدة', value: String(stats.outgoingCount) },
         ],
-        headers: ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة / الرقم', 'القناة', 'المبلغ', 'الربح (3%)', 'ملاحظات'],
+        headers: ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة / الرقم', 'القناة', 'المبلغ', 'ملاحظات'],
         rows: buildOutgoingRows(),
         emptyMessage: 'لا توجد عمليات صادر مطابقة للفلاتر الحالية',
       });
@@ -487,15 +544,15 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
             tone: stats.differencePiasters < 0 ? 'rose' : 'emerald',
           },
           {
-            label: 'المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم)',
+            label: 'المبلغ المتبقي بعد خصم الربح (3%) وعمولات البنك',
             value: formatPiasters(stats.remainingAfterProfitPiasters),
             highlightText: 'متاح للإرسال',
-            subtext: `الربح المخصوم (3%): ${formatPiasters(stats.profit3PercentPiasters)}`,
+            subtext: `الربح المخصوم (3%): ${formatPiasters(stats.profit3PercentPiasters)} · عمولات البنك السابقة: ${formatPiasters(stats.totalBankFeesPiasters)} · غير شامل عمولات التحويلات القادمة`,
             tone: stats.remainingAfterProfitPiasters < 0 ? 'rose' : 'indigo',
           },
           {
-            label: 'تنويه',
-            subtext: 'خصم عمولات البنك تكون من الربح 3%',
+            label: 'تنبيه',
+            subtext: `عمولات البنك وقدرها ${formatPiasters(stats.totalBankFeesPiasters)} تم خصمها من مبلغ الوارد الأساسي`,
             value: `عمولات البنك حتى الآن: ${formatPiasters(stats.totalBankFeesPiasters)}`,
             tone: 'amber',
             isNotice: true,
@@ -523,13 +580,18 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       [`تاريخ التصدير: ${getCairoNow().cairoDisplay}`],
       [],
       ['البند', 'عدد العمليات', 'الإجمالي (ج.م)'],
-      ...(canViewIncoming ? [['الوارد', stats.incomingCount, Number((stats.totalIncomingPiasters / 100).toFixed(2))]] : []),
+      ...(canViewIncoming
+        ? [
+            ['الوارد', stats.incomingCount, Number((stats.totalIncomingPiasters / 100).toFixed(2))],
+            ['الربح من الوارد (3%)', '', Number((stats.profit3PercentPiasters / 100).toFixed(2))],
+          ]
+        : []),
       ...(canViewOutgoing ? [['الصادر', stats.outgoingCount, Number((stats.totalOutgoingPiasters / 100).toFixed(2))]] : []),
       ...(canViewIncoming && canViewOutgoing
         ? [
             ['المبلغ المتبقي (الفرق)', '', Number((stats.differencePiasters / 100).toFixed(2))],
-            ['المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم)', '', Number((stats.remainingAfterProfitPiasters / 100).toFixed(2))],
-            ['تنويه: خصم عمولات البنك تكون من الربح 3%', '', ''],
+            ['المبلغ المتبقي بعد خصم الربح (3%) وعمولات البنك (متاح للإرسال — قبل عمولات التحويلات القادمة)', '', Number((stats.remainingAfterProfitPiasters / 100).toFixed(2))],
+            [`تنبيه: عمولات البنك وقدرها ${formatPiasters(stats.totalBankFeesPiasters)} تم خصمها من مبلغ الوارد الأساسي`, '', ''],
             ['عمولات البنك حتى الآن', '', Number((stats.totalBankFeesPiasters / 100).toFixed(2))],
           ]
         : []),
@@ -559,7 +621,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
 
     if (canViewOutgoing) {
       const outAoA: (string | number)[][] = [
-        ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة', 'رقم المحفظة', 'القناة', 'المبلغ (ج.م)', 'الربح 3% (ج.م)', 'ملاحظات'],
+        ['رقم العملية', 'التاريخ', 'المستلم', 'الهاتف', 'المحفظة', 'رقم المحفظة', 'القناة', 'المبلغ (ج.م)', 'ملاحظات'],
         ...filteredOutgoing.map((t) => [
           t.txCode,
           t.txDateCairo,
@@ -569,7 +631,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
           t.limitWalletNumber || '',
           CHANNEL_LABELS[t.channel],
           Number((t.amountPiasters / 100).toFixed(2)),
-          Number((calcProfit3Piasters(t.amountPiasters) / 100).toFixed(2)),
           t.notes || '',
         ]),
       ];
@@ -759,6 +820,19 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                 </div>
               </div>
 
+              <div className="rounded-xl border border-emerald-300 bg-white/85 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-emerald-950">
+                  الربح من الوارد (3%)
+                </div>
+                <div
+                  className={`text-lg sm:text-xl font-extrabold font-mono-num ${
+                    stats.profit3PercentPiasters < 0 ? 'text-amber-700' : 'text-emerald-900'
+                  }`}
+                >
+                  {formatPiasters(stats.profit3PercentPiasters)}
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -871,18 +945,8 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-teal-200 bg-teal-50/90 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-teal-950">نسبة الربح (3%) من إجمالي الصادر</div>
-                  <div className="text-[11px] text-teal-800">محسوبة تلقائياً بنسبة 3% مع كل صادر</div>
-                </div>
-                <div
-                  className={`text-lg sm:text-xl font-extrabold font-mono-num ${
-                    stats.outgoingProfit3PercentPiasters < 0 ? 'text-amber-700' : 'text-teal-900'
-                  }`}
-                >
-                  {formatPiasters(stats.outgoingProfit3PercentPiasters)}
-                </div>
+              <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs font-semibold text-amber-950 leading-relaxed text-center">
+                سيتم خصم العمولات البنكية مع كل عملية صادر حسب تعرفة البنك، وتُخصم من قيمة الوارد (المبلغ الأساسي).
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -926,16 +990,55 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
 
             {outgoingExpanded && (
               <div className="bg-white border-t border-rose-200 divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
-                {filteredOutgoing.length === 0 ? (
+                {outgoingDropdownItems.length === 0 ? (
                   <div className="py-8 text-center text-xs text-slate-500">لا توجد عمليات صادر مطابقة حالياً</div>
                 ) : (
-                  filteredOutgoing.map((tx) => {
+                  outgoingDropdownItems.map((item) => {
+                    if (item.kind === 'group') {
+                      const g = item.group;
+                      return (
+                        <div key={item.key} className="p-2.5 bg-indigo-50/40">
+                          <div className="rounded-xl border border-indigo-200 bg-white p-3 space-y-2 shadow-2xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0 flex items-center gap-1.5">
+                                <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                                  <Link2 className="w-3.5 h-3.5" />
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-indigo-950 truncate">{g.label}</div>
+                                  <div className="text-[10px] font-medium text-indigo-700">
+                                    {g.txs.length} عمليات مدمجة
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="text-left shrink-0">
+                                <div className="text-[10px] text-slate-500">الإجمالي المرسل</div>
+                                <div className="font-mono-num font-extrabold text-sm text-rose-700">
+                                  {formatPiasters(g.totalAmountPiasters)}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1 pt-1.5 border-t border-indigo-100">
+                              {g.txs.map((t) => (
+                                <span
+                                  key={t.id}
+                                  className="px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200 text-[10px] font-mono-num text-slate-700 inline-flex items-center gap-1"
+                                >
+                                  <span className="font-bold text-slate-900">{t.txCode}</span>
+                                  <span className="text-rose-700 font-semibold">{formatPiasters(t.amountPiasters)}</span>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+                    const tx = item.tx;
                     const isRev = tx.entryKind === 'reversal';
-                    const profit3 = calcProfit3Piasters(tx.amountPiasters);
                     return (
                       <div
-                        key={tx.id}
-                        className={`px-4 py-3 text-xs space-y-2 ${
+                        key={item.key}
+                        className={`px-4 py-3 text-xs ${
                           isRev ? 'bg-amber-50/70' : tx.hasReversal ? 'opacity-60' : ''
                         }`}
                       >
@@ -966,16 +1069,6 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                           >
                             {formatPiasters(tx.amountPiasters)}
                           </div>
-                        </div>
-                        <div className="rounded-lg border border-teal-200 bg-teal-50/80 px-3 py-1.5 flex items-center justify-between gap-2">
-                          <span className="font-bold text-teal-950">نسبة الربح (3%)</span>
-                          <span
-                            className={`font-mono-num font-extrabold text-sm ${
-                              profit3 < 0 ? 'text-amber-700' : 'text-teal-900'
-                            }`}
-                          >
-                            {formatPiasters(profit3)}
-                          </span>
                         </div>
                       </div>
                     );
@@ -1011,10 +1104,10 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="text-xs sm:text-sm font-bold text-indigo-950">
-                    المبلغ المتبقي بعد خصم الربح (3% من أصل الوارد حتى اليوم)
+                    المبلغ المتبقي بعد خصم الربح (3%) وعمولات البنك
                   </div>
                   <div className="text-[11px] text-indigo-800 mt-0.5 font-mono-num">
-                    الربح المخصوم (3%): {formatPiasters(stats.profit3PercentPiasters)}
+                    الربح المخصوم (3%): {formatPiasters(stats.profit3PercentPiasters)} · عمولات البنك من الوارد الأساسي: {formatPiasters(stats.totalBankFeesPiasters)}
                   </div>
                 </div>
                 <div
@@ -1025,19 +1118,22 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                   {formatPiasters(stats.remainingAfterProfitPiasters)}
                 </div>
               </div>
-              <div className="pt-2 border-t border-indigo-200/80 text-center">
-                <span className="text-base sm:text-lg font-extrabold text-indigo-950">
+              <div className="pt-2 border-t border-indigo-200/80 text-center space-y-1">
+                <div className="text-base sm:text-lg font-extrabold text-indigo-950">
                   متاح للإرسال
-                </span>
+                </div>
+                <div className="text-[11px] font-medium text-indigo-800 leading-relaxed">
+                  لا يشمل عمولات البنك الخاصة بالتحويلات الجديدة — تُخصم تعرفة البنك تلقائياً عند تنفيذ كل صادر جديد
+                </div>
               </div>
             </div>
           </div>
 
           <div className="border border-amber-300 bg-amber-50 rounded-2xl px-4 py-3.5 text-center space-y-2.5">
             <div>
-              <span className="text-xs font-bold text-amber-800">تنويه: </span>
+              <span className="text-xs font-bold text-amber-800">تنبيه: </span>
               <span className="text-xs sm:text-sm font-bold text-amber-950">
-                خصم عمولات البنك تكون من الربح 3%
+                عمولات البنك وقدرها <span className="font-mono-num">{formatPiasters(stats.totalBankFeesPiasters)}</span> تم خصمها من مبلغ الوارد الأساسي
               </span>
             </div>
             <div className="pt-2 border-t border-amber-200/80 text-center">

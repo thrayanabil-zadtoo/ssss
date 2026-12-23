@@ -934,8 +934,31 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
               )}
 
               {computedProfit && (
-                <div className="text-xs text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2">
-                  المعادلة: {computedProfit.formulaText}
+                <div className="space-y-2">
+                  <div className="text-xs text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                    المعادلة: {computedProfit.formulaText}
+                  </div>
+                  {computedProfit.profitPiasters > 0 && (() => {
+                    const thurayaShare = Math.round((computedProfit.profitPiasters * 33) / 100);
+                    const nabilShare = Math.round((computedProfit.profitPiasters * 33) / 100);
+                    const siteRemainder = Math.max(0, computedProfit.profitPiasters - thurayaShare - nabilShare);
+                    return (
+                      <div className="grid grid-cols-3 gap-2 text-[11px] bg-emerald-50/80 border border-emerald-200 rounded-lg p-2.5">
+                        <div className="text-center">
+                          <div className="text-emerald-800 font-medium">33% توفير ثريا</div>
+                          <div className="font-mono-num font-bold text-emerald-950 mt-0.5">{formatPiasters(thurayaShare)}</div>
+                        </div>
+                        <div className="text-center border-x border-emerald-200">
+                          <div className="text-emerald-800 font-medium">33% توفير نبيل</div>
+                          <div className="font-mono-num font-bold text-emerald-950 mt-0.5">{formatPiasters(nabilShare)}</div>
+                        </div>
+                        <div className="text-center">
+                          <div className="text-indigo-800 font-medium">الباقي لربح الموقع</div>
+                          <div className="font-mono-num font-bold text-indigo-950 mt-0.5">{formatPiasters(siteRemainder)}</div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>
@@ -1025,8 +1048,32 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                   {computedProfit.formulaText}
                 </div>
               )}
-              <div className="text-xs text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
-                يُضاف هذا الربح ضمن صندوق <strong>«ربح متوقع (من الوارد)»</strong> فقط، ولا يُخصم منه للتوفير تلقائياً إلا بعد تنفيذ عملية الصادر.
+              <div className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2.5 space-y-1.5">
+                <div>
+                  يُخصم هذا الربح من الوارد مباشرة ويُضاف فوراً إلى الأرباح والتوفير مقسماً إلى 3 أجزاء:
+                </div>
+                {(() => {
+                  const totalP = computedProfit?.profitPiasters ?? 0;
+                  const thurayaShare = Math.round((totalP * 33) / 100);
+                  const nabilShare = Math.round((totalP * 33) / 100);
+                  const siteRemainder = Math.max(0, totalP - thurayaShare - nabilShare);
+                  return (
+                    <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
+                      <div className="bg-white rounded-md border border-emerald-200 px-2 py-1 text-center">
+                        <div className="text-slate-600">توفير ثريا (33%)</div>
+                        <div className="font-mono-num font-bold text-emerald-800">{formatPiasters(thurayaShare)}</div>
+                      </div>
+                      <div className="bg-white rounded-md border border-emerald-200 px-2 py-1 text-center">
+                        <div className="text-slate-600">توفير نبيل (33%)</div>
+                        <div className="font-mono-num font-bold text-emerald-800">{formatPiasters(nabilShare)}</div>
+                      </div>
+                      <div className="bg-white rounded-md border border-indigo-200 px-2 py-1 text-center">
+                        <div className="text-slate-600">باقي ربح الموقع</div>
+                        <div className="font-mono-num font-bold text-indigo-800">{formatPiasters(siteRemainder)}</div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1121,7 +1168,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
 
   const [amountStr, setAmountStr] = useState('');
   const [bankFeeStr, setBankFeeStr] = useState('');
-  const [bankFeeSource, setBankFeeSource] = useState<BankFeeSource>('profit');
+  const [bankFeeSource, setBankFeeSource] = useState<BankFeeSource>('balance');
   const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
   const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
   const [channel, setChannel] = useState<TransferChannel>('instapay');
@@ -1713,7 +1760,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 sticky top-0 bg-white z-10">
           <div>
             <h2 className="text-lg font-bold text-slate-900">تسجيل تحويل صادر جديد</h2>
-            <p className="text-xs text-slate-500 mt-0.5">يُخصم المبلغ من رصيد الحساب المحدد، ويمكنك اختيار خصم عمولة البنك من الرصيد الأساسي أو من الربح المستحق</p>
+            <p className="text-xs text-slate-500 mt-0.5">تُخصم قيمة التحويل وعمولة البنك فوراً من مبلغ الوارد الأساسي (الخزنة) دون المساس بالأرباح</p>
           </div>
           <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer" aria-label="إغلاق">
             <X className="w-5 h-5" />
@@ -2385,8 +2432,8 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                 <h3 className="text-sm font-bold text-slate-900">قسم البنك — عمولة البنك</h3>
                 <span className={`text-[11px] font-medium ${bankFeeSource === 'profit' ? 'text-indigo-800' : 'text-amber-800'}`}>
                   {bankFeeSource === 'profit'
-                    ? 'تُخصم من الربح المستحق دون المساس بالرصيد الأساسي'
-                    : 'تُخصم من الرصيد الأساسي والرصيد الإجمالي'}
+                    ? 'تُخصم من الربح المستحق دون المساس بمبلغ الوارد الأساسي'
+                    : 'تُخصم فوراً من مبلغ الوارد الأساسي (الخزنة) دون المساس بالربح'}
                 </span>
               </div>
 
@@ -2418,17 +2465,6 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() => setBankFeeSource('profit')}
-                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                        bankFeeSource === 'profit'
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      {BANK_FEE_SOURCE_LABELS.profit}
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => setBankFeeSource('balance')}
                       className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                         bankFeeSource === 'balance'
@@ -2437,6 +2473,17 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                       }`}
                     >
                       {BANK_FEE_SOURCE_LABELS.balance}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBankFeeSource('profit')}
+                      className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        bankFeeSource === 'profit'
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {BANK_FEE_SOURCE_LABELS.profit}
                     </button>
                   </div>
                 </div>
@@ -2826,11 +2873,13 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
               <div className="text-xs text-slate-600 border-t border-slate-200 pt-2.5 space-y-1.5">
                 <div>
                   {validBankFee > 0 && bankFeeSource === 'profit'
-                    ? `تنبيه محاسبي: يُخصم المبلغ المحول (${formatPiasters(validAmount)}) من الرصيد الأساسي، بينما تُخصم عمولة البنك (${formatPiasters(validBankFee)}) من الربح المستحق (إجمالي السحب الفعلي من المحفظة ${formatPiasters(totalWalletDeduction)}) دون خفض إجمالي الوارد.`
-                    : `تنبيه محاسبي: يخفض هذا التحويل ${validBankFee > 0 ? 'مع عمولة البنك ' : ''}الرصيد الأساسي فقط ولا يخفض إجمالي الوارد أو أرباح عمليات الوارد السابقة.`}
+                    ? `تنبيه محاسبي: يُخصم المبلغ المحول (${formatPiasters(validAmount)}) من مبلغ الوارد الأساسي، بينما تُخصم عمولة البنك (${formatPiasters(validBankFee)}) من الربح المستحق (إجمالي السحب الفعلي من المحفظة ${formatPiasters(totalWalletDeduction)}).`
+                    : validBankFee > 0
+                    ? `تنبيه محاسبي: تُخصم قيمة التحويل (${formatPiasters(validAmount)}) وعمولة البنك (${formatPiasters(validBankFee)}) = ${formatPiasters(totalWalletDeduction)} فوراً من مبلغ الوارد الأساسي في الخزنة دون المساس بالأرباح أو التوفير.`
+                    : 'تنبيه محاسبي: يُخصم هذا التحويل من مبلغ الوارد الأساسي في الخزنة ولا يؤثر على الأرباح أو التوفير.'}
                 </div>
                 <div className="text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                  عند اعتماد هذا الصادر سيتم استقطاع نسبة التوفير التلقائية (إن كانت مفعّلة) من صافي الربح بعد خصم عمولات البنك.
+                  تقسيم الأرباح للتوفير (33% ثريا · 33% نبيل · الباقي للربح) يتم تلقائياً فور اعتماد الوارد، ولا يُخصم مرة أخرى عند الصادر.
                 </div>
               </div>
             </div>
@@ -3183,6 +3232,54 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [savingsStatus, setSavingsStatus] = useState<{
+    loading: boolean;
+    movements: Array<{ id: number; boxName: string; amountPiasters: number; movementDateCairo: string }>;
+  }>({ loading: false, movements: [] });
+  const [splitNotice, setSplitNotice] = useState<string | null>(null);
+
+  const canDistributeSavings =
+    tx.status === 'approved' &&
+    tx.entryKind === 'normal' &&
+    !tx.hasReversal &&
+    tx.profitPiasters > 0 &&
+    (user.isSuperAdmin ||
+      userHasPermission(user, 'op.incoming.approve') ||
+      userHasPermission(user, 'op.profit.collect') ||
+      userHasPermission(user, 'fin.tx.correct'));
+
+  useEffect(() => {
+    if (tx.status !== 'approved' || tx.entryKind !== 'normal' || tx.hasReversal || tx.profitPiasters <= 0) return;
+    let active = true;
+    setSavingsStatus((s) => ({ ...s, loading: true }));
+    api
+      .getIncomingSavingsStatus(tx.id)
+      .then((res) => {
+        if (active) setSavingsStatus({ loading: false, movements: res.movements });
+      })
+      .catch(() => {
+        if (active) setSavingsStatus({ loading: false, movements: [] });
+      });
+    return () => {
+      active = false;
+    };
+  }, [tx.id, tx.status, tx.entryKind, tx.hasReversal, tx.profitPiasters]);
+
+  const handleDistributeToSavings = async () => {
+    setError(null);
+    setSplitNotice(null);
+    setBusy(true);
+    try {
+      const res = await api.distributeIncomingProfitToSavings(tx.id);
+      setSavingsStatus({ loading: false, movements: res.movements });
+      setSplitNotice(res.message);
+      if (res.createdCount > 0) onUpdated();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر توزيع نسبة التوفير لهذا الوارد');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     setEditWalletNumber(tx.limitWalletNumber || '');
@@ -3581,6 +3678,63 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
                 {tx.profitFormulaText}
               </div>
             )}
+            {tx.status === 'approved' && tx.entryKind === 'normal' && !tx.hasReversal && tx.profitPiasters > 0 && (() => {
+              const thurayaShare = Math.round((tx.profitPiasters * 33) / 100);
+              const nabilShare = Math.round((tx.profitPiasters * 33) / 100);
+              const siteRemainder = Math.max(0, tx.profitPiasters - thurayaShare - nabilShare);
+              const distributed = savingsStatus.movements.length > 0;
+              return (
+                <div className="pt-2 border-t border-indigo-200/80 space-y-2.5">
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    <div className="bg-white rounded-lg border border-emerald-200 px-2 py-1.5 text-center">
+                      <div className="text-emerald-800 font-medium">33% توفير ثريا</div>
+                      <div className="font-mono-num font-bold text-emerald-950 mt-0.5">{formatPiasters(thurayaShare)}</div>
+                    </div>
+                    <div className="bg-white rounded-lg border border-emerald-200 px-2 py-1.5 text-center">
+                      <div className="text-emerald-800 font-medium">33% توفير نبيل</div>
+                      <div className="font-mono-num font-bold text-emerald-950 mt-0.5">{formatPiasters(nabilShare)}</div>
+                    </div>
+                    <div className="bg-white rounded-lg border border-indigo-200 px-2 py-1.5 text-center">
+                      <div className="text-indigo-800 font-medium">الباقي لربح الموقع</div>
+                      <div className="font-mono-num font-bold text-indigo-950 mt-0.5">{formatPiasters(siteRemainder)}</div>
+                    </div>
+                  </div>
+                  {savingsStatus.loading ? (
+                    <div className="text-[11px] text-slate-500">جارٍ التحقق من حالة التوزيع على التوفير...</div>
+                  ) : distributed ? (
+                    <div className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg px-3 py-2 space-y-1">
+                      <div className="font-bold">تم توزيع هذا الوارد على التوفير والربح:</div>
+                      <div className="flex flex-wrap gap-2 text-[11px]">
+                        {savingsStatus.movements.map((m) => (
+                          <span key={m.id} className="bg-white border border-emerald-200 rounded px-2 py-0.5 font-mono-num">
+                            {m.boxName}: <strong>{formatPiasters(m.amountPiasters)}</strong>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-xs bg-amber-50 border border-amber-300 text-amber-950 rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium">لم يتم توزيع نسبة التوفير لهذا الوارد بعد.</span>
+                      {canDistributeSavings && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleDistributeToSavings()}
+                          className="px-3.5 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg cursor-pointer"
+                        >
+                          {busy ? 'جارٍ التوزيع...' : 'توزيع النسبة على التوفير والربح الآن'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {splitNotice && (
+                    <div className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg px-3 py-2 font-medium">
+                      {splitNotice}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Before / After Snapshots */}

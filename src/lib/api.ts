@@ -20,6 +20,9 @@ import type {
   SavingsMovementType,
   SavingsSourceType,
   TransferChannel,
+  WalletBankLimitCard,
+  WalletBankLimitUnit,
+  WalletBankTrackingMode,
   WalletRecord,
   WalletType,
 } from '../shared/types.ts';
@@ -108,6 +111,9 @@ export const api = {
     }
   ) => firestoreApi.updateIncomingPending(activeWorkspaceId, id, body),
   approveIncoming: (id: number) => firestoreApi.approveIncoming(activeWorkspaceId, id),
+  getIncomingSavingsStatus: (id: number) => firestoreApi.getIncomingSavingsStatus(activeWorkspaceId, id),
+  distributeIncomingProfitToSavings: (id: number) =>
+    firestoreApi.distributeIncomingProfitToSavings(activeWorkspaceId, id),
   deleteIncomingPending: (id: number) => firestoreApi.deleteIncomingPending(activeWorkspaceId, id),
   deleteIncomingApproved: (id: number, reason?: string) =>
     firestoreApi.deleteIncomingApproved(activeWorkspaceId, id, reason),
@@ -292,6 +298,38 @@ export const api = {
   deleteWallet: (id: number): Promise<{ ok: boolean }> =>
     firestoreApi.deleteWallet(activeWorkspaceId, id),
 
+  listWalletBankLimits: (): Promise<{ cards: WalletBankLimitCard[] }> =>
+    firestoreApi.listWalletBankLimits(activeWorkspaceId),
+  createWalletBankLimit: (body: {
+    name: string;
+    channel: TransferChannel;
+    accountNumber?: string;
+    unit: WalletBankLimitUnit;
+    dailyLimitPiasters: number;
+    monthlyLimitPiasters: number;
+    dailyRemainingPiasters: number;
+    monthlyRemainingPiasters: number;
+    trackingMode: WalletBankTrackingMode;
+    sortOrder?: number;
+  }) => firestoreApi.createWalletBankLimit(activeWorkspaceId, body),
+  updateWalletBankLimit: (
+    id: string,
+    body: {
+      name?: string;
+      channel?: TransferChannel;
+      accountNumber?: string;
+      unit?: WalletBankLimitUnit;
+      dailyLimitPiasters?: number;
+      monthlyLimitPiasters?: number;
+      dailyRemainingPiasters?: number;
+      monthlyRemainingPiasters?: number;
+      trackingMode?: WalletBankTrackingMode;
+      sortOrder?: number;
+    }
+  ) => firestoreApi.updateWalletBankLimit(activeWorkspaceId, id, body),
+  deleteWalletBankLimit: (id: string): Promise<{ ok: boolean }> =>
+    firestoreApi.deleteWalletBankLimit(activeWorkspaceId, id),
+
   listRecipients: (): Promise<{ recipients: RecipientRecord[] }> =>
     firestoreApi.listRecipients(activeWorkspaceId),
   createRecipient: (body: {
@@ -347,6 +385,10 @@ export const api = {
     firestoreApi.updateUserPermissions(id, permissions),
   updateUserStatus: (id: number, isActive: boolean) =>
     firestoreApi.updateUserStatus(id, isActive),
+  updateUserProfile: (id: number, body: { fullName: string; contactInfo: string }) =>
+    firestoreApi.updateUserProfile(id, body),
+  setUserMustChangePassword: (id: number, mustChangePassword: boolean) =>
+    firestoreApi.setUserMustChangePassword(id, mustChangePassword),
   deleteUser: (id: number, deleteBranchData = false) =>
     firestoreApi.deleteUser(id, deleteBranchData),
   resetUserPassword: (id: number, newPassword: string) =>

@@ -6,9 +6,11 @@ export type PermissionKey =
   | 'view.outgoing'
   | 'view.profits'
   | 'view.wallets'
+  | 'view.wallets_banks'
   | 'view.reconciliation'
   | 'view.reports'
   | 'view.magdy_statement'
+  | 'view.notebook'
   | 'view.audit'
   | 'op.incoming.create'
   | 'op.incoming.approve'
@@ -18,12 +20,14 @@ export type PermissionKey =
   | 'op.profit.collect'
   | 'op.recipient.manage'
   | 'op.attachments.upload'
+  | 'op.notebook.manage'
   | 'fin.profit.set'
   | 'fin.profit.edit_method'
   | 'fin.tx.correct'
   | 'fin.reversal.create'
   | 'fin.adjustment.approve'
   | 'fin.wallets.manage'
+  | 'fin.wallets_banks.manage'
   | 'fin.profits.view_totals'
   | 'admin.users.create'
   | 'admin.users.permissions'
@@ -46,9 +50,11 @@ export const PERMISSIONS: PermissionDef[] = [
   { key: 'view.outgoing', label: 'مشاهدة الصادر وتفاصيل عملياته', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.profits', label: 'مشاهدة الأرباح وتفاصيلها', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.wallets', label: 'مشاهدة المحافظ والحسابات وأرصدتها', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
+  { key: 'view.wallets_banks', label: 'مشاهدة قسم المحافظ والبنوك (الحد اليومي والشهري المتبقي)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.reconciliation', label: 'مشاهدة المطابقة والتسويات', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.reports', label: 'مشاهدة التقارير والتصدير', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.magdy_statement', label: 'مشاهدة وتصدير بيان مجدي فقط (دون تعديل)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
+  { key: 'view.notebook', label: 'مشاهدة مفكرتي الخاصة (معزولة وفارغة للمشرف)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.audit', label: 'مشاهدة سجل التدقيق', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
 
   // 2. صلاحيات العمليات
@@ -60,6 +66,7 @@ export const PERMISSIONS: PermissionDef[] = [
   { key: 'op.profit.collect', label: 'تسجيل تحصيل ربح', category: 'operations', categoryLabel: 'صلاحيات العمليات' },
   { key: 'op.recipient.manage', label: 'إضافة مستلم أو جهة تحويل', category: 'operations', categoryLabel: 'صلاحيات العمليات' },
   { key: 'op.attachments.upload', label: 'رفع الإيصالات والمرفقات', category: 'operations', categoryLabel: 'صلاحيات العمليات' },
+  { key: 'op.notebook.manage', label: 'إضافة وتعديل وحذف الملاحظات والجداول في مفكرتي الخاصة فقط', category: 'operations', categoryLabel: 'صلاحيات العمليات' },
 
   // 3. صلاحيات الإدارة المالية الحساسة
   { key: 'fin.profit.set', label: 'تحديد نسبة الربح أو مبلغ الربح لكل عملية', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
@@ -68,6 +75,7 @@ export const PERMISSIONS: PermissionDef[] = [
   { key: 'fin.reversal.create', label: 'إنشاء قيد عكسي أو تسوية', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
   { key: 'fin.adjustment.approve', label: 'اعتماد التسويات والتصحيحات', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
   { key: 'fin.wallets.manage', label: 'إدارة المحافظ والحسابات وتعديل أرصدتها الافتتاحية', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
+  { key: 'fin.wallets_banks.manage', label: 'إضافة وتعديل وحذف بطاقات المحافظ والبنوك (إنستاباي / USDT / المحافظ)', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
   { key: 'fin.profits.view_totals', label: 'الاطلاع على إجمالي الأرباح المحصلة وغير المحصلة', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
 
   // 4. صلاحيات الإدارة
@@ -98,7 +106,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
     id: 'view_only',
     label: 'مشرف عرض فقط',
     description: 'اطلاع على لوحة التحكم والعمليات والأرباح والمحافظ والتقارير دون تنفيذ أي حركة مالية.',
-    permissions: ['view.dashboard', 'view.incoming', 'view.outgoing', 'view.profits', 'view.wallets', 'view.reconciliation', 'view.reports', 'fin.profits.view_totals'],
+    permissions: ['view.dashboard', 'view.incoming', 'view.outgoing', 'view.profits', 'view.wallets', 'view.wallets_banks', 'view.reconciliation', 'view.reports', 'fin.profits.view_totals'],
   },
   {
     id: 'incoming_clerk',
@@ -135,6 +143,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       'view.outgoing',
       'view.profits',
       'view.wallets',
+      'view.wallets_banks',
       'view.reconciliation',
       'view.reports',
       'view.audit',
@@ -152,6 +161,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       'fin.reversal.create',
       'fin.adjustment.approve',
       'fin.wallets.manage',
+      'fin.wallets_banks.manage',
       'fin.profits.view_totals',
     ],
   },
@@ -159,7 +169,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
     id: 'reports_supervisor',
     label: 'مشرف تقارير وتدقيق',
     description: 'عرض شامل للأرباح والتقارير والتصدير وسجل التدقيق دون تعديل أو اعتماد.',
-    permissions: ['view.dashboard', 'view.incoming', 'view.outgoing', 'view.profits', 'view.wallets', 'view.reconciliation', 'view.reports', 'view.audit', 'fin.profits.view_totals'],
+    permissions: ['view.dashboard', 'view.incoming', 'view.outgoing', 'view.profits', 'view.wallets', 'view.wallets_banks', 'view.reconciliation', 'view.reports', 'view.audit', 'fin.profits.view_totals'],
   },
   {
     id: 'branch_full',
@@ -171,8 +181,12 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       'view.outgoing',
       'view.profits',
       'view.wallets',
+      'view.wallets_banks',
       'view.reconciliation',
       'view.reports',
+      'view.magdy_statement',
+      'view.notebook',
+      'op.notebook.manage',
       'view.audit',
       'op.incoming.create',
       'op.incoming.approve',
@@ -188,6 +202,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       'fin.reversal.create',
       'fin.adjustment.approve',
       'fin.wallets.manage',
+      'fin.wallets_banks.manage',
       'fin.profits.view_totals',
     ],
   },
@@ -201,9 +216,11 @@ export type SectionId =
   | 'outgoing'
   | 'profits'
   | 'wallets'
+  | 'wallets_banks'
   | 'reconciliation'
   | 'reports'
   | 'magdy_statement'
+  | 'notebook'
   | 'audit';
 
 export interface SectionAccessDef {
@@ -267,6 +284,14 @@ export const SECTION_ACCESS_CONFIG: SectionAccessDef[] = [
     editPerms: ['fin.wallets.manage'],
   },
   {
+    id: 'wallets_banks',
+    label: 'المحافظ والبنوك',
+    description: 'عرض المتبقي من الحد اليومي والشهري للمحافظ الإلكترونية وإنستاباي وUSDT والبنوك أو إضافتها وتعديلها',
+    supportsEdit: true,
+    viewPerms: ['view.wallets_banks'],
+    editPerms: ['fin.wallets_banks.manage'],
+  },
+  {
     id: 'reconciliation',
     label: 'المطابقة والتسويات',
     description: 'مراجعة الفروقات أو إنشاء واعتماد التسويات والقيود العكسية',
@@ -289,6 +314,14 @@ export const SECTION_ACCESS_CONFIG: SectionAccessDef[] = [
     supportsEdit: false,
     viewPerms: ['view.magdy_statement'],
     editPerms: [],
+  },
+  {
+    id: 'notebook',
+    label: 'مفكرتي',
+    description: 'مفكرة خاصة وفارغة لكل مشرف بمفرده (نصوص وجداول مصروفات) — معزولة تماماً عن مفكرة المدير العام وباقي المشرفين',
+    supportsEdit: true,
+    viewPerms: ['view.notebook'],
+    editPerms: ['op.notebook.manage'],
   },
   {
     id: 'audit',

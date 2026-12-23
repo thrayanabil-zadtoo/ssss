@@ -356,6 +356,28 @@
         "updatedAtMs": { "type": "integer" }
       },
       "required": ["id", "ownerUid", "title", "kind", "content", "rows", "isPinned", "totalPiasters", "createdAtCairo", "updatedAtCairo", "updatedAtMs"]
+    },
+    "WalletBankLimit": {
+      "title": "WalletBankLimit",
+      "description": "Tracked daily and monthly remaining limit card for electronic wallets, InstaPay, USDT, and banks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "channel": { "type": "string", "enum": ["instapay", "vodafone_cash", "orange_cash", "etisalat_cash", "bank_account", "usdt", "other"] },
+        "accountNumber": { "type": "string", "maxLength": 120 },
+        "unit": { "type": "string", "enum": ["EGP", "USDT"] },
+        "dailyLimitPiasters": { "type": "integer" },
+        "monthlyLimitPiasters": { "type": "integer" },
+        "dailyRemainingPiasters": { "type": "integer" },
+        "monthlyRemainingPiasters": { "type": "integer" },
+        "trackingMode": { "type": "string", "enum": ["manual", "auto_outgoing"] },
+        "sortOrder": { "type": "integer" },
+        "updatedAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["id", "workspaceId", "name", "channel", "accountNumber", "unit", "dailyLimitPiasters", "monthlyLimitPiasters", "dailyRemainingPiasters", "monthlyRemainingPiasters", "trackingMode", "sortOrder", "updatedAtCairo", "createdAtCairo"]
     }
   },
   "firestore": {
@@ -377,7 +399,7 @@
     },
     "/users/{uid}/personalNotes/{noteId}": {
       "schema": { "$ref": "#/entities/PersonalNote" },
-      "description": "Private per-user text notes and Excel-like personal expense tables completely isolated from accounting workspaces."
+      "description": "Private per-user text notes and Excel-like personal expense tables strictly isolated to uid == request.auth.uid (never accessible by other users or super admin) and gated by view.notebook / op.notebook.manage permissions."
     },
     "/workspaces/{wsDocId}": {
       "schema": { "$ref": "#/entities/WorkspaceMeta" },
@@ -386,6 +408,10 @@
     "/workspaces/{wsDocId}/wallets/{walletDocId}": {
       "schema": { "$ref": "#/entities/Wallet" },
       "description": "Workspace wallets including bank accounts, USDT crypto wallets, and cash/mobile wallets."
+    },
+    "/workspaces/{wsDocId}/walletBankLimits/{cardId}": {
+      "schema": { "$ref": "#/entities/WalletBankLimit" },
+      "description": "Workspace tracked daily and monthly remaining limit cards for wallets, InstaPay, USDT, and banks."
     },
     "/workspaces/{wsDocId}/recipients/{recipientDocId}": {
       "schema": { "$ref": "#/entities/Recipient" },

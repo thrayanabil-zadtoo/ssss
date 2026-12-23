@@ -448,7 +448,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                 onClick={() =>
                   onPrintReport({
                     title: 'تقرير العمولات البنكية وصافي الربح',
-                    subtitle: 'مقارنة إجمالي الربح قبل وبعد خصم العمولات البنكية (عمولة الوارد للعرض فقط، وعمولة الصادر تُخصم من الرصيد الأساسي أو من الربح حسب اختيار كل تحويل)',
+                    subtitle: 'مقارنة إجمالي الربح والعمولات البنكية (عمولات البنك على الصادر تُخصم افتراضياً من مبلغ الوارد الأساسي في الخزنة دون المساس بالأرباح)',
                     generatedAt: new Date().toLocaleString('ar-EG'),
                     summaryPairs: [
                       { label: 'الربح قبل خصم عمولة البنك', value: formatPiasters(summary.grossProfitDuePiasters) },
@@ -707,7 +707,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                 <Landmark className="w-4 h-4 text-amber-700 shrink-0" />
                 <span>عمولات البنك على الصادر (اضغط على أي تحويل للتعديل) — ({outgoingBankFeeRows.length} تحويل)</span>
               </div>
-              <span className="text-[11px] text-amber-800">تُخصم من الرصيد الأساسي أو من الربح المستحق حسب كل تحويل</span>
+              <span className="text-[11px] text-amber-800">تُخصم افتراضياً من مبلغ الوارد الأساسي (الخزنة) دون المساس بالأرباح</span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs sm:text-sm">

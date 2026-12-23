@@ -24,7 +24,7 @@ export const PROFIT_METHOD_LABELS: Record<ProfitMethod, string> = {
 };
 
 export const BANK_FEE_SOURCE_LABELS: Record<BankFeeSource, string> = {
-  balance: 'الرصيد الأساسي',
+  balance: 'مبلغ الوارد الأساسي (الخزنة)',
   profit: 'الربح',
 };
 
@@ -190,7 +190,7 @@ export const SAVINGS_AUTO_MODE_LABELS: Record<SavingsAutoMode, string> = {
 };
 
 export const SAVINGS_AUTO_SCHEDULE_LABELS: Record<SavingsAutoSchedule, string> = {
-  per_deposit: 'بعد كل عملية صادر (من الربح بعد العمولات)',
+  per_deposit: 'فوراً مع كل عملية وارد (33% ثريا · 33% نبيل · الباقي للربح)',
   daily: 'يومياً',
   weekly: 'أسبوعياً',
 };
@@ -356,3 +356,24 @@ export interface DashboardSummary {
     noneCount: number;
   };
 }
+
+export type WalletBankLimitUnit = 'EGP' | 'USDT';
+export type WalletBankTrackingMode = 'manual' | 'auto_outgoing';
+
+export interface WalletBankLimitCard {
+  id: string;
+  workspaceId: number;
+  name: string;
+  channel: TransferChannel;
+  accountNumber: string;
+  unit: WalletBankLimitUnit;
+  dailyLimitPiasters: number;
+  monthlyLimitPiasters: number;
+  dailyRemainingPiasters: number;
+  monthlyRemainingPiasters: number;
+  trackingMode: WalletBankTrackingMode;
+  sortOrder: number;
+  updatedAtCairo: string;
+  createdAtCairo: string;
+}
+

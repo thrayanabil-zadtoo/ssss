@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   Building2,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Eye,
   EyeOff,
   KeyRound,
@@ -45,6 +47,8 @@ type UserWithStats = AuthUser & {
 interface SupervisorsViewProps {
   currentUser: AuthUser;
   onInspectBranch?: (branchUser: AuthUser) => void;
+  onPreviewSupervisor?: (targetUser: AuthUser) => void;
+  previewMode?: boolean;
 }
 
 const SUB_SUPERVISOR_CATEGORIES: { key: PermissionCategory; label: string }[] = [
@@ -323,13 +327,18 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({
   );
 };
 
-export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, onInspectBranch }) => {
+export const SupervisorsView: React.FC<SupervisorsViewProps> = ({
+  currentUser,
+  onInspectBranch,
+  onPreviewSupervisor,
+  previewMode = false,
+}) => {
   const isMainAdmin = currentUser.isSuperAdmin && currentUser.accountScope === 'shared_main';
   const isBranchAdmin = Boolean(currentUser.isBranchOwner && !currentUser.isSuperAdmin);
-  const canCreate = isMainAdmin || isBranchAdmin;
-  const canEditPerms = isMainAdmin || isBranchAdmin;
-  const canToggle = isMainAdmin || isBranchAdmin;
-  const canDelete = isMainAdmin || isBranchAdmin;
+  const canCreate = !previewMode && (isMainAdmin || isBranchAdmin);
+  const canEditPerms = !previewMode && (isMainAdmin || isBranchAdmin);
+  const canToggle = !previewMode && (isMainAdmin || isBranchAdmin);
+  const canDelete = !previewMode && (isMainAdmin || isBranchAdmin);
 
   const [users, setUsers] = useState<UserWithStats[]>([]);
   const [loading, setLoading] = useState(true);
@@ -347,8 +356,12 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
 
   // Edit permissions form
   const [editPerms, setEditPerms] = useState<PermissionKey[]>([]);
+  const [editProfileModal, setEditProfileModal] = useState<AuthUser | null>(null);
+  const [editFullName, setEditFullName] = useState('');
+  const [editContactInfo, setEditContactInfo] = useState('');
   const [resetPassModal, setResetPassModal] = useState<AuthUser | null>(null);
-  const [newResetPass, setNewResetPass] = useState('');
+  const [resetMustChange, setResetMustChange] = useState(true);
+  const [copiedEmail, setCopiedEmail] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<UserWithStats | null>(null);
   const [deleteBranchData, setDeleteBranchData] = useState(false);
 
@@ -360,7 +373,11 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
     setLoading(true);
     try {
       const res = await api.listUsers();
-      setUsers(res.users);
+      setUsers(
+        previewMode
+          ? res.users.filter((u) => u.workspaceId === currentUser.workspaceId && !u.isSuperAdmin)
+          : res.users
+      );
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -371,7 +388,7 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
   useEffect(() => {
     setAccountScope(isBranchAdmin ? 'isolated_branch' : 'shared_main');
     void loadUsers();
-  }, [currentUser.id, currentUser.workspaceId, isBranchAdmin]);
+  }, [currentUser.id, currentUser.workspaceId, isBranchAdmin, previewMode]);
 
 
 
@@ -469,20 +486,66 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
     }
   };
 
-  const handleResetPassword = async (e: React.FormEvent) => {
+  const openProfileEditor = (u: AuthUser) => {
+    setEditProfileModal(u);
+    setEditFullName(u.fullName || '');
+    setEditContactInfo(u.contactInfo || '');
+    setError(null);
+    setNotice(null);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editProfileModal) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      await api.updateUserProfile(editProfileModal.id, {
+        fullName: editFullName.trim(),
+        contactInfo: editContactInfo.trim(),
+      });
+      setEditProfileModal(null);
+      setNotice('تم تحديث اسم وبيانات المشرف بنجاح');
+      await loadUsers();
+    } catch (err: any) {
+      setError(err.message || 'تعذر تحديث بيانات المشرف');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveMustChangeFlag = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetPassModal) return;
     setError(null);
+    setNotice(null);
     setBusy(true);
     try {
-      await api.resetUserPassword(resetPassModal.id, newResetPass);
+      await api.setUserMustChangePassword(resetPassModal.id, resetMustChange);
+      const targetName = resetPassModal.username;
       setResetPassModal(null);
-      setNewResetPass('');
-      setNotice('تم إعادة تعيين كلمة المرور بنجاح');
+      setNotice(
+        resetMustChange
+          ? `تم إلزام المشرف (${targetName}) بتغيير كلمة المرور عند تسجيل الدخول القادم`
+          : `تم إلغاء إلزام تغيير كلمة المرور للمشرف (${targetName})`
+      );
+      await loadUsers();
     } catch (err: any) {
-      setError(err.message || 'تعذر تحديث كلمة المرور');
+      setError(err.message || 'تعذر تحديث إعداد كلمة المرور');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleCopyAuthEmail = async (uname: string) => {
+    const email = `${uname}@tahweelat.local`;
+    try {
+      await navigator.clipboard.writeText(email);
+      setCopiedEmail(true);
+      window.setTimeout(() => setCopiedEmail(false), 1800);
+    } catch {
+      // Clipboard may be blocked in restricted browsers
     }
   };
 
@@ -730,13 +793,33 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-2">
-                        {isMainAdmin && u.isBranchOwner && onInspectBranch && (
+                        {!previewMode && !u.isSuperAdmin && u.id !== currentUser.id && onPreviewSupervisor && (
+                          <button
+                            type="button"
+                            onClick={() => onPreviewSupervisor(u)}
+                            title="معاينة شكل الموقع كما يظهر لهذا المشرف دون الدخول إلى حسابه"
+                            className="px-2.5 py-1 text-xs font-medium text-sky-700 bg-sky-50/70 border border-sky-200 hover:bg-sky-100 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>معاينة</span>
+                          </button>
+                        )}
+                        {!previewMode && isMainAdmin && u.isBranchOwner && onInspectBranch && (
                           <button
                             onClick={() => onInspectBranch(u)}
                             className="px-2.5 py-1 text-xs font-medium text-indigo-700 border border-indigo-200 hover:bg-indigo-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Building2 className="w-3.5 h-3.5" />
                             <span>استعراض الفرع</span>
+                          </button>
+                        )}
+                        {!previewMode && ((!u.isSuperAdmin && (isMainAdmin || isBranchAdmin)) || (isMainAdmin && u.id === currentUser.id)) && (
+                          <button
+                            onClick={() => openProfileEditor(u)}
+                            className="px-2.5 py-1 text-xs border border-slate-300 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>تعديل الاسم</span>
                           </button>
                         )}
                         {!u.isSuperAdmin && canEditPerms && u.id !== currentUser.id && (
@@ -759,11 +842,13 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
                             <span>{u.isActive ? 'إيقاف' : 'تفعيل'}</span>
                           </button>
                         )}
-                        {isMainAdmin && canCreate && (
+                        {isMainAdmin && canCreate && !u.isSuperAdmin && (
                           <button
                             onClick={() => {
                               setResetPassModal(u);
-                              setNewResetPass('');
+                              setResetMustChange(true);
+                              setCopiedEmail(false);
+                              setError(null);
                             }}
                             className="px-2.5 py-1 text-xs border border-slate-300 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1 cursor-pointer"
                           >
@@ -836,27 +921,115 @@ export const SupervisorsView: React.FC<SupervisorsViewProps> = ({ currentUser, o
         </div>
       )}
 
-      {/* Reset Password Modal */}
-      {resetPassModal && (
+      {/* Edit Profile (Name & Contact) Modal */}
+      {editProfileModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <form onSubmit={handleResetPassword} className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl">
-            <h3 className="text-base font-bold text-slate-900">إعادة تعيين كلمة المرور: {resetPassModal.username}</h3>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={newResetPass}
-              onChange={(e) => setNewResetPass(e.target.value)}
-              placeholder="كلمة المرور الجديدة (6 أحرف على الأقل)"
-              dir="ltr"
-              className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg"
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setResetPassModal(null)} className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+          <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">تعديل بيانات المشرف</h3>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono-num" dir="ltr">@{editProfileModal.username}</p>
+              </div>
+              <button type="button" onClick={() => setEditProfileModal(null)} className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer">
+                إغلاق
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">اسم المشرف الكامل *</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={editFullName}
+                  onChange={(e) => setEditFullName(e.target.value)}
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">وسيلة التواصل (اختياري)</label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={editContactInfo}
+                  onChange={(e) => setEditContactInfo(e.target.value)}
+                  placeholder="رقم هاتف أو ملاحظة تواصل"
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button type="button" onClick={() => setEditProfileModal(null)} className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
                 إلغاء
               </button>
-              <button type="submit" disabled={busy} className="px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer">
-                حفظ كلمة المرور
+              <button type="submit" disabled={busy} className="px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg cursor-pointer">
+                {busy ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Password Management Modal */}
+      {resetPassModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveMustChangeFlag} className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">إدارة كلمة مرور: {resetPassModal.fullName}</h3>
+                <p className="text-xs text-slate-500 font-mono-num" dir="ltr">@{resetPassModal.username}</p>
+              </div>
+              <button type="button" onClick={() => setResetPassModal(null)} className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer">
+                إغلاق
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed space-y-1.5">
+              <p className="font-bold">تنبيه أمني حول تغيير كلمة مرور مشرف آخر:</p>
+              <p>
+                لأمان الحسابات السحابية، لا يمكن تعيين كلمة مرور جديدة لمشرف آخر مباشرة من المتصفح. يمكنك إلزامه بتغيير كلمة مروره فور دخوله القادم من هنا، أو إعادة تعيينها مباشرة من لوحة تحكم السحابة (Authentication ← Users) باستخدام بريد الدخول أدناه.
+              </p>
+            </div>
+
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] text-slate-500">معرّف تسجيل الدخول السحابي</div>
+                <div className="text-xs font-mono-num text-slate-900 truncate" dir="ltr">
+                  {resetPassModal.username}@tahweelat.local
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyAuthEmail(resetPassModal.username)}
+                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                {copiedEmail ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedEmail ? 'تم النسخ' : 'نسخ'}</span>
+              </button>
+            </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={resetMustChange}
+                onChange={(e) => setResetMustChange(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span className="text-xs text-slate-800 leading-relaxed">
+                <strong>إلزام المشرف بتغيير كلمة المرور</strong> تلقائياً عند تسجيل دخوله القادم إلى الموقع.
+              </span>
+            </label>
+
+            <div className="text-[11px] text-slate-500 leading-relaxed">
+              كما يمكن للمشرف تغيير كلمة مروره بنفسه في أي وقت بالضغط على اسمه في أعلى الشاشة واختيار «تغيير كلمة المرور».
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button type="button" onClick={() => setResetPassModal(null)} className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer">
+                إغلاق
+              </button>
+              <button type="submit" disabled={busy} className="px-5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg cursor-pointer">
+                {busy ? 'جارٍ الحفظ...' : 'حفظ الإعداد'}
               </button>
             </div>
           </form>

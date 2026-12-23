@@ -50,6 +50,7 @@ export type NavTarget =
   | { page: 'monthly_profits' }
   | { page: 'savings' }
   | { page: 'wallets'; selectedWalletId?: number }
+  | { page: 'wallets_banks' }
   | { page: 'limits'; direction?: 'send' | 'receive' }
   | { page: 'reconciliation' }
   | { page: 'reports' }
@@ -264,7 +265,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           acc +
           (canViewProfitTotals
             ? b.netRemainingPiasters
-            : b.totalIncomingPiasters - b.totalOutgoingPiasters - b.totalOutgoingBankFeesFromBalancePiasters),
+            : b.totalIncomingPiasters -
+              b.totalOutgoingPiasters -
+              b.totalOutgoingBankFeesFromBalancePiasters -
+              b.totalOutgoingBankFeesFromProfitPiasters),
         0
       ),
     [walletNumberBalances, canViewProfitTotals]
@@ -807,10 +811,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <div className="text-[10px] font-medium text-teal-800/80 mt-0.5 truncate">
               {summary.profitStats.todayProfitSource === 'outgoing'
-                ? 'من صادر اليوم · بعد العمولات وقبل التوفير'
+                ? 'من صادر اليوم · قبل التوفير · العمولات من المبلغ الأساسي'
                 : summary.profitStats.todayProfitSource === 'incoming'
-                ? 'من وارد اليوم · بعد العمولات وقبل التوفير'
-                : 'حتى الآن · بعد العمولات وقبل التوفير'}
+                ? 'من وارد اليوم · قبل التوفير · العمولات من المبلغ الأساسي'
+                : 'حتى الآن · قبل التوفير · العمولات من المبلغ الأساسي'}
             </div>
           </button>
 
@@ -837,7 +841,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               )}
             </div>
             <div className="text-[10px] font-medium text-violet-800/80 mt-0.5 truncate">
-              حتى الآن · بعد العمولات وقبل التوفير
+              حتى الآن · قبل التوفير · العمولات من المبلغ الأساسي
             </div>
           </button>
         </div>
@@ -859,7 +863,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {walletNumberBalances.slice(0, 4).map((bal) => {
             const remaining = canViewProfitTotals
               ? bal.netRemainingPiasters
-              : bal.totalIncomingPiasters - bal.totalOutgoingPiasters - bal.totalOutgoingBankFeesFromBalancePiasters;
+              : bal.totalIncomingPiasters -
+                bal.totalOutgoingPiasters -
+                bal.totalOutgoingBankFeesFromBalancePiasters -
+                bal.totalOutgoingBankFeesFromProfitPiasters;
             const toneClass =
               bal.channel === 'vodafone_cash'
                 ? 'bg-rose-50 border-rose-300 text-rose-950 hover:bg-rose-100/70'

@@ -427,6 +427,36 @@ service cloud.firestore {
         && d.updatedAtMs is int && d.updatedAtMs >= 0;
     }
 
+    function isValidWalletBankLimit(d, cardId) {
+      return d.keys().hasAll([
+          'id', 'workspaceId', 'name', 'channel', 'accountNumber', 'unit',
+          'dailyLimitPiasters', 'monthlyLimitPiasters',
+          'dailyRemainingPiasters', 'monthlyRemainingPiasters',
+          'trackingMode', 'sortOrder', 'updatedAtCairo', 'createdAtCairo'
+        ])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'channel', 'accountNumber', 'unit',
+          'dailyLimitPiasters', 'monthlyLimitPiasters',
+          'dailyRemainingPiasters', 'monthlyRemainingPiasters',
+          'trackingMode', 'sortOrder', 'updatedAtCairo', 'createdAtCairo'
+        ])
+        && isValidId(d.id)
+        && d.id == cardId
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && validChannel(d.channel)
+        && d.accountNumber is string && d.accountNumber.size() <= 120
+        && d.unit in ['EGP', 'USDT']
+        && d.dailyLimitPiasters is int && d.dailyLimitPiasters >= 0
+        && d.monthlyLimitPiasters is int && d.monthlyLimitPiasters >= 0
+        && d.dailyRemainingPiasters is int && d.dailyRemainingPiasters >= 0
+        && d.monthlyRemainingPiasters is int && d.monthlyRemainingPiasters >= 0
+        && d.trackingMode in ['manual', 'auto_outgoing']
+        && d.sortOrder is int && d.sortOrder >= 0
+        && d.updatedAtCairo is string && d.updatedAtCairo.size() >= 1 && d.updatedAtCairo.size() <= 32
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
+    }
+
     // ==================== COLLECTION RULES ====================
 
     // 1. One-time bootstrap sentinel (contains no PII; bound atomically to superAdmin user creation)
@@ -542,7 +572,7 @@ service cloud.firestore {
             && existing().isSuperAdmin == false
             && existing().accountScope == 'isolated_branch'
             && existing().workspaceId == currentUser().workspaceId
-            && incoming().diff(existing()).affectedKeys().hasOnly(['permissions', 'isActive'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['permissions', 'isActive', 'fullName', 'contactInfo'])
             && incoming().uid == existing().uid
             && incoming().numericId == existing().numericId
             && incoming().username == existing().username
@@ -570,25 +600,29 @@ service cloud.firestore {
           )
         );
 
-      // Strictly private personal notebook (text notes & expense tables) — isolated from all accounting workspaces
+      // Strictly private personal notebook (text notes & expense tables) — isolated per user UID and gated by notebook permissions
       match /personalNotes/{noteId} {
         allow get: if isValidId(uid)
           && isValidId(noteId)
           && isActiveUser()
           && uid == request.auth.uid
+          && hasAnyPerm(['view.notebook', 'op.notebook.manage'])
           && existing().ownerUid == request.auth.uid;
         allow list: if isActiveUser()
           && uid == request.auth.uid
+          && hasAnyPerm(['view.notebook', 'op.notebook.manage'])
           && existing().ownerUid == request.auth.uid;
         allow create: if isValidId(uid)
           && isValidId(noteId)
           && isActiveUser()
           && uid == request.auth.uid
+          && hasPerm('op.notebook.manage')
           && isValidPersonalNote(incoming(), uid, noteId);
         allow update: if isValidId(uid)
           && isValidId(noteId)
           && isActiveUser()
           && uid == request.auth.uid
+          && hasPerm('op.notebook.manage')
           && isValidPersonalNote(incoming(), uid, noteId)
           && incoming().id == existing().id
           && incoming().ownerUid == existing().ownerUid
@@ -599,6 +633,7 @@ service cloud.firestore {
           && isValidId(noteId)
           && isActiveUser()
           && uid == request.auth.uid
+          && hasPerm('op.notebook.manage')
           && existing().ownerUid == request.auth.uid;
       }
     }
@@ -861,6 +896,30 @@ service cloud.firestore {
         allow delete: if isValidId(movDocId)
           && canAccessWorkspace(wsDocId)
           && (hasAnyPerm(['op.profit.collect', 'fin.tx.correct', 'fin.wallets.manage', 'op.outgoing.approve']) || isWorkspaceOwner(wsDocId));
+      }
+
+      match /walletBankLimits/{cardId} {
+        allow get: if isValidId(cardId)
+          && canAccessWorkspace(wsDocId)
+          && (isSuperAdmin() || hasAnyPerm(['view.wallets_banks', 'fin.wallets_banks.manage']));
+        allow list: if canAccessWorkspace(wsDocId)
+          && (isSuperAdmin() || hasAnyPerm(['view.wallets_banks', 'fin.wallets_banks.manage']));
+        allow create: if isValidId(cardId)
+          && canAccessWorkspace(wsDocId)
+          && (isSuperAdmin() || hasPerm('fin.wallets_banks.manage'))
+          && isValidWalletBankLimit(incoming(), cardId)
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId;
+        allow update: if isValidId(cardId)
+          && canAccessWorkspace(wsDocId)
+          && (isSuperAdmin() || hasPerm('fin.wallets_banks.manage'))
+          && isValidWalletBankLimit(incoming(), cardId)
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdAtCairo == existing().createdAtCairo;
+        allow delete: if isValidId(cardId)
+          && canAccessWorkspace(wsDocId)
+          && (isSuperAdmin() || hasPerm('fin.wallets_banks.manage'));
       }
 
       match /reconciliationAdjustments/{adjDocId} {

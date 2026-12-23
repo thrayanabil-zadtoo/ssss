@@ -5,10 +5,12 @@ import {
   BarChart3,
   CalendarDays,
   Coins,
+  Eye,
   FileSearch,
   FileText,
   Gauge,
   History,
+  Landmark,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -44,6 +46,7 @@ import { SavingsView } from './components/SavingsView.tsx';
 import { SupervisorsView } from './components/SupervisorsView.tsx';
 import { CollectProfitModal, NewIncomingModal, NewOutgoingModal } from './components/TransactionModals.tsx';
 import { LoginLogsModal, ProfileEditModal } from './components/UserAccountModals.tsx';
+import { WalletsAndBanksView } from './components/WalletsAndBanksView.tsx';
 import { WalletsView } from './components/WalletsView.tsx';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
@@ -111,6 +114,7 @@ const PAGE_ORDER: NavTarget['page'][] = [
   'monthly_profits',
   'savings',
   'wallets',
+  'wallets_banks',
   'limits',
   'reconciliation',
   'reports',
@@ -150,6 +154,8 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
       );
     case 'wallets':
       return userHasPermission(u, 'view.wallets');
+    case 'wallets_banks':
+      return userHasPermission(u, 'view.wallets_banks') || userHasPermission(u, 'fin.wallets_banks.manage');
     case 'limits':
       return userHasPermission(u, 'view.incoming') || userHasPermission(u, 'view.outgoing');
     case 'reconciliation':
@@ -167,7 +173,7 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
         userHasPermission(u, 'view.outgoing')
       );
     case 'notebook':
-      return !isMagdyOnlyUser(u);
+      return userHasPermission(u, 'view.notebook') || userHasPermission(u, 'op.notebook.manage');
     case 'supervisors':
       return (u.isSuperAdmin && u.accountScope === 'shared_main') || Boolean(u.isBranchOwner);
     case 'audit':
@@ -219,6 +225,8 @@ export default function App() {
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [printReport, setPrintReport] = useState<PrintableReportData | null>(null);
   const [inspectedBranch, setInspectedBranch] = useState<AuthUser | null>(null);
+  const [previewSupervisor, setPreviewSupervisor] = useState<AuthUser | null>(null);
+  const [previewPrevPage, setPreviewPrevPage] = useState<NavTarget['page']>('supervisors');
   const [celebrationQueue, setCelebrationQueue] = useState<SavingsCelebrationEvent[]>([]);
 
   useEffect(() => {
@@ -229,6 +237,7 @@ export default function App() {
         setAuthConnectionError(null);
         setActiveWorkspaceId(null);
         setInspectedBranch(null);
+        setPreviewSupervisor(null);
         setAuthToken(null);
         setFbUid(null);
         setUser(null);
@@ -239,6 +248,7 @@ export default function App() {
         setAuthConnectionError(null);
         setActiveWorkspaceId(null);
         setInspectedBranch(null);
+        setPreviewSupervisor(null);
         setAuthToken(fbUser.uid);
         const res = await api.me();
         if (!active) return;
@@ -288,6 +298,7 @@ export default function App() {
           void signOut(auth).catch(() => {});
           setActiveWorkspaceId(null);
           setInspectedBranch(null);
+          setPreviewSupervisor(null);
           setAuthToken(null);
           setFbUid(null);
           setUser(null);
@@ -299,6 +310,7 @@ export default function App() {
           void signOut(auth).catch(() => {});
           setActiveWorkspaceId(null);
           setInspectedBranch(null);
+          setPreviewSupervisor(null);
           setAuthToken(null);
           setFbUid(null);
           setUser(null);
@@ -336,8 +348,8 @@ export default function App() {
     return () => unsubscribe();
   }, [fbUid]);
 
-  const loadWorkspaceData = useCallback(async (activeUser: AuthUser) => {
-    if (activeUser.mustChangePassword) return;
+  const loadWorkspaceData = useCallback(async (activeUser: AuthUser, forceLoad = false) => {
+    if (activeUser.mustChangePassword && !forceLoad) return;
     setLoadingData(true);
     setDataError(null);
     try {
@@ -464,30 +476,37 @@ export default function App() {
     }
   }, []);
 
+  const isPreviewing = Boolean(previewSupervisor && user);
+  const viewUser = previewSupervisor ?? user;
+  const effectiveCanViewProfitTotals = previewSupervisor
+    ? userHasPermission(previewSupervisor, 'fin.profits.view_totals')
+    : canViewProfitTotals;
+
   useEffect(() => {
-    if (!user || user.mustChangePassword) return;
-    if (!isPageVisibleForUser(user, nav.page)) {
-      const fallback = getDefaultNavForUser(user);
+    if (!viewUser || (!isPreviewing && viewUser.mustChangePassword)) return;
+    if (!isPageVisibleForUser(viewUser, nav.page)) {
+      const fallback = getDefaultNavForUser(viewUser);
       if (fallback.page !== nav.page) {
         setNav(fallback);
       }
     }
-    if (!userHasPermission(user, 'op.incoming.create')) setShowNewIncoming(false);
-    if (!userHasPermission(user, 'op.outgoing.create')) setShowNewOutgoing(false);
-    if (!userHasPermission(user, 'op.profit.collect')) setShowCollectProfit(false);
-  }, [user, nav.page]);
+    if (isPreviewing || !userHasPermission(viewUser, 'op.incoming.create')) setShowNewIncoming(false);
+    if (isPreviewing || !userHasPermission(viewUser, 'op.outgoing.create')) setShowNewOutgoing(false);
+    if (isPreviewing || !userHasPermission(viewUser, 'op.profit.collect')) setShowCollectProfit(false);
+  }, [viewUser, isPreviewing, nav.page]);
 
   useEffect(() => {
-    if (user && !user.mustChangePassword) {
-      loadWorkspaceData(user);
+    if (viewUser && (isPreviewing || !viewUser.mustChangePassword)) {
+      loadWorkspaceData(viewUser, isPreviewing);
     }
-  }, [user, loadWorkspaceData]);
+  }, [viewUser, isPreviewing, loadWorkspaceData]);
 
   // Automatic rolling daily backup: runs once per Cairo day (at 12:00 AM Cairo rollover or on open)
   // and deletes/replaces the previous day's stored backup automatically.
   const activeWsIdForBackup = inspectedBranch ? inspectedBranch.workspaceId : user?.workspaceId ?? null;
   const canRunAutoDailyBackup = Boolean(
     user &&
+      !isPreviewing &&
       !user.mustChangePassword &&
       user.accountScope === 'shared_main' &&
       user.isSuperAdmin &&
@@ -521,7 +540,7 @@ export default function App() {
   // Detect newly completed monthly or overall savings goals across the app
   const activeWsIdForSavings = inspectedBranch ? inspectedBranch.workspaceId : user?.workspaceId ?? null;
   useEffect(() => {
-    if (!user || user.mustChangePassword || loadingData || activeWsIdForSavings === null) return;
+    if (!user || isPreviewing || user.mustChangePassword || loadingData || activeWsIdForSavings === null) return;
     if (savingsBoxes.length === 0) return;
     const currentMonthKey = getCairoNow().cairoDate.slice(0, 7);
     const newlyAchieved = detectNewSavingsCelebrations(
@@ -546,6 +565,7 @@ export default function App() {
   const handleAuthenticated = (loggedUser: AuthUser) => {
     setActiveWorkspaceId(null);
     setInspectedBranch(null);
+    setPreviewSupervisor(null);
     setFbUid(auth.currentUser?.uid ?? null);
     setUser(loggedUser);
     if (!loggedUser.mustChangePassword) {
@@ -554,6 +574,7 @@ export default function App() {
   };
 
   const handleInspectBranch = (branchUser: AuthUser) => {
+    setPreviewSupervisor(null);
     setActiveWorkspaceId(branchUser.workspaceId);
     setInspectedBranch(branchUser);
     setNav({ page: 'dashboard' });
@@ -561,10 +582,45 @@ export default function App() {
   };
 
   const handleExitBranchInspection = () => {
+    setPreviewSupervisor(null);
     setActiveWorkspaceId(null);
     setInspectedBranch(null);
     setNav({ page: 'dashboard' });
     if (user) loadWorkspaceData(user);
+  };
+
+  const handleStartPreviewSupervisor = (target: AuthUser) => {
+    if (!user || target.id === user.id || target.isSuperAdmin) return;
+    setShowNewIncoming(false);
+    setShowNewOutgoing(false);
+    setShowCollectProfit(false);
+    setShowProfileModal(false);
+    setShowLoginLogsModal(false);
+    setShowGlobalSearch(false);
+    setMobileMenuOpen(false);
+    setPreviewPrevPage(nav.page);
+
+    const currentActiveWsId = inspectedBranch?.workspaceId ?? user.workspaceId;
+    if (target.workspaceId !== currentActiveWsId) {
+      setActiveWorkspaceId(target.workspaceId);
+    }
+    setPreviewSupervisor(target);
+    setNav(getDefaultNavForUser(target));
+  };
+
+  const handleExitPreviewSupervisor = () => {
+    if (!user) return;
+    setShowNewIncoming(false);
+    setShowNewOutgoing(false);
+    setShowCollectProfit(false);
+    setShowProfileModal(false);
+    setShowLoginLogsModal(false);
+    setShowGlobalSearch(false);
+    setMobileMenuOpen(false);
+    setActiveWorkspaceId(inspectedBranch ? inspectedBranch.workspaceId : null);
+    setPreviewSupervisor(null);
+    const returnPage = isPageVisibleForUser(user, previewPrevPage) ? previewPrevPage : 'supervisors';
+    setNav({ page: returnPage } as NavTarget);
   };
 
   const handleLogout = async () => {
@@ -577,6 +633,7 @@ export default function App() {
     setShowLoginLogsModal(false);
     setActiveWorkspaceId(null);
     setInspectedBranch(null);
+    setPreviewSupervisor(null);
     setAuthToken(null);
     setFbUid(null);
     setUser(null);
@@ -599,9 +656,9 @@ export default function App() {
 
   const todayCairoStr = getCairoNow().cairoDate;
   const limitAlertsBadge = useMemo(() => {
-    if (!user) return { count: 0, hasExceeded: false };
-    const canInc = userHasPermission(user, 'view.incoming');
-    const canOut = userHasPermission(user, 'view.outgoing');
+    if (!viewUser) return { count: 0, hasExceeded: false };
+    const canInc = userHasPermission(viewUser, 'view.incoming');
+    const canOut = userHasPermission(viewUser, 'view.outgoing');
     if (!canInc && !canOut) return { count: 0, hasExceeded: false };
     let count = 0;
     let hasExceeded = false;
@@ -636,7 +693,7 @@ export default function App() {
       }
     }
     return { count, hasExceeded };
-  }, [user, incoming, outgoing, wallets, todayCairoStr]);
+  }, [viewUser, incoming, outgoing, wallets, todayCairoStr]);
 
   if (authChecking) {
     return (
@@ -685,7 +742,7 @@ export default function App() {
     );
   }
 
-  if (!user || user.mustChangePassword) {
+  if (!user || !viewUser || user.mustChangePassword) {
     return <LoginScreen onAuthenticated={handleAuthenticated} mustChangeUser={user?.mustChangePassword ? user : null} />;
   }
 
@@ -697,12 +754,12 @@ export default function App() {
     badgeCount?: number;
     badgeTone?: 'emerald' | 'rose' | 'amber';
   }[] = [
-    { page: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, visible: isPageVisibleForUser(user, 'dashboard') },
+    { page: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, visible: isPageVisibleForUser(viewUser, 'dashboard') },
     {
       page: 'incoming',
       label: 'تفاصيل الوارد',
       icon: ArrowDownLeft,
-      visible: isPageVisibleForUser(user, 'incoming'),
+      visible: isPageVisibleForUser(viewUser, 'incoming'),
       badgeCount: summary.pendingIncomingCount,
       badgeTone: 'emerald',
     },
@@ -710,7 +767,7 @@ export default function App() {
       page: 'outgoing',
       label: 'تفاصيل الصادر',
       icon: ArrowUpRight,
-      visible: isPageVisibleForUser(user, 'outgoing'),
+      visible: isPageVisibleForUser(viewUser, 'outgoing'),
       badgeCount: summary.pendingOutgoingCount,
       badgeTone: 'rose',
     },
@@ -718,18 +775,19 @@ export default function App() {
       page: 'profits',
       label: 'الأرباح والتحصيل',
       icon: Coins,
-      visible: isPageVisibleForUser(user, 'profits'),
+      visible: isPageVisibleForUser(viewUser, 'profits'),
       badgeCount: summary.overCollectedWarning ? 1 : 0,
       badgeTone: 'amber',
     },
-    { page: 'monthly_profits', label: 'الأرباح الشهرية', icon: CalendarDays, visible: isPageVisibleForUser(user, 'monthly_profits') },
-    { page: 'savings', label: 'صندوق التوفير', icon: PiggyBank, visible: isPageVisibleForUser(user, 'savings') },
-    { page: 'wallets', label: 'المحافظ والحسابات', icon: Wallet, visible: isPageVisibleForUser(user, 'wallets') },
+    { page: 'monthly_profits', label: 'الأرباح الشهرية', icon: CalendarDays, visible: isPageVisibleForUser(viewUser, 'monthly_profits') },
+    { page: 'savings', label: 'صندوق التوفير', icon: PiggyBank, visible: isPageVisibleForUser(viewUser, 'savings') },
+    { page: 'wallets', label: 'المحافظ والحسابات', icon: Wallet, visible: isPageVisibleForUser(viewUser, 'wallets') },
+    { page: 'wallets_banks', label: 'المحافظ والبنوك', icon: Landmark, visible: isPageVisibleForUser(viewUser, 'wallets_banks') },
     {
       page: 'limits',
       label: 'الحدود',
       icon: Gauge,
-      visible: isPageVisibleForUser(user, 'limits'),
+      visible: isPageVisibleForUser(viewUser, 'limits'),
       badgeCount: limitAlertsBadge.count,
       badgeTone: limitAlertsBadge.hasExceeded ? 'rose' : 'amber',
     },
@@ -737,16 +795,16 @@ export default function App() {
       page: 'reconciliation',
       label: 'المطابقة والتسويات',
       icon: Scale,
-      visible: isPageVisibleForUser(user, 'reconciliation'),
+      visible: isPageVisibleForUser(viewUser, 'reconciliation'),
       badgeCount: summary.pendingAdjustmentsCount,
       badgeTone: 'amber',
     },
-    { page: 'reports', label: 'التقارير والتصدير', icon: BarChart3, visible: isPageVisibleForUser(user, 'reports') },
-    { page: 'magdy_statement', label: 'بيان مجدي', icon: FileText, visible: isPageVisibleForUser(user, 'magdy_statement') },
-    { page: 'notebook', label: 'مفكرتي', icon: NotebookPen, visible: isPageVisibleForUser(user, 'notebook') },
-    { page: 'supervisors', label: 'إدارة المشرفين', icon: Users, visible: isPageVisibleForUser(user, 'supervisors') },
-    { page: 'audit', label: 'سجل التدقيق', icon: FileSearch, visible: isPageVisibleForUser(user, 'audit') },
-    { page: 'settings', label: 'الإعدادات والنسخ', icon: Settings, visible: isPageVisibleForUser(user, 'settings') },
+    { page: 'reports', label: 'التقارير والتصدير', icon: BarChart3, visible: isPageVisibleForUser(viewUser, 'reports') },
+    { page: 'magdy_statement', label: 'بيان مجدي', icon: FileText, visible: isPageVisibleForUser(viewUser, 'magdy_statement') },
+    { page: 'notebook', label: 'مفكرتي', icon: NotebookPen, visible: isPageVisibleForUser(viewUser, 'notebook') },
+    { page: 'supervisors', label: 'إدارة المشرفين', icon: Users, visible: isPageVisibleForUser(viewUser, 'supervisors') },
+    { page: 'audit', label: 'سجل التدقيق', icon: FileSearch, visible: isPageVisibleForUser(viewUser, 'audit') },
+    { page: 'settings', label: 'الإعدادات والنسخ', icon: Settings, visible: isPageVisibleForUser(viewUser, 'settings') },
   ];
 
   const visibleNavItems = navItems.filter((item) => item.visible);
@@ -757,24 +815,24 @@ export default function App() {
     if (tone === 'emerald') return 'bg-emerald-100 text-emerald-700';
     return 'bg-amber-100 text-amber-800';
   };
-  const currentPageAllowed = isPageVisibleForUser(user, nav.page);
+  const currentPageAllowed = isPageVisibleForUser(viewUser, nav.page);
   const currentTitle = currentPageAllowed ? navItems.find((n) => n.page === nav.page)?.label || 'تحويلات' : 'تحويلات';
 
-  const magdyOnly = isMagdyOnlyUser(user);
-  const canAddIncoming = userHasPermission(user, 'op.incoming.create');
-  const canAddOutgoing = userHasPermission(user, 'op.outgoing.create');
-  const canCollectProfit = userHasPermission(user, 'op.profit.collect');
-  const canOpenFullAudit = isPageVisibleForUser(user, 'audit');
-  const displayName = (user.fullName || '').trim() || user.username;
+  const magdyOnly = isMagdyOnlyUser(viewUser);
+  const canAddIncoming = userHasPermission(viewUser, 'op.incoming.create');
+  const canAddOutgoing = userHasPermission(viewUser, 'op.outgoing.create');
+  const canCollectProfit = userHasPermission(viewUser, 'op.profit.collect');
+  const canOpenFullAudit = isPageVisibleForUser(viewUser, 'audit');
+  const displayName = (viewUser.fullName || '').trim() || viewUser.username;
   const monogram = Array.from(displayName)[0]?.toUpperCase() || 'م';
-  const roleLabel = user.isSuperAdmin
+  const roleLabel = viewUser.isSuperAdmin
     ? 'مرحباً بك · المدير العام'
-    : user.isBranchOwner
+    : viewUser.isBranchOwner
     ? 'مرحباً بك · حساب فرعي مستقل'
     : 'مرحباً بك · مشرف فرعي';
 
   const navigateTo = (target: NavTarget) => {
-    if (!isPageVisibleForUser(user, target.page)) return;
+    if (!isPageVisibleForUser(viewUser, target.page)) return;
     setNav(target);
     setMobileMenuOpen(false);
   };
@@ -830,19 +888,24 @@ export default function App() {
             {!magdyOnly && (
               <button
                 type="button"
-                onClick={() => setShowProfileModal(true)}
-                title="تعديل الاسم الشخصي وكلمة المرور"
-                className="w-full text-right text-xs rounded-lg px-2.5 py-2 border border-transparent hover:border-slate-200 hover:bg-slate-50 transition-colors cursor-pointer group"
+                disabled={isPreviewing}
+                onClick={() => {
+                  if (!isPreviewing) setShowProfileModal(true);
+                }}
+                title={isPreviewing ? 'معاينة فقط — تعديل الملف الشخصي معطل' : 'تعديل الاسم الشخصي وكلمة المرور'}
+                className={`w-full text-right text-xs rounded-lg px-2.5 py-2 border border-transparent transition-colors group ${
+                  isPreviewing ? 'cursor-default opacity-90' : 'hover:border-slate-200 hover:bg-slate-50 cursor-pointer'
+                }`}
               >
                 <div className="font-bold text-slate-900 flex items-center justify-between gap-2">
                   <span className="truncate">{displayName}</span>
                   <Pencil className="w-3 h-3 text-slate-400 group-hover:text-slate-700 shrink-0" />
                 </div>
                 <div className="text-slate-500 mt-0.5 truncate">
-                  <span className="font-mono-num">{user.username}</span> ·{' '}
-                  {user.isSuperAdmin
+                  <span className="font-mono-num">{viewUser.username}</span> ·{' '}
+                  {viewUser.isSuperAdmin
                     ? 'المدير العام'
-                    : user.isBranchOwner
+                    : viewUser.isBranchOwner
                     ? 'حساب فرعي مستقل'
                     : visibleNavItems.length === 0
                     ? 'لا توجد أقسام متاحة'
@@ -852,11 +915,15 @@ export default function App() {
             )}
             <PWAInstallButton />
             <button
-              onClick={handleLogout}
-              className="w-full px-3 py-2 text-xs font-medium text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg flex items-center justify-center gap-2 cursor-pointer"
+              onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
+              className={`w-full px-3 py-2 text-xs font-medium rounded-lg flex items-center justify-center gap-2 cursor-pointer border ${
+                isPreviewing
+                  ? 'text-amber-900 border-amber-300 bg-amber-50 hover:bg-amber-100'
+                  : 'text-rose-700 border-rose-200 hover:bg-rose-50'
+              }`}
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>تسجيل الخروج</span>
+              {isPreviewing ? <X className="w-3.5 h-3.5" /> : <LogOut className="w-3.5 h-3.5" />}
+              <span>{isPreviewing ? 'إنهاء المعاينة' : 'تسجيل الخروج'}</span>
             </button>
           </div>
         </aside>
@@ -905,11 +972,15 @@ export default function App() {
               <div className="p-4 border-t border-slate-200 space-y-2.5">
                 <PWAInstallButton />
                 <button
-                  onClick={handleLogout}
-                  className="w-full px-3 py-2 text-xs font-medium text-rose-700 border border-rose-200 rounded-lg flex items-center justify-center gap-2"
+                  onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
+                  className={`w-full px-3 py-2 text-xs font-medium rounded-lg flex items-center justify-center gap-2 border ${
+                    isPreviewing
+                      ? 'text-amber-900 border-amber-300 bg-amber-50'
+                      : 'text-rose-700 border-rose-200'
+                  }`}
                 >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>تسجيل الخروج</span>
+                  {isPreviewing ? <X className="w-3.5 h-3.5" /> : <LogOut className="w-3.5 h-3.5" />}
+                  <span>{isPreviewing ? 'إنهاء المعاينة' : 'تسجيل الخروج'}</span>
                 </button>
               </div>
             </div>
@@ -918,7 +989,38 @@ export default function App() {
 
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-w-0">
-          <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4 sticky top-0 z-20">
+          {previewSupervisor && (
+            <div
+              role="region"
+              aria-label="وضع معاينة المشرف"
+              className="sticky top-0 z-30 bg-amber-500 text-amber-950 border-b border-amber-600/30 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs sm:text-sm shadow-sm"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Eye className="w-4 h-4 shrink-0" />
+                <div className="min-w-0 leading-snug">
+                  <strong>وضع المعاينة فقط:</strong> تشاهد الموقع الآن كما يظهر للمشرف{' '}
+                  <strong>{previewSupervisor.fullName || previewSupervisor.username}</strong>{' '}
+                  <span className="font-mono-num" dir="ltr">(@{previewSupervisor.username})</span>
+                  {previewSupervisor.isBranchOwner
+                    ? ' — حساب فرعي مستقل'
+                    : previewSupervisor.accountScope === 'isolated_branch'
+                    ? ' — مشرف داخل حساب مستقل'
+                    : ' — مطلع على الرئيسي'}
+                  {' '}· دون الدخول إلى حسابه أو تغيير بياناته.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleExitPreviewSupervisor}
+                className="px-3.5 py-1.5 text-xs font-bold text-amber-50 bg-amber-950 hover:bg-slate-900 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>إنهاء المعاينة</span>
+              </button>
+            </div>
+          )}
+
+          <header className={`bg-white border-b border-slate-200 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4 sticky z-20 ${previewSupervisor ? 'top-[52px] sm:top-[44px]' : 'top-0'}`}>
             <div className="flex items-center gap-3 min-w-0">
               <button
                 onClick={() => setMobileMenuOpen(true)}
@@ -948,8 +1050,14 @@ export default function App() {
               )}
               {canAddIncoming && (
                 <button
-                  onClick={() => setShowNewIncoming(true)}
-                  className="px-3 sm:px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  disabled={isPreviewing}
+                  onClick={() => {
+                    if (!isPreviewing) setShowNewIncoming(true);
+                  }}
+                  title={isPreviewing ? 'معاينة فقط — تم تعطيل الإضافة أثناء المعاينة' : undefined}
+                  className={`px-3 sm:px-4 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    isPreviewing ? 'opacity-70 cursor-not-allowed' : 'hover:bg-emerald-700 cursor-pointer'
+                  }`}
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>وارد جديد</span>
@@ -957,8 +1065,14 @@ export default function App() {
               )}
               {canAddOutgoing && (
                 <button
-                  onClick={() => setShowNewOutgoing(true)}
-                  className="px-3 sm:px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  disabled={isPreviewing}
+                  onClick={() => {
+                    if (!isPreviewing) setShowNewOutgoing(true);
+                  }}
+                  title={isPreviewing ? 'معاينة فقط — تم تعطيل الإضافة أثناء المعاينة' : undefined}
+                  className={`px-3 sm:px-4 py-2 text-xs font-semibold text-white bg-rose-600 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    isPreviewing ? 'opacity-70 cursor-not-allowed' : 'hover:bg-rose-700 cursor-pointer'
+                  }`}
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>صادر جديد</span>
@@ -966,8 +1080,14 @@ export default function App() {
               )}
               {canCollectProfit && (
                 <button
-                  onClick={() => setShowCollectProfit(true)}
-                  className="hidden sm:flex px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  disabled={isPreviewing}
+                  onClick={() => {
+                    if (!isPreviewing) setShowCollectProfit(true);
+                  }}
+                  title={isPreviewing ? 'معاينة فقط — تم تعطيل التحصيل أثناء المعاينة' : undefined}
+                  className={`hidden sm:flex px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    isPreviewing ? 'opacity-70 cursor-not-allowed' : 'hover:bg-indigo-700 cursor-pointer'
+                  }`}
                 >
                   <Coins className="w-3.5 h-3.5" />
                   <span>تحصيل ربح</span>
@@ -975,6 +1095,40 @@ export default function App() {
               )}
             </div>
           </header>
+
+          {(isPageVisibleForUser(viewUser, 'notebook') || isPageVisibleForUser(viewUser, 'wallets_banks')) && (
+            <div className="bg-slate-50/90 border-b border-slate-200 px-4 sm:px-6 py-2 flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-semibold text-slate-600">تم تحديث:</span>
+              {isPageVisibleForUser(viewUser, 'notebook') && (
+                <button
+                  type="button"
+                  onClick={() => navigateTo({ page: 'notebook' })}
+                  className={`px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    nav.page === 'notebook'
+                      ? 'bg-teal-600 text-white border-teal-600'
+                      : 'bg-white text-teal-800 border-teal-200 hover:bg-teal-50'
+                  }`}
+                >
+                  <NotebookPen className="w-3.5 h-3.5" />
+                  <span>قسم مفكرتي</span>
+                </button>
+              )}
+              {isPageVisibleForUser(viewUser, 'wallets_banks') && (
+                <button
+                  type="button"
+                  onClick={() => navigateTo({ page: 'wallets_banks' })}
+                  className={`px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    nav.page === 'wallets_banks'
+                      ? 'bg-sky-600 text-white border-sky-600'
+                      : 'bg-white text-sky-800 border-sky-200 hover:bg-sky-50'
+                  }`}
+                >
+                  <Landmark className="w-3.5 h-3.5" />
+                  <span>قسم المحافظ والبنوك</span>
+                </button>
+              )}
+            </div>
+          )}
 
           <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-5">
             {/* Top Executive Header Bar */}
@@ -993,12 +1147,16 @@ export default function App() {
                   </h2>
                   <button
                     type="button"
-                    onClick={handleLogout}
-                    title="تسجيل الخروج"
-                    aria-label="تسجيل الخروج"
-                    className="min-w-[44px] min-h-[44px] p-2.5 text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-600 border border-rose-400/30 hover:border-rose-500 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                    onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
+                    title={isPreviewing ? 'إنهاء المعاينة والعودة لحسابك' : 'تسجيل الخروج'}
+                    aria-label={isPreviewing ? 'إنهاء المعاينة' : 'تسجيل الخروج'}
+                    className={`min-w-[44px] min-h-[44px] p-2.5 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${
+                      isPreviewing
+                        ? 'text-amber-200 hover:text-amber-950 bg-amber-400/20 hover:bg-amber-400 border border-amber-300/40 focus-visible:ring-amber-300'
+                        : 'text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-600 border border-rose-400/30 hover:border-rose-500 focus-visible:ring-rose-400'
+                    }`}
                   >
-                    <LogOut className="w-[18px] h-[18px]" />
+                    {isPreviewing ? <X className="w-[18px] h-[18px]" /> : <LogOut className="w-[18px] h-[18px]" />}
                   </button>
                 </div>
               </section>
@@ -1014,9 +1172,16 @@ export default function App() {
                 <div className="relative flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-5">
                   <button
                     type="button"
-                    onClick={() => setShowProfileModal(true)}
-                    title="اضغط لتعديل الاسم الشخصي وكلمة المرور"
-                    className="group flex items-center gap-3.5 sm:gap-4 min-w-[200px] sm:min-w-0 flex-1 text-right rounded-xl -m-1.5 p-1.5 hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 transition-colors cursor-pointer"
+                    disabled={isPreviewing}
+                    onClick={() => {
+                      if (!isPreviewing) setShowProfileModal(true);
+                    }}
+                    title={isPreviewing ? 'معاينة فقط — تعديل الملف الشخصي معطل' : 'اضغط لتعديل الاسم الشخصي وكلمة المرور'}
+                    className={`group flex items-center gap-3.5 sm:gap-4 min-w-[200px] sm:min-w-0 flex-1 text-right rounded-xl -m-1.5 p-1.5 transition-colors ${
+                      isPreviewing
+                        ? 'cursor-default'
+                        : 'hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70 cursor-pointer'
+                    }`}
                   >
                     <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-amber-400/15 border border-amber-300/35 group-hover:bg-amber-400/20 group-hover:border-amber-300/60 text-amber-200 font-display font-extrabold text-xl sm:text-2xl flex items-center justify-center shrink-0 transition-colors">
                       {monogram}
@@ -1032,22 +1197,22 @@ export default function App() {
                         <Pencil className="w-4 h-4 text-slate-400 group-hover:text-amber-300 transition-colors shrink-0" />
                       </div>
                       <div className="text-[11px] sm:text-xs text-slate-400 group-hover:text-slate-300 transition-colors mt-0.5 truncate">
-                        <span className="font-mono-num">@{user.username}</span> · اضغط لتعديل الاسم وكلمة المرور
+                        <span className="font-mono-num">@{viewUser.username}</span> · اضغط لتعديل الاسم وكلمة المرور
                       </div>
                     </div>
                   </button>
 
                   <div className="flex items-center gap-2 shrink-0 mr-auto">
-                    {canViewProfitTotals && (
+                    {effectiveCanViewProfitTotals && (
                       <button
                         type="button"
                         onClick={() => {
-                          if (isPageVisibleForUser(user, 'profits')) {
+                          if (isPageVisibleForUser(viewUser, 'profits')) {
                             navigateTo({ page: 'profits', tab: 'ledger' });
                           }
                         }}
                         className={`min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl border font-mono-num text-sm sm:text-base font-extrabold whitespace-nowrap shrink-0 transition-colors ${
-                          isPageVisibleForUser(user, 'profits') ? 'cursor-pointer hover:bg-amber-400/20' : 'cursor-default'
+                          isPageVisibleForUser(viewUser, 'profits') ? 'cursor-pointer hover:bg-amber-400/20' : 'cursor-default'
                         } ${
                           summary.uncollectedProfitPiasters < 0
                             ? 'bg-rose-500/15 border-rose-400/35 text-rose-200'
@@ -1060,27 +1225,39 @@ export default function App() {
 
                     <button
                       type="button"
-                      onClick={() => setShowLoginLogsModal(true)}
-                      className="min-h-[44px] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-slate-100 bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
+                      disabled={isPreviewing}
+                      onClick={() => {
+                        if (!isPreviewing) setShowLoginLogsModal(true);
+                      }}
+                      title={isPreviewing ? 'معاينة فقط — سجلات الدخول معطلة' : undefined}
+                      className={`min-h-[44px] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-slate-100 bg-white/10 border border-white/15 rounded-xl flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+                        isPreviewing
+                          ? 'opacity-65 cursor-not-allowed'
+                          : 'hover:bg-white/15 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70'
+                      }`}
                     >
                       <History className="w-4 h-4 text-amber-300 shrink-0" />
                       <span>سجلات الدخول</span>
                     </button>
                     <button
                       type="button"
-                      onClick={handleLogout}
-                      title="تسجيل الخروج"
-                      aria-label="تسجيل الخروج"
-                      className="min-w-[44px] min-h-[44px] p-2.5 text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-600 border border-rose-400/30 hover:border-rose-500 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                      onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
+                      title={isPreviewing ? 'إنهاء المعاينة والعودة لحسابك' : 'تسجيل الخروج'}
+                      aria-label={isPreviewing ? 'إنهاء المعاينة' : 'تسجيل الخروج'}
+                      className={`min-w-[44px] min-h-[44px] p-2.5 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${
+                        isPreviewing
+                          ? 'text-amber-200 hover:text-amber-950 bg-amber-400/20 hover:bg-amber-400 border border-amber-300/40 focus-visible:ring-amber-300'
+                          : 'text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-600 border border-rose-400/30 hover:border-rose-500 focus-visible:ring-rose-400'
+                      }`}
                     >
-                      <LogOut className="w-[18px] h-[18px]" />
+                      {isPreviewing ? <X className="w-[18px] h-[18px]" /> : <LogOut className="w-[18px] h-[18px]" />}
                     </button>
                   </div>
                 </div>
               </section>
             )}
 
-            {inspectedBranch && (
+            {inspectedBranch && !previewSupervisor && (
               <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-3 text-sm">
                 <div className="text-indigo-950">
                   أنت تستعرض الآن الحساب الفرعي المستقل للمشرف:{' '}
@@ -1102,7 +1279,7 @@ export default function App() {
               <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-3 text-sm text-rose-800">
                 <span>{dataError}</span>
                 <button
-                  onClick={() => loadWorkspaceData(user)}
+                  onClick={() => loadWorkspaceData(viewUser, isPreviewing)}
                   className="px-3.5 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-lg cursor-pointer"
                 >
                   إعادة تحميل البيانات
@@ -1119,7 +1296,7 @@ export default function App() {
                 </div>
                 <h2 className="text-base font-bold text-slate-900">لا توجد أقسام متاحة لحسابك حالياً</h2>
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                  {user.accountScope === 'isolated_branch' && !user.isBranchOwner
+                  {viewUser.accountScope === 'isolated_branch' && !viewUser.isBranchOwner
                     ? 'جميع الأقسام محجوبة عن هذا الحساب في الوقت الحالي. يرجى التواصل مع مدير الحساب لتفعيل صلاحيات المشاهدة أو التعديل المطلوبة.'
                     : 'جميع الأقسام محجوبة عن هذا الحساب في الوقت الحالي. يرجى التواصل مع المدير العام لتفعيل صلاحيات المشاهدة أو التعديل المطلوبة.'}
                 </p>
@@ -1130,9 +1307,9 @@ export default function App() {
               <>
                 {nav.page === 'dashboard' && (
                   <DashboardView
-                    user={user}
+                    user={viewUser}
                     summary={summary}
-                    canViewProfitTotals={canViewProfitTotals}
+                    canViewProfitTotals={effectiveCanViewProfitTotals}
                     wallets={wallets}
                     incoming={incoming}
                     outgoing={outgoing}
@@ -1145,40 +1322,46 @@ export default function App() {
 
                 {nav.page === 'incoming' && (
                   <IncomingView
-                    user={user}
+                    user={viewUser}
                     transactions={incoming}
                     wallets={wallets}
                     initialStatusFilter={nav.statusFilter}
-                    onOpenNewIncoming={() => setShowNewIncoming(true)}
-                    onRefresh={() => loadWorkspaceData(user)}
+                    onOpenNewIncoming={() => {
+                      if (!isPreviewing) setShowNewIncoming(true);
+                    }}
+                    onRefresh={() => loadWorkspaceData(viewUser, isPreviewing)}
                     onPrintReport={handlePrintReport}
                   />
                 )}
 
                 {nav.page === 'outgoing' && (
                   <OutgoingView
-                    user={user}
+                    user={viewUser}
                     transactions={outgoing}
                     wallets={wallets}
                     initialStatusFilter={nav.statusFilter}
-                    onOpenNewOutgoing={() => setShowNewOutgoing(true)}
-                    onRefresh={() => loadWorkspaceData(user)}
+                    onOpenNewOutgoing={() => {
+                      if (!isPreviewing) setShowNewOutgoing(true);
+                    }}
+                    onRefresh={() => loadWorkspaceData(viewUser, isPreviewing)}
                     onPrintReport={handlePrintReport}
                   />
                 )}
 
                 {nav.page === 'profits' && (
                   <ProfitsView
-                    user={user}
+                    user={viewUser}
                     summary={summary}
                     incoming={incoming}
                     outgoing={outgoing}
                     collections={collections}
                     wallets={wallets}
-                    canViewTotals={canViewProfitTotals}
+                    canViewTotals={effectiveCanViewProfitTotals}
                     initialTab={nav.tab}
-                    onOpenCollectProfit={() => setShowCollectProfit(true)}
-                    onRefresh={() => loadWorkspaceData(user)}
+                    onOpenCollectProfit={() => {
+                      if (!isPreviewing) setShowCollectProfit(true);
+                    }}
+                    onRefresh={() => loadWorkspaceData(viewUser, isPreviewing)}
                     onPrintReport={handlePrintReport}
                   />
                 )}
@@ -1190,56 +1373,64 @@ export default function App() {
                     collections={collections}
                     savingsMovements={savingsMovements}
                     wallets={wallets}
-                    canViewTotals={canViewProfitTotals}
+                    canViewTotals={effectiveCanViewProfitTotals}
                     onPrintReport={handlePrintReport}
                   />
                 )}
 
                 {nav.page === 'savings' && (
                   <SavingsView
-                    user={user}
+                    user={viewUser}
                     boxes={savingsBoxes}
                     movements={savingsMovements}
                     wallets={wallets}
                     summary={summary}
-                    canViewProfitTotals={canViewProfitTotals}
-                    onRefresh={() => loadWorkspaceData(user)}
+                    canViewProfitTotals={effectiveCanViewProfitTotals}
+                    onRefresh={() => loadWorkspaceData(viewUser, isPreviewing)}
                     onPrintReport={handlePrintReport}
                   />
                 )}
 
                 {nav.page === 'wallets' && (
                   <WalletsView
-                    user={user}
+                    user={viewUser}
                     wallets={wallets}
                     incoming={incoming}
                     outgoing={outgoing}
                     adjustments={adjustments}
                     initialSelectedWalletId={nav.selectedWalletId}
-                    onRefresh={() => loadWorkspaceData(user)}
+                    onRefresh={() => loadWorkspaceData(viewUser, isPreviewing)}
+                  />
+                )}
+
+                {nav.page === 'wallets_banks' && (
+                  <WalletsAndBanksView
+                    user={viewUser}
+                    incoming={incoming}
+                    outgoing={outgoing}
                   />
                 )}
 
                 {nav.page === 'limits' && (
                   <LimitsView
-                    user={user}
+                    user={viewUser}
                     incoming={incoming}
                     outgoing={outgoing}
                     wallets={wallets}
-                    canViewProfitTotals={canViewProfitTotals}
+                    canViewProfitTotals={effectiveCanViewProfitTotals}
                     initialDirection={nav.direction}
-                    onRefresh={() => loadWorkspaceData(user)}
+                    onRefresh={() => loadWorkspaceData(viewUser, isPreviewing)}
                     onPrintReport={handlePrintReport}
                   />
                 )}
 
                 {nav.page === 'reconciliation' && (
                   <ReconciliationView
-                    user={user}
+                    user={viewUser}
                     wallets={wallets}
                     adjustments={adjustments}
                     settings={settings}
-                    onRefresh={() => loadWorkspaceData(user)}
+                    onRefresh={() => loadWorkspaceData(viewUser, isPreviewing)}
                   />
                 )}
 
@@ -1252,14 +1443,14 @@ export default function App() {
                     recipients={recipients}
                     adjustments={adjustments}
                     savingsMovements={savingsMovements}
-                    canViewProfitTotals={canViewProfitTotals}
+                    canViewProfitTotals={effectiveCanViewProfitTotals}
                     onPrintReport={handlePrintReport}
                   />
                 )}
 
                 {nav.page === 'magdy_statement' && (
                   <MagdyStatementView
-                    user={user}
+                    user={viewUser}
                     incoming={incoming}
                     outgoing={outgoing}
                     wallets={wallets}
@@ -1268,18 +1459,28 @@ export default function App() {
                 )}
 
                 {nav.page === 'notebook' && (
-                  <PersonalNotebookView onPrintReport={handlePrintReport} />
+                  <PersonalNotebookView
+                    key={`${viewUser.id}_${isPreviewing ? 'preview' : 'live'}`}
+                    user={viewUser}
+                    previewMode={isPreviewing}
+                    onPrintReport={handlePrintReport}
+                  />
                 )}
 
                 {nav.page === 'supervisors' && (
-                  <SupervisorsView currentUser={user} onInspectBranch={handleInspectBranch} />
+                  <SupervisorsView
+                    currentUser={viewUser}
+                    onInspectBranch={isPreviewing ? undefined : handleInspectBranch}
+                    onPreviewSupervisor={isPreviewing ? undefined : handleStartPreviewSupervisor}
+                    previewMode={isPreviewing}
+                  />
                 )}
 
                 {nav.page === 'audit' && (
                   <AuditLogView
-                    key={inspectedBranch?.workspaceId ?? user.workspaceId}
-                    workspaceId={inspectedBranch?.workspaceId ?? user.workspaceId}
-                    user={user}
+                    key={previewSupervisor ? previewSupervisor.workspaceId : inspectedBranch?.workspaceId ?? user.workspaceId}
+                    workspaceId={previewSupervisor ? previewSupervisor.workspaceId : inspectedBranch?.workspaceId ?? user.workspaceId}
+                    user={viewUser}
                     incoming={incoming}
                     outgoing={outgoing}
                     wallets={wallets}
@@ -1288,8 +1489,8 @@ export default function App() {
                     savingsBoxes={savingsBoxes}
                     savingsMovements={savingsMovements}
                     summary={summary}
-                    canViewProfitTotals={canViewProfitTotals}
-                    onRefresh={() => loadWorkspaceData(user)}
+                    canViewProfitTotals={effectiveCanViewProfitTotals}
+                    onRefresh={() => loadWorkspaceData(viewUser, isPreviewing)}
                     onNavigate={navigateTo}
                   />
                 )}
@@ -1310,7 +1511,7 @@ export default function App() {
       </div>
 
       {/* Transaction Modals */}
-      {showNewIncoming && canAddIncoming && (
+      {!isPreviewing && showNewIncoming && canAddIncoming && (
         <NewIncomingModal
           user={user}
           wallets={wallets}
@@ -1324,7 +1525,7 @@ export default function App() {
         />
       )}
 
-      {showNewOutgoing && canAddOutgoing && (
+      {!isPreviewing && showNewOutgoing && canAddOutgoing && (
         <NewOutgoingModal
           user={user}
           wallets={wallets}
@@ -1338,7 +1539,7 @@ export default function App() {
         />
       )}
 
-      {showCollectProfit && canCollectProfit && (
+      {!isPreviewing && showCollectProfit && canCollectProfit && (
         <CollectProfitModal
           wallets={wallets}
           uncollectedProfitPiasters={summary.uncollectedProfitPiasters}
@@ -1347,7 +1548,7 @@ export default function App() {
         />
       )}
 
-      {showProfileModal && (
+      {!isPreviewing && showProfileModal && (
         <ProfileEditModal
           user={user}
           onClose={() => setShowProfileModal(false)}
@@ -1355,7 +1556,7 @@ export default function App() {
         />
       )}
 
-      {showLoginLogsModal && (
+      {!isPreviewing && showLoginLogsModal && (
         <LoginLogsModal
           user={user}
           inspectedBranchName={inspectedBranch?.fullName || null}
@@ -1367,8 +1568,8 @@ export default function App() {
 
       {showGlobalSearch && (
         <GlobalSearchModal
-          user={user}
-          canViewProfitTotals={canViewProfitTotals}
+          user={viewUser}
+          canViewProfitTotals={effectiveCanViewProfitTotals}
           incoming={incoming}
           outgoing={outgoing}
           wallets={wallets}

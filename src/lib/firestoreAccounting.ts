@@ -57,6 +57,9 @@ import type {
   SavingsMovementType,
   SavingsSourceType,
   TransferChannel,
+  WalletBankLimitCard,
+  WalletBankLimitUnit,
+  WalletBankTrackingMode,
   WalletRecord,
   WalletType,
 } from '../shared/types.ts';
@@ -715,12 +718,19 @@ function getCairoIsoWeekKey(ymd: string): string {
   return `${date.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
 }
 
+function isThurayaOrNabilBoxName(name: string): 'thuraya' | 'nabil' | null {
+  const n = (name || '').trim().toLowerCase();
+  if (n.includes('ثريا') || n.includes('ثري')) return 'thuraya';
+  if (n.includes('نبيل')) return 'nabil';
+  return null;
+}
+
 async function applyAutoSavingsForApprovedIncoming(
   actor: RawUserDoc,
   wsId: number,
   txDoc: IncomingTransaction
 ): Promise<number> {
-  if (txDoc.status !== 'approved') return 0;
+  if (txDoc.status !== 'approved' || txDoc.entryKind !== 'normal') return 0;
   const wsKey = wsDocId(wsId);
   const wsRef = doc(db, 'workspaces', wsKey);
   try {
@@ -728,41 +738,73 @@ async function applyAutoSavingsForApprovedIncoming(
       fetchRawSavingsBoxes(wsId),
       fetchRawSavingsMovements(wsId),
     ]);
-    const eligible = boxes.filter((b) => {
-      if (!b.isActive || !b.autoEnabled || b.autoSchedule !== 'per_deposit') return false;
-      if (b.autoMode === 'percent') {
-        const netTxProfitAfterFee = txDoc.profitPiasters - Number(txDoc.bankFeePiasters || 0);
-        return b.autoPercentThousandths > 0 && netTxProfitAfterFee > 0;
+    const baseProfitPiasters = Math.max(0, txDoc.profitPiasters);
+    const activeBoxes = boxes.filter((b) => b.isActive);
+
+    // Match Thuraya (33%) and Nabil (33%) savings boxes first — leaves remaining ~34% in site net profit.
+    // Bank fees are deducted from the main incoming balance, NOT from this profit.
+    const thurayaBox = activeBoxes.find((b) => isThurayaOrNabilBoxName(b.name) === 'thuraya');
+    const nabilBox = activeBoxes.find((b) => isThurayaOrNabilBoxName(b.name) === 'nabil');
+
+    const targets = new Map<number, { box: SavingsBox; mode: 'percent' | 'fixed'; pctThousandths: number; fixedPiasters: number; isCoreSplit: boolean }>();
+
+    if (thurayaBox && baseProfitPiasters > 0) {
+      const pct =
+        thurayaBox.autoEnabled && thurayaBox.autoMode === 'percent' && thurayaBox.autoPercentThousandths > 0
+          ? thurayaBox.autoPercentThousandths
+          : 33000;
+      targets.set(thurayaBox.id, { box: thurayaBox, mode: 'percent', pctThousandths: pct, fixedPiasters: 0, isCoreSplit: true });
+    }
+    if (nabilBox && baseProfitPiasters > 0) {
+      const pct =
+        nabilBox.autoEnabled && nabilBox.autoMode === 'percent' && nabilBox.autoPercentThousandths > 0
+          ? nabilBox.autoPercentThousandths
+          : 33000;
+      targets.set(nabilBox.id, { box: nabilBox, mode: 'percent', pctThousandths: pct, fixedPiasters: 0, isCoreSplit: true });
+    }
+
+    for (const b of activeBoxes) {
+      if (targets.has(b.id)) continue;
+      if (!b.autoEnabled || b.autoSchedule !== 'per_deposit') continue;
+      if (b.autoMode === 'percent' && b.autoPercentThousandths > 0 && baseProfitPiasters > 0) {
+        targets.set(b.id, { box: b, mode: 'percent', pctThousandths: b.autoPercentThousandths, fixedPiasters: 0, isCoreSplit: false });
+      } else if (b.autoMode === 'fixed' && (b.autoFixedPiasters || 0) > 0) {
+        targets.set(b.id, { box: b, mode: 'fixed', pctThousandths: 0, fixedPiasters: Math.round(b.autoFixedPiasters || 0), isCoreSplit: false });
       }
-      if (b.autoMode === 'fixed') {
-        return (b.autoFixedPiasters || 0) > 0 && txDoc.entryKind === 'normal';
-      }
-      return false;
-    });
-    if (eligible.length === 0) return 0;
+    }
+
+    if (targets.size === 0) return 0;
 
     const existingKeys = new Set(existingMovs.map((m) => m.autoKey).filter(Boolean) as string[]);
     const nowCairo = getCairoNow().cairoDisplay;
-    const netTxProfitAfterFee = Math.max(0, txDoc.profitPiasters - Number(txDoc.bankFeePiasters || 0));
+    let allocatedPercentTotal = 0;
     let createdCount = 0;
 
-    for (const box of eligible) {
+    for (const target of targets.values()) {
+      const { box } = target;
       const autoKey = `inc:${txDoc.id}:box:${box.id}`;
       if (existingKeys.has(autoKey)) continue;
-      const amountPiasters =
-        box.autoMode === 'percent'
-          ? computeRoundHalfUpShare(netTxProfitAfterFee, box.autoPercentThousandths)
-          : Math.round(box.autoFixedPiasters || 0);
+
+      let amountPiasters = 0;
+      if (target.mode === 'percent') {
+        const rawShare = computeRoundHalfUpShare(baseProfitPiasters, target.pctThousandths);
+        const remainingProfit = Math.max(0, baseProfitPiasters - allocatedPercentTotal);
+        amountPiasters = Math.min(rawShare, remainingProfit);
+        allocatedPercentTotal += amountPiasters;
+      } else {
+        amountPiasters = target.fixedPiasters;
+      }
       if (amountPiasters <= 0) continue;
 
       const pctLabel =
-        box.autoMode === 'percent'
-          ? `${(box.autoPercentThousandths / 1000).toString()}%`
+        target.mode === 'percent'
+          ? `${(target.pctThousandths / 1000).toString()}%`
           : `${(amountPiasters / 100).toLocaleString('en-US')} ج.م`;
-      const note =
-        box.autoMode === 'percent'
-          ? `استقطاع تلقائي (${pctLabel}) من ربح الوارد ${txDoc.txCode} بعد عمولة البنك`
-          : `استقطاع ثابت تلقائي (${pctLabel}) من الأرباح بعد العمولات مع الوارد ${txDoc.txCode}`;
+      const note = target.isCoreSplit
+        ? `تقسيم تلقائي (${pctLabel}) من ربح الوارد ${txDoc.txCode} — الباقي يُضاف لربح الموقع`
+        : target.mode === 'percent'
+        ? `استقطاع تلقائي (${pctLabel}) من ربح الوارد ${txDoc.txCode}`
+        : `استقطاع ثابت تلقائي (${pctLabel}) من الأرباح مع الوارد ${txDoc.txCode}`;
 
       await runTransaction(db, async (tx) => {
         const wsSnap = await tx.get(wsRef);
@@ -858,7 +900,7 @@ async function syncLinkedSavingsForEditedIncoming(
   wsId: number,
   incomingTxId: number,
   newProfitPiasters: number,
-  bankFeePiasters = 0
+  _bankFeePiasters = 0
 ): Promise<void> {
   const wsKey = wsDocId(wsId);
   try {
@@ -870,11 +912,19 @@ async function syncLinkedSavingsForEditedIncoming(
     const linked = movs.filter(
       (m) => m.linkedIncomingTxId === incomingTxId && m.type === 'deposit' && m.entryKind === 'auto_deposit'
     );
-    const netAfterBankFee = Math.max(0, newProfitPiasters - Number(bankFeePiasters || 0));
+    const baseProfit = Math.max(0, newProfitPiasters);
     for (const m of linked) {
       const box = boxMap.get(m.boxId);
-      if (!box || box.autoMode !== 'percent' || box.autoPercentThousandths <= 0) continue;
-      const nextAmount = computeRoundHalfUpShare(netAfterBankFee, box.autoPercentThousandths);
+      if (!box) continue;
+      const isCoreSplit = isThurayaOrNabilBoxName(box.name) !== null;
+      const pctThousandths =
+        box.autoMode === 'percent' && box.autoPercentThousandths > 0
+          ? box.autoPercentThousandths
+          : isCoreSplit
+          ? 33000
+          : 0;
+      if (pctThousandths <= 0) continue;
+      const nextAmount = computeRoundHalfUpShare(baseProfit, pctThousandths);
       const movRef = doc(db, 'workspaces', wsKey, 'savingsMovements', String(m.id));
       if (nextAmount <= 0) {
         await deleteDoc(movRef);
@@ -910,8 +960,15 @@ async function applyAutoSavingsForApprovedOutgoing(
       fetchRawIncoming(wsId),
       fetchRawOutgoing(wsId),
     ]);
+    const boxesHandledByIncoming = new Set(
+      existingMovs
+        .filter((m) => m.entryKind === 'auto_deposit' && m.linkedIncomingTxId !== null && m.linkedIncomingTxId !== undefined)
+        .map((m) => m.boxId)
+    );
     const eligible = boxes.filter((b) => {
       if (!b.isActive || !b.autoEnabled || b.autoSchedule !== 'per_deposit') return false;
+      // Avoid double-deducting boxes already split immediately on approved incoming
+      if (isThurayaOrNabilBoxName(b.name) !== null || boxesHandledByIncoming.has(b.id)) return false;
       if (b.autoMode === 'percent') return b.autoPercentThousandths > 0;
       if (b.autoMode === 'fixed') return (b.autoFixedPiasters || 0) > 0;
       return false;
@@ -1478,7 +1535,7 @@ function computeWalletsWithStats(
     const grossProfitDuePiasters = inc
       .filter((t) => t.walletId === wid && t.status === 'approved')
       .reduce((acc, t) => acc + t.profitPiasters, 0);
-    const totalProfitDuePiasters = grossProfitDuePiasters - totalOutgoingBankFeesFromProfitPiasters;
+    const totalProfitDuePiasters = grossProfitDuePiasters;
     const collectedProfitPiasters = cols
       .filter((c) => c.walletId === wid)
       .reduce((acc, c) => acc + c.amountPiasters, 0);
@@ -1554,17 +1611,17 @@ function computeSummaryFromData(
     0
   );
 
-  const grossProfitDuePiasters = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
-  const profitDueBeforeSavingsPiasters = grossProfitDuePiasters - totalOutgoingBankFeesFromProfitPiasters;
-  const totalProfitDuePiasters = profitDueBeforeSavingsPiasters - totalSavingsDeductedFromProfitPiasters;
   const totalIncomingBankFeesPiasters = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
   const totalBankFeesPiasters = totalIncomingBankFeesPiasters + totalOutgoingBankFeesPiasters;
+  const availableBookBalanceAfterAllFeesPiasters =
+    availableBookBalancePiasters - totalIncomingBankFeesPiasters;
+  const grossProfitDuePiasters = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
+  const profitDueBeforeSavingsPiasters = grossProfitDuePiasters;
+  const totalProfitDuePiasters = profitDueBeforeSavingsPiasters - totalSavingsDeductedFromProfitPiasters;
   const netProfitAfterBankFeesPiasters =
-    grossProfitDuePiasters -
-    totalIncomingBankFeesPiasters -
-    totalOutgoingBankFeesFromProfitPiasters -
-    totalSavingsDeductedFromProfitPiasters;
-  const netAvailableAfterProfitPiasters = availableBookBalancePiasters - profitDueBeforeSavingsPiasters;
+    grossProfitDuePiasters - totalSavingsDeductedFromProfitPiasters;
+  const netAvailableAfterProfitPiasters =
+    availableBookBalanceAfterAllFeesPiasters - profitDueBeforeSavingsPiasters;
   const totalProfitCollectedPiasters = cols.reduce((a, c) => a + c.amountPiasters, 0);
   const uncollectedProfitPiasters = netProfitAfterBankFeesPiasters - totalProfitCollectedPiasters;
 
@@ -1604,20 +1661,14 @@ function computeSummaryFromData(
       const incProfitForPrefix = (prefix: string) =>
         approvedInc
           .filter((t) => t.txDateCairo.startsWith(prefix))
-          .reduce((a, t) => a + t.profitPiasters - Number(t.bankFeePiasters || 0), 0);
-      const outFeeForPrefix = (prefix: string) =>
-        approvedOutProfitFees
-          .filter((t) => t.txDateCairo.startsWith(prefix))
-          .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
+          .reduce((a, t) => a + t.profitPiasters, 0);
 
-      // Display-only daily profit: when outgoing transfers occur today, show today's
-      // realized profit share (weighted incoming rate * today's outgoing amount) minus
-      // today's outgoing bank fees charged to profit. Never affects savings or ledger totals.
+      // Display-only daily profit: bank fees are deducted from the main incoming balance,
+      // not from earned profit. Never affects savings or ledger totals.
       const todayNormalOut = approvedOut.filter(
         (t) => t.entryKind === 'normal' && !t.hasReversal && t.amountPiasters > 0 && t.txDateCairo.startsWith(cairoDate)
       );
       const todayOutAmount = todayNormalOut.reduce((a, t) => a + t.amountPiasters, 0);
-      const todayOutProfitFees = outFeeForPrefix(cairoDate);
       const todayIncomingNetBeforeSavings = incProfitForPrefix(cairoDate);
       const todayOutGrossShare =
         todayOutAmount > 0 && totalIncomingPiasters > 0 && grossProfitDuePiasters > 0
@@ -1627,20 +1678,17 @@ function computeSummaryFromData(
       let todayProfitDisplayPiasters = 0;
       let todayProfitSource: 'outgoing' | 'incoming' | 'none' = 'none';
       if (todayOutAmount > 0) {
-        todayProfitDisplayPiasters = todayOutGrossShare - todayOutProfitFees;
+        todayProfitDisplayPiasters = todayOutGrossShare;
         todayProfitSource = 'outgoing';
       } else if (todayIncomingNetBeforeSavings !== 0) {
         todayProfitDisplayPiasters = todayIncomingNetBeforeSavings;
         todayProfitSource = 'incoming';
-      } else if (todayOutProfitFees !== 0) {
-        todayProfitDisplayPiasters = -todayOutProfitFees;
-        todayProfitSource = 'none';
       }
 
       const todaySavingsDeductedPiasters = savDeductedForPrefix(cairoDate);
-      const monthProfitBeforeSavingsPiasters = incProfitForPrefix(monthPrefix) - outFeeForPrefix(monthPrefix);
+      const monthProfitBeforeSavingsPiasters = incProfitForPrefix(monthPrefix);
       const monthSavingsDeductedPiasters = savDeductedForPrefix(monthPrefix);
-      const yearProfitBeforeSavingsPiasters = incProfitForPrefix(yearPrefix) - outFeeForPrefix(yearPrefix);
+      const yearProfitBeforeSavingsPiasters = incProfitForPrefix(yearPrefix);
       const yearSavingsDeductedPiasters = savDeductedForPrefix(yearPrefix);
 
       return {
@@ -2253,6 +2301,9 @@ export const firestoreApi = {
           status: created.status,
         },
       });
+      if (status === 'approved') {
+        await applyAutoSavingsForApprovedIncoming(actor, wsId, created);
+      }
       return { transaction: created };
     } catch (err) {
       throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/incomingTransactions`);
@@ -2425,10 +2476,95 @@ export const firestoreApi = {
         before: { status: 'pending' },
         after: { status: 'approved', walletBalanceAfterPiasters: walletAfter },
       });
+      await applyAutoSavingsForApprovedIncoming(actor, wsId, updated);
       return { transaction: updated };
     } catch (err) {
       throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/incomingTransactions/${id}`);
     }
+  },
+
+  async getIncomingSavingsStatus(
+    requestedWsId: number | null,
+    id: number
+  ): Promise<{
+    movements: Array<{ id: number; boxName: string; amountPiasters: number; movementDateCairo: string }>;
+  }> {
+    const actor = await getCurrentActorDoc();
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const movs = await fetchRawSavingsMovements(wsId);
+    const linked = movs
+      .filter((m) => m.linkedIncomingTxId === id && m.type === 'deposit' && m.entryKind === 'auto_deposit')
+      .map((m) => ({
+        id: m.id,
+        boxName: m.boxName,
+        amountPiasters: m.amountPiasters,
+        movementDateCairo: m.movementDateCairo,
+      }));
+    return { movements: linked };
+  },
+
+  async distributeIncomingProfitToSavings(
+    requestedWsId: number | null,
+    id: number
+  ): Promise<{
+    createdCount: number;
+    movements: Array<{ id: number; boxName: string; amountPiasters: number; movementDateCairo: string }>;
+    message: string;
+  }> {
+    const actor = await getCurrentActorDoc();
+    if (!actor.isSuperAdmin && !actor.isBranchOwner) {
+      assertPerm(actor, ['op.incoming.approve', 'op.profit.collect', 'fin.tx.correct']);
+    }
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const snap = await getDoc(doc(db, 'workspaces', wsKey, 'incomingTransactions', String(id)));
+    if (!snap.exists()) throw new BusinessError('العملية غير موجودة', 404);
+    const txDoc = snap.data() as IncomingTransaction;
+    if (txDoc.status !== 'approved' || txDoc.entryKind !== 'normal') {
+      throw new BusinessError('يمكن توزيع الأرباح للعمليات الواردة المعتمدة العادية فقط');
+    }
+    if (txDoc.hasReversal) {
+      throw new BusinessError('هذه العملية معكوسة ولا يمكن توزيع أرباحها');
+    }
+    if (txDoc.profitPiasters <= 0) {
+      throw new BusinessError('لا يوجد ربح مسجل لهذه العملية لتوزيعه');
+    }
+
+    const createdCount = await applyAutoSavingsForApprovedIncoming(actor, wsId, txDoc);
+    const movs = await fetchRawSavingsMovements(wsId);
+    const linked = movs
+      .filter((m) => m.linkedIncomingTxId === id && m.type === 'deposit' && m.entryKind === 'auto_deposit')
+      .map((m) => ({
+        id: m.id,
+        boxName: m.boxName,
+        amountPiasters: m.amountPiasters,
+        movementDateCairo: m.movementDateCairo,
+      }));
+
+    if (createdCount > 0) {
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'savings.retroactive.apply',
+        targetType: 'incoming_transaction',
+        targetRef: txDoc.txCode,
+        after: {
+          createdCount,
+          profitPiasters: txDoc.profitPiasters,
+          distributedTotalPiasters: linked.reduce((a, m) => a + m.amountPiasters, 0),
+        },
+      });
+    }
+
+    const message =
+      createdCount > 0
+        ? `تم توزيع نسبة الربح وإضافة ${createdCount} حركة توفير بنجاح (والباقي مضاف لربح الموقع).`
+        : linked.length > 0
+        ? 'تم توزيع نسبة هذا الوارد بالفعل ولا حاجة لإعادة التوزيع.'
+        : 'لم يتم العثور على صناديق توفير نشطة باسم «ثريا» أو «نبيل» — يرجى التأكد من تفعيل الصندوقين في قسم التوفير.';
+
+    return { createdCount, movements: linked, message };
   },
 
   async deleteIncomingPending(requestedWsId: number | null, id: number): Promise<{ deletedId: number }> {
@@ -4525,6 +4661,206 @@ export const firestoreApi = {
     }
   },
 
+  async listWalletBankLimits(requestedWsId: number | null): Promise<{ cards: WalletBankLimitCard[] }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['view.wallets_banks', 'fin.wallets_banks.manage']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    try {
+      const snap = await getDocs(collection(db, 'workspaces', wsKey, 'walletBankLimits'));
+      const cards: WalletBankLimitCard[] = snap.docs
+        .map((d) => {
+          const data = d.data() as any;
+          return {
+            id: String(data.id || d.id),
+            workspaceId: Number(data.workspaceId || wsId),
+            name: String(data.name || ''),
+            channel: (data.channel || 'vodafone_cash') as TransferChannel,
+            accountNumber: String(data.accountNumber || ''),
+            unit: (data.unit === 'USDT' ? 'USDT' : 'EGP') as WalletBankLimitUnit,
+            dailyLimitPiasters: Math.max(0, Math.round(Number(data.dailyLimitPiasters || 0))),
+            monthlyLimitPiasters: Math.max(0, Math.round(Number(data.monthlyLimitPiasters || 0))),
+            dailyRemainingPiasters: Math.max(0, Math.round(Number(data.dailyRemainingPiasters || 0))),
+            monthlyRemainingPiasters: Math.max(0, Math.round(Number(data.monthlyRemainingPiasters || 0))),
+            trackingMode: (data.trackingMode === 'auto_outgoing' ? 'auto_outgoing' : 'manual') as WalletBankTrackingMode,
+            sortOrder: Math.max(0, Math.round(Number(data.sortOrder || 0))),
+            updatedAtCairo: String(data.updatedAtCairo || ''),
+            createdAtCairo: String(data.createdAtCairo || ''),
+          };
+        })
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'ar'));
+      return { cards };
+    } catch (err) {
+      throwWrapped(err, OperationType.LIST, `workspaces/${wsKey}/walletBankLimits`);
+    }
+  },
+
+  async createWalletBankLimit(
+    requestedWsId: number | null,
+    body: {
+      name: string;
+      channel: TransferChannel;
+      accountNumber?: string;
+      unit: WalletBankLimitUnit;
+      dailyLimitPiasters: number;
+      monthlyLimitPiasters: number;
+      dailyRemainingPiasters: number;
+      monthlyRemainingPiasters: number;
+      trackingMode: WalletBankTrackingMode;
+      sortOrder?: number;
+    }
+  ): Promise<{ card: WalletBankLimitCard }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.wallets_banks.manage']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const name = String(body.name || '').trim().slice(0, 120);
+    if (!name) throw new BusinessError('يرجى إدخال اسم المحفظة أو البنك');
+    const now = getCairoNow().cairoDisplay;
+    const id = `wbl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const card: WalletBankLimitCard = {
+      id,
+      workspaceId: wsId,
+      name,
+      channel: body.channel,
+      accountNumber: String(body.accountNumber || '').trim().slice(0, 120),
+      unit: body.unit === 'USDT' ? 'USDT' : 'EGP',
+      dailyLimitPiasters: Math.max(0, Math.round(Number(body.dailyLimitPiasters || 0))),
+      monthlyLimitPiasters: Math.max(0, Math.round(Number(body.monthlyLimitPiasters || 0))),
+      dailyRemainingPiasters: Math.max(0, Math.round(Number(body.dailyRemainingPiasters || 0))),
+      monthlyRemainingPiasters: Math.max(0, Math.round(Number(body.monthlyRemainingPiasters || 0))),
+      trackingMode: body.trackingMode === 'auto_outgoing' ? 'auto_outgoing' : 'manual',
+      sortOrder: Math.max(0, Math.round(Number(body.sortOrder ?? Date.now() % 1000000))),
+      updatedAtCairo: now,
+      createdAtCairo: now,
+    };
+    try {
+      await setDoc(doc(db, 'workspaces', wsKey, 'walletBankLimits', id), card);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'wallet_bank_limit.create',
+        targetType: 'wallet',
+        targetRef: id,
+        after: { name: card.name, channel: card.channel, unit: card.unit },
+      });
+      return { card };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/walletBankLimits/${id}`);
+    }
+  },
+
+  async updateWalletBankLimit(
+    requestedWsId: number | null,
+    id: string,
+    body: {
+      name?: string;
+      channel?: TransferChannel;
+      accountNumber?: string;
+      unit?: WalletBankLimitUnit;
+      dailyLimitPiasters?: number;
+      monthlyLimitPiasters?: number;
+      dailyRemainingPiasters?: number;
+      monthlyRemainingPiasters?: number;
+      trackingMode?: WalletBankTrackingMode;
+      sortOrder?: number;
+    }
+  ): Promise<{ card: WalletBankLimitCard }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.wallets_banks.manage']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const cRef = doc(db, 'workspaces', wsKey, 'walletBankLimits', id);
+    const snap = await getDoc(cRef);
+    if (!snap.exists()) throw new BusinessError('البطاقة غير موجودة', 404);
+    const existing = snap.data() as any;
+    const name = body.name !== undefined ? String(body.name).trim().slice(0, 120) : String(existing.name || '');
+    if (!name) throw new BusinessError('يرجى إدخال اسم المحفظة أو البنك');
+    const updated: WalletBankLimitCard = {
+      id: String(existing.id || id),
+      workspaceId: Number(existing.workspaceId || wsId),
+      name,
+      channel: (body.channel ?? existing.channel ?? 'vodafone_cash') as TransferChannel,
+      accountNumber:
+        body.accountNumber !== undefined
+          ? String(body.accountNumber).trim().slice(0, 120)
+          : String(existing.accountNumber || ''),
+      unit: (body.unit ?? existing.unit) === 'USDT' ? 'USDT' : 'EGP',
+      dailyLimitPiasters: Math.max(
+        0,
+        Math.round(Number(body.dailyLimitPiasters ?? existing.dailyLimitPiasters ?? 0))
+      ),
+      monthlyLimitPiasters: Math.max(
+        0,
+        Math.round(Number(body.monthlyLimitPiasters ?? existing.monthlyLimitPiasters ?? 0))
+      ),
+      dailyRemainingPiasters: Math.max(
+        0,
+        Math.round(Number(body.dailyRemainingPiasters ?? existing.dailyRemainingPiasters ?? 0))
+      ),
+      monthlyRemainingPiasters: Math.max(
+        0,
+        Math.round(Number(body.monthlyRemainingPiasters ?? existing.monthlyRemainingPiasters ?? 0))
+      ),
+      trackingMode:
+        (body.trackingMode ?? existing.trackingMode) === 'auto_outgoing' ? 'auto_outgoing' : 'manual',
+      sortOrder: Math.max(0, Math.round(Number(body.sortOrder ?? existing.sortOrder ?? 0))),
+      updatedAtCairo: getCairoNow().cairoDisplay,
+      createdAtCairo: String(existing.createdAtCairo || getCairoNow().cairoDisplay),
+    };
+    try {
+      await setDoc(cRef, updated);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'wallet_bank_limit.update',
+        targetType: 'wallet',
+        targetRef: id,
+        before: {
+          name: existing.name,
+          dailyRemainingPiasters: existing.dailyRemainingPiasters,
+          monthlyRemainingPiasters: existing.monthlyRemainingPiasters,
+        },
+        after: {
+          name: updated.name,
+          dailyRemainingPiasters: updated.dailyRemainingPiasters,
+          monthlyRemainingPiasters: updated.monthlyRemainingPiasters,
+        },
+      });
+      return { card: updated };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/walletBankLimits/${id}`);
+    }
+  },
+
+  async deleteWalletBankLimit(requestedWsId: number | null, id: string): Promise<{ ok: boolean }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.wallets_banks.manage']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const cRef = doc(db, 'workspaces', wsKey, 'walletBankLimits', id);
+    const snap = await getDoc(cRef);
+    if (!snap.exists()) throw new BusinessError('البطاقة غير موجودة', 404);
+    const existing = snap.data() as any;
+    try {
+      await deleteDoc(cRef);
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'wallet_bank_limit.delete',
+        targetType: 'wallet',
+        targetRef: id,
+        before: { name: existing.name, channel: existing.channel },
+      });
+      return { ok: true };
+    } catch (err) {
+      throwWrapped(err, OperationType.DELETE, `workspaces/${wsKey}/walletBankLimits/${id}`);
+    }
+  },
+
   async listRecipients(requestedWsId: number | null): Promise<{ recipients: RecipientRecord[] }> {
     const actor = await getCurrentActorDoc();
     assertPerm(actor, ['view.incoming', 'view.outgoing', 'op.incoming.create', 'op.outgoing.create', 'op.recipient.manage', 'view.reports']);
@@ -5385,6 +5721,77 @@ export const firestoreApi = {
     }
   },
 
+  async updateUserProfile(
+    id: number,
+    body: { fullName: string; contactInfo: string }
+  ): Promise<{ user: AuthUser }> {
+    const actor = await getCurrentActorDoc();
+    const isMainAdmin = isMainSuperAdmin(actor);
+    const isBranchAdmin = isIsolatedBranchAdmin(actor);
+    if (!isMainAdmin && !isBranchAdmin) {
+      throw new BusinessError('تعديل بيانات المشرفين متاح للمدير العام أو صاحب الحساب المستقل فقط', 403);
+    }
+    const targetSnap = await findManagedUserDoc(actor, id);
+    if (!targetSnap) throw new BusinessError('المستخدم غير موجود', 404);
+    const targetData = targetSnap.data() as any;
+    if (targetData.isSuperAdmin && targetSnap.id !== actor.uid) {
+      throw new BusinessError('لا يمكنك تعديل بيانات المدير الرئيسي');
+    }
+    const cleanName = String(body.fullName || '').trim().slice(0, 120);
+    if (!cleanName) {
+      throw new BusinessError('يرجى إدخال اسم المشرف الكامل');
+    }
+    const cleanContact = String(body.contactInfo || '').trim().slice(0, 200);
+    try {
+      await updateDoc(doc(db, 'users', targetSnap.id), {
+        fullName: cleanName,
+        contactInfo: cleanContact,
+      });
+      await appendAuditLog({
+        workspaceId: isBranchAdmin ? actor.workspaceId : 1,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'user.update_profile',
+        targetType: 'user',
+        targetRef: targetData.username,
+        before: { fullName: targetData.fullName, contactInfo: targetData.contactInfo || '' },
+        after: { fullName: cleanName, contactInfo: cleanContact },
+      });
+      return {
+        user: mapUserDoc({ ...targetData, fullName: cleanName, contactInfo: cleanContact }),
+      };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `users/${targetSnap.id}`);
+    }
+  },
+
+  async setUserMustChangePassword(id: number, mustChangePassword: boolean): Promise<{ user: AuthUser }> {
+    const actor = await getCurrentActorDoc();
+    if (!isMainSuperAdmin(actor)) {
+      throw new BusinessError('إلزام تغيير كلمة المرور متاح للمدير العام فقط', 403);
+    }
+    const targetSnap = await findManagedUserDoc(actor, id);
+    if (!targetSnap) throw new BusinessError('المستخدم غير موجود', 404);
+    const targetData = targetSnap.data() as any;
+    const nextFlag = Boolean(mustChangePassword);
+    try {
+      await updateDoc(doc(db, 'users', targetSnap.id), { mustChangePassword: nextFlag });
+      await appendAuditLog({
+        workspaceId: 1,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'user.must_change_password',
+        targetType: 'user',
+        targetRef: targetData.username,
+        before: { mustChangePassword: Boolean(targetData.mustChangePassword) },
+        after: { mustChangePassword: nextFlag },
+      });
+      return { user: mapUserDoc({ ...targetData, mustChangePassword: nextFlag }) };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `users/${targetSnap.id}`);
+    }
+  },
+
   async deleteUser(id: number, deleteBranchData = false): Promise<{ ok: boolean }> {
     const actor = await getCurrentActorDoc();
     const isMainAdmin = isMainSuperAdmin(actor);
@@ -5419,6 +5826,7 @@ export const firestoreApi = {
           shouldDeleteBranch = true;
           const subCols = [
             'wallets',
+            'walletBankLimits',
             'recipients',
             'incomingTransactions',
             'outgoingTransactions',

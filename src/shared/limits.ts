@@ -1058,7 +1058,8 @@ export function computeWalletNumberNetBalances(params: {
       b.totalIncomingPiasters -
       b.totalProfitPiasters -
       b.totalOutgoingPiasters -
-      b.totalOutgoingBankFeesFromBalancePiasters;
+      b.totalOutgoingBankFeesFromBalancePiasters -
+      b.totalOutgoingBankFeesFromProfitPiasters;
     results.push({
       key: b.key,
       channel: b.channel,
