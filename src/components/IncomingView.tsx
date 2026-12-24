@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Clock, Download, Plus, Printer, Search } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
+import { isInternalTransfer } from '../shared/internalTransfer.ts';
 import { isLimitChannel, resolveTxLimitWalletNumber } from '../shared/limits.ts';
 import { formatPercentFromThousandths, formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
@@ -407,10 +408,23 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                       setSelectedTx(t);
                     }}
                     className={`hover:bg-slate-50 cursor-pointer transition-colors ${
-                      t.status === 'pending' ? 'bg-amber-50/50' : t.entryKind === 'reversal' ? 'bg-amber-50/40' : ''
+                      t.status === 'pending'
+                        ? 'bg-amber-50/50'
+                        : t.entryKind === 'reversal'
+                        ? 'bg-amber-50/40'
+                        : isInternalTransfer(t)
+                        ? 'bg-indigo-50/35'
+                        : ''
                     }`}
                   >
-                    <td className="px-3 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">{t.txCode}</td>
+                    <td className="px-3 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
+                      <div>{t.txCode}</div>
+                      {isInternalTransfer(t) && (
+                        <div className="mt-1 inline-block px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-sans font-bold">
+                          تحويل داخلي
+                        </div>
+                      )}
+                    </td>
                     <td className="px-3 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{t.txDateCairo}</td>
                     <td className="px-3 py-3 text-slate-800">
                       <div>{t.senderName || '—'}</div>

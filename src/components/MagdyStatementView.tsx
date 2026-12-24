@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { exportToExcel, type PrintableReportData, type PrintableReportPage } from '../lib/exportUtils.ts';
+import { isInternalTransfer } from '../shared/internalTransfer.ts';
 import { resolveTxLimitWalletNumber } from '../shared/limits.ts';
 import { formatPiasters, getCairoNow } from '../shared/money.ts';
 import {
@@ -262,12 +263,22 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     const walletsById = new Map<number, WalletRecord>();
     for (const w of wallets) walletsById.set(w.id, w);
 
-    const totalIncomingPiasters = filteredIncoming.reduce((a, t) => a + t.amountPiasters, 0);
-    const incomingCount = filteredIncoming.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
+    const externalIncoming = filteredIncoming.filter((t) => !isInternalTransfer(t));
+    const externalOutgoing = filteredOutgoing.filter((t) => !isInternalTransfer(t));
+    const internalIncoming = filteredIncoming.filter((t) => isInternalTransfer(t));
+    const internalOutgoing = filteredOutgoing.filter((t) => isInternalTransfer(t));
 
-    const totalOutgoingPiasters = filteredOutgoing.reduce((a, t) => a + t.amountPiasters, 0);
-    const outgoingCount = filteredOutgoing.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
-    const differencePiasters = totalIncomingPiasters - totalOutgoingPiasters;
+    const totalIncomingPiasters = externalIncoming.reduce((a, t) => a + t.amountPiasters, 0);
+    const incomingCount = externalIncoming.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
+
+    const totalOutgoingPiasters = externalOutgoing.reduce((a, t) => a + t.amountPiasters, 0);
+    const outgoingCount = externalOutgoing.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
+
+    const internalInTotal = internalIncoming.reduce((a, t) => a + t.amountPiasters, 0);
+    const internalOutTotal = internalOutgoing.reduce((a, t) => a + t.amountPiasters, 0);
+    const internalNetTotal = internalInTotal - internalOutTotal;
+
+    const differencePiasters = totalIncomingPiasters - totalOutgoingPiasters + internalNetTotal;
     const profit3PercentPiasters = Math.round((totalIncomingPiasters * 3) / 100);
     const totalIncomingBankFeesPiasters = filteredIncoming.reduce(
       (a, t) => a + Number(t.bankFeePiasters || 0),
@@ -283,11 +294,17 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     const computeChannelBox = (channel: 'vodafone_cash' | 'instapay') => {
       let inc = 0;
       let out = 0;
+      let internalIn = 0;
+      let internalOut = 0;
       let fees = 0;
       const walletKeys = new Set<string>();
       for (const t of filteredIncoming) {
         if (t.channel !== channel) continue;
-        inc += t.amountPiasters;
+        if (isInternalTransfer(t)) {
+          internalIn += t.amountPiasters;
+        } else {
+          inc += t.amountPiasters;
+        }
         fees += Number(t.bankFeePiasters || 0);
         const resolved = resolveTxLimitWalletNumber(t, walletsById);
         const wk = resolved.normalized || (t.walletId ? `id:${t.walletId}` : '');
@@ -295,17 +312,23 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       }
       for (const t of filteredOutgoing) {
         if (t.channel !== channel) continue;
-        out += t.amountPiasters;
+        if (isInternalTransfer(t)) {
+          internalOut += t.amountPiasters;
+        } else {
+          out += t.amountPiasters;
+        }
         fees += Number(t.bankFeePiasters || 0);
         const resolved = resolveTxLimitWalletNumber(t, walletsById);
         const wk = resolved.normalized || (t.walletId ? `id:${t.walletId}` : '');
         if (wk) walletKeys.add(wk);
       }
       const profit3 = Math.round((inc * 3) / 100);
-      const available = inc - out - profit3 - fees;
+      const internalNet = internalIn - internalOut;
+      const available = inc - out - profit3 + internalNet - fees;
       return {
         incomingPiasters: inc,
         outgoingPiasters: out,
+        internalNetPiasters: internalNet,
         bankFeesPiasters: fees,
         profit3Piasters: profit3,
         availablePiasters: available,
@@ -951,16 +974,18 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                 ) : (
                   filteredIncoming.map((tx) => {
                     const isRev = tx.entryKind === 'reversal';
+                    const isXfer = isInternalTransfer(tx);
                     return (
                       <div
                         key={tx.id}
                         className={`px-4 py-3 flex items-center justify-between gap-3 text-xs ${
-                          isRev ? 'bg-amber-50/70' : tx.hasReversal ? 'opacity-60' : ''
+                          isRev ? 'bg-amber-50/70' : isXfer ? 'bg-indigo-50/40' : tx.hasReversal ? 'opacity-60' : ''
                         }`}
                       >
                         <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono-num font-bold text-slate-900">{tx.txCode}</span>
+                            {isXfer && <span className="text-[10px] font-bold text-indigo-800 bg-indigo-100 px-1.5 py-0.5 rounded">تحويل داخلي</span>}
                             {isRev && <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">عكسي</span>}
                             {tx.hasReversal && <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">معكوسة</span>}
                           </div>
@@ -1107,17 +1132,19 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                     }
                     const tx = item.tx;
                     const isRev = tx.entryKind === 'reversal';
+                    const isXfer = isInternalTransfer(tx);
                     return (
                       <div
                         key={item.key}
                         className={`px-4 py-3 text-xs ${
-                          isRev ? 'bg-amber-50/70' : tx.hasReversal ? 'opacity-60' : ''
+                          isRev ? 'bg-amber-50/70' : isXfer ? 'bg-indigo-50/40' : tx.hasReversal ? 'opacity-60' : ''
                         }`}
                       >
                         <div className="flex items-center justify-between gap-3">
                           <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-mono-num font-bold text-slate-900">{tx.txCode}</span>
+                              {isXfer && <span className="text-[10px] font-bold text-indigo-800 bg-indigo-100 px-1.5 py-0.5 rounded">تحويل داخلي</span>}
                               {isRev && <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">عكسي</span>}
                               {tx.hasReversal && <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">معكوسة</span>}
                             </div>
@@ -1196,6 +1223,15 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                 <span>وارد: {formatPiasters(stats.vodafoneCash.incomingPiasters)}</span>
                 <span>·</span>
                 <span>صادر: {formatPiasters(stats.vodafoneCash.outgoingPiasters)}</span>
+                {stats.vodafoneCash.internalNetPiasters !== 0 && (
+                  <>
+                    <span>·</span>
+                    <span className="text-indigo-700 font-bold">
+                      داخلي: {stats.vodafoneCash.internalNetPiasters > 0 ? '+' : ''}
+                      {formatPiasters(stats.vodafoneCash.internalNetPiasters)}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1222,6 +1258,15 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                 <span>وارد: {formatPiasters(stats.instapay.incomingPiasters)}</span>
                 <span>·</span>
                 <span>صادر: {formatPiasters(stats.instapay.outgoingPiasters)}</span>
+                {stats.instapay.internalNetPiasters !== 0 && (
+                  <>
+                    <span>·</span>
+                    <span className="text-indigo-700 font-bold">
+                      داخلي: {stats.instapay.internalNetPiasters > 0 ? '+' : ''}
+                      {formatPiasters(stats.instapay.internalNetPiasters)}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>

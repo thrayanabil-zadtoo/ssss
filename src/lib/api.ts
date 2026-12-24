@@ -167,6 +167,21 @@ export const api = {
   ) => firestoreApi.updateOutgoingLimitWallet(activeWorkspaceId, id, body),
   reverseOutgoing: (id: number, reason: string) =>
     firestoreApi.reverseOutgoing(activeWorkspaceId, id, reason),
+  createInternalTransfer: (body: {
+    idempotencyKey?: string;
+    amountPiasters: number;
+    bankFeePiasters?: number;
+    txDateCairo?: string;
+    fromWalletId: number;
+    fromChannel: TransferChannel;
+    fromWalletNumber?: string;
+    toWalletId: number;
+    toChannel: TransferChannel;
+    toWalletNumber?: string;
+    notes?: string;
+  }) => firestoreApi.createInternalTransfer(activeWorkspaceId, body),
+  reverseInternalTransfer: (refCode: string, reason: string) =>
+    firestoreApi.reverseInternalTransfer(activeWorkspaceId, refCode, reason),
 
   listProfits: (): Promise<{
     summary: DashboardSummary;

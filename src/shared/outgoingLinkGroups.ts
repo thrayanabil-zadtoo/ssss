@@ -67,7 +67,7 @@ export function resolveOutgoingLinkGroups(
     const totalAmountPiasters = sorted.reduce((acc, t) => acc + t.amountPiasters, 0);
     const totalBankFeesPiasters = sorted.reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
     const totalMainDeductedPiasters = sorted.reduce(
-      (acc, t) => acc + t.amountPiasters + (t.bankFeeSource !== 'profit' ? Number(t.bankFeePiasters || 0) : 0),
+      (acc, t) => acc + t.amountPiasters + Number(t.bankFeePiasters || 0),
       0
     );
     const fallbackRecipient = sorted[0]?.recipientName || sorted[0]?.recipientPhone || 'تحويلات مرتبطة';

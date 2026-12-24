@@ -1042,11 +1042,7 @@ export function computeWalletNumberNetBalances(params: {
     const b = ensureBucket(tx.channel, resolved.display, resolved.normalized, tx.walletName || '');
     b.totalOutgoingPiasters += Number(tx.amountPiasters || 0);
     const fee = Number(tx.bankFeePiasters || 0);
-    if (tx.bankFeeSource === 'profit') {
-      b.totalOutgoingBankFeesFromProfitPiasters += fee;
-    } else {
-      b.totalOutgoingBankFeesFromBalancePiasters += fee;
-    }
+    b.totalOutgoingBankFeesFromBalancePiasters += fee;
     if (tx.entryKind === 'normal' && !tx.hasReversal) {
       b.outgoingCount += 1;
     }

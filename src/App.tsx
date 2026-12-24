@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   BarChart3,
   CalendarDays,
@@ -31,6 +32,7 @@ import { AuditLogView, SettingsAndBackupView } from './components/AuditAndSettin
 import { DashboardView, type NavTarget } from './components/DashboardView.tsx';
 import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
 import { IncomingView } from './components/IncomingView.tsx';
+import { InternalTransferModal } from './components/InternalTransferModal.tsx';
 import { LimitsView } from './components/LimitsView.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { MagdyStatementView } from './components/MagdyStatementView.tsx';
@@ -219,6 +221,7 @@ export default function App() {
 
   const [showNewIncoming, setShowNewIncoming] = useState(false);
   const [showNewOutgoing, setShowNewOutgoing] = useState(false);
+  const [showInternalTransfer, setShowInternalTransfer] = useState(false);
   const [showCollectProfit, setShowCollectProfit] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showLoginLogsModal, setShowLoginLogsModal] = useState(false);
@@ -822,6 +825,7 @@ export default function App() {
   const magdyOnly = isMagdyOnlyUser(viewUser);
   const canAddIncoming = userHasPermission(viewUser, 'op.incoming.create');
   const canAddOutgoing = userHasPermission(viewUser, 'op.outgoing.create');
+  const canInternalTransfer = canAddIncoming && canAddOutgoing;
   const canCollectProfit = userHasPermission(viewUser, 'op.profit.collect');
   const canOpenFullAudit = isPageVisibleForUser(viewUser, 'audit');
   const displayName = (viewUser.fullName || '').trim() || viewUser.username;
@@ -883,6 +887,24 @@ export default function App() {
                 </button>
               );
             })}
+            {canInternalTransfer && !magdyOnly && (
+              <div className="pt-2 mt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={isPreviewing}
+                  onClick={() => {
+                    if (!isPreviewing) setShowInternalTransfer(true);
+                  }}
+                  title={isPreviewing ? 'معاينة فقط — تم تعطيل التحويل أثناء المعاينة' : 'تحويل رصيد بين المحافظ والحسابات'}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-bold rounded-lg border border-indigo-200 bg-indigo-50/70 text-indigo-800 transition-colors whitespace-nowrap ${
+                    isPreviewing ? 'opacity-60 cursor-not-allowed' : 'hover:bg-indigo-100 cursor-pointer'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                  <span className="truncate">تحويل بين الحسابات</span>
+                </button>
+              </div>
+            )}
           </nav>
 
           <div className="p-4 border-t border-slate-200 space-y-3">
@@ -969,6 +991,24 @@ export default function App() {
                     </button>
                   );
                 })}
+                {canInternalTransfer && !magdyOnly && (
+                  <div className="pt-2 mt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      disabled={isPreviewing}
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        if (!isPreviewing) setShowInternalTransfer(true);
+                      }}
+                      className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-sm font-bold rounded-lg border border-indigo-200 bg-indigo-50/70 text-indigo-800 ${
+                        isPreviewing ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                      }`}
+                    >
+                      <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                      <span className="truncate">تحويل بين الحسابات</span>
+                    </button>
+                  </div>
+                )}
               </nav>
               <div className="p-4 border-t border-slate-200 space-y-2.5">
                 <PWAInstallButton />
@@ -1400,6 +1440,11 @@ export default function App() {
                     outgoing={outgoing}
                     adjustments={adjustments}
                     initialSelectedWalletId={nav.selectedWalletId}
+                    onOpenInternalTransfer={
+                      !isPreviewing && canInternalTransfer
+                        ? () => setShowInternalTransfer(true)
+                        : undefined
+                    }
                     onRefresh={() => loadWorkspaceData(viewUser, isPreviewing)}
                   />
                 )}
@@ -1420,6 +1465,11 @@ export default function App() {
                     wallets={wallets}
                     canViewProfitTotals={effectiveCanViewProfitTotals}
                     initialDirection={nav.direction}
+                    onOpenInternalTransfer={
+                      !isPreviewing && canInternalTransfer
+                        ? () => setShowInternalTransfer(true)
+                        : undefined
+                    }
                     onRefresh={() => loadWorkspaceData(viewUser, isPreviewing)}
                     onPrintReport={handlePrintReport}
                   />
@@ -1537,6 +1587,17 @@ export default function App() {
           onClose={() => setShowNewOutgoing(false)}
           onCreated={() => loadWorkspaceData(user)}
           onRecipientsUpdated={() => loadWorkspaceData(user)}
+        />
+      )}
+
+      {!isPreviewing && showInternalTransfer && canInternalTransfer && (
+        <InternalTransferModal
+          wallets={wallets}
+          incoming={incoming}
+          outgoing={outgoing}
+          canViewProfitTotals={effectiveCanViewProfitTotals}
+          onClose={() => setShowInternalTransfer(false)}
+          onTransferred={() => loadWorkspaceData(user)}
         />
       )}
 

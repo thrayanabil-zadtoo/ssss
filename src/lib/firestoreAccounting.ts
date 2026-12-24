@@ -30,7 +30,14 @@ import {
   type DocumentSnapshot,
   type QuerySnapshot,
 } from 'firebase/firestore';
-import { cleanWalletNumberInput } from '../shared/limits.ts';
+import { cleanWalletNumberInput, normalizeWalletNumberKey } from '../shared/limits.ts';
+import {
+  INTERNAL_TRANSFER_NOTE_PREFIX,
+  INTERNAL_TRANSFER_REF_PREFIX,
+  formatTransferEndpointLabel,
+  getInternalTransferPairKey,
+  isInternalTransfer,
+} from '../shared/internalTransfer.ts';
 import { calculatePercentageProfit, getCairoNow } from '../shared/money.ts';
 import { ALL_PERMISSION_KEYS, type PermissionKey } from '../shared/permissions.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
@@ -730,7 +737,7 @@ async function applyAutoSavingsForApprovedIncoming(
   wsId: number,
   txDoc: IncomingTransaction
 ): Promise<number> {
-  if (txDoc.status !== 'approved' || txDoc.entryKind !== 'normal') return 0;
+  if (txDoc.status !== 'approved' || txDoc.entryKind !== 'normal' || isInternalTransfer(txDoc)) return 0;
   const wsKey = wsDocId(wsId);
   const wsRef = doc(db, 'workspaces', wsKey);
   try {
@@ -948,7 +955,12 @@ async function applyAutoSavingsForApprovedOutgoing(
   wsId: number,
   outTx: OutgoingTransaction
 ): Promise<number> {
-  if (outTx.status !== 'approved' || outTx.entryKind !== 'normal' || outTx.amountPiasters <= 0) {
+  if (
+    outTx.status !== 'approved' ||
+    outTx.entryKind !== 'normal' ||
+    outTx.amountPiasters <= 0 ||
+    isInternalTransfer(outTx)
+  ) {
     return 0;
   }
   const wsKey = wsDocId(wsId);
@@ -975,14 +987,9 @@ async function applyAutoSavingsForApprovedOutgoing(
     });
     if (eligible.length === 0) return 0;
 
-    const approvedInc = inc.filter((t) => t.status === 'approved');
-    const approvedOut = out.filter((t) => t.status === 'approved');
+    const approvedInc = inc.filter((t) => t.status === 'approved' && !isInternalTransfer(t));
     const totalIncAmount = approvedInc.reduce((a, t) => a + t.amountPiasters, 0);
     const totalIncProfit = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
-    const totalIncBankFees = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
-    const totalOutBankFeesFromProfit = approvedOut
-      .filter((t) => t.bankFeeSource === 'profit')
-      .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
 
     const hasPercentEligible = eligible.some((b) => b.autoMode === 'percent');
     if (hasPercentEligible && (totalIncAmount <= 0 || totalIncProfit <= 0)) {
@@ -993,14 +1000,10 @@ async function applyAutoSavingsForApprovedOutgoing(
       totalIncAmount > 0 && totalIncProfit > 0
         ? Math.round((outTx.amountPiasters * totalIncProfit) / totalIncAmount)
         : 0;
-    const outBankFeeFromProfit =
-      outTx.bankFeeSource === 'profit' ? Math.max(0, Number(outTx.bankFeePiasters || 0)) : 0;
-    const netOutProfitAfterFee = Math.max(0, expectedGrossProfitForOut - outBankFeeFromProfit);
+    // Unified bank fee policy: all bank fees are deducted from main incoming balance, never from profit
+    const netOutProfitAfterFee = Math.max(0, expectedGrossProfitForOut);
 
-    const totalNetProfitBeforeSavings = Math.max(
-      0,
-      totalIncProfit - totalIncBankFees - totalOutBankFeesFromProfit
-    );
+    const totalNetProfitBeforeSavings = Math.max(0, totalIncProfit);
 
     const existingKeys = new Set(existingMovs.map((m) => m.autoKey).filter(Boolean) as string[]);
     const nowCairo = getCairoNow().cairoDisplay;
@@ -1037,13 +1040,9 @@ async function applyAutoSavingsForApprovedOutgoing(
         box.autoMode === 'percent'
           ? `${(box.autoPercentThousandths / 1000).toString()}%`
           : `${(amountPiasters / 100).toLocaleString('en-US')} ج.م`;
-      const feeNote =
-        outBankFeeFromProfit > 0
-          ? ` (بعد خصم عمولة البنك ${(outBankFeeFromProfit / 100).toLocaleString('en-US')} ج.م)`
-          : '';
       const note =
         box.autoMode === 'percent'
-          ? `استقطاع تلقائي (${pctLabel}) من صافي ربح الصادر ${outTx.txCode}${feeNote}`
+          ? `استقطاع تلقائي (${pctLabel}) من صافي ربح الصادر ${outTx.txCode}`
           : `استقطاع ثابت تلقائي (${pctLabel}) من الأرباح مع الصادر ${outTx.txCode}`;
 
       await runTransaction(db, async (tx) => {
@@ -1156,25 +1155,16 @@ async function syncLinkedSavingsForEditedOutgoing(
     if (linked.length === 0) return;
 
     const approvedInc = inc.filter((t) => t.status === 'approved');
-    const approvedOut = out.filter((t) => t.status === 'approved');
     const totalIncAmount = approvedInc.reduce((a, t) => a + t.amountPiasters, 0);
     const totalIncProfit = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
-    const totalIncBankFees = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
-    const totalOutBankFeesFromProfit = approvedOut
-      .filter((t) => t.bankFeeSource === 'profit')
-      .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
 
     const expectedGrossProfitForOut =
       totalIncAmount > 0 && totalIncProfit > 0
         ? Math.round((outTx.amountPiasters * totalIncProfit) / totalIncAmount)
         : 0;
-    const outBankFeeFromProfit =
-      outTx.bankFeeSource === 'profit' ? Math.max(0, Number(outTx.bankFeePiasters || 0)) : 0;
-    const netOutProfitAfterFee = Math.max(0, expectedGrossProfitForOut - outBankFeeFromProfit);
-    const totalNetProfitBeforeSavings = Math.max(
-      0,
-      totalIncProfit - totalIncBankFees - totalOutBankFeesFromProfit
-    );
+    // Unified bank fee policy: all bank fees are deducted from main incoming balance, never from profit
+    const netOutProfitAfterFee = Math.max(0, expectedGrossProfitForOut);
+    const totalNetProfitBeforeSavings = Math.max(0, totalIncProfit);
 
     const boxMap = new Map(boxes.map((b) => [b.id, b]));
     for (const m of linked) {
@@ -1229,22 +1219,13 @@ async function applyRetroactiveSavingsInternal(
     throw new BusinessError('التطبيق بأثر رجعي متاح للصناديق المفعَّل عليها نسبة من الأرباح فقط');
   }
 
-  // Canonical original profit base: AFTER bank fees (incoming + outgoing charged to profit)
-  // and STRICTLY BEFORE any profitCollections withdrawals or savings deductions
+  // Unified bank fee policy: bank fees are deducted from main incoming balance, never from profit
   const approvedInc = inc.filter((t) => t.status === 'approved');
-  const approvedOut = out.filter((t) => t.status === 'approved');
   const eligibleInc = approvedInc.filter(
     (t) => t.entryKind === 'normal' && !t.hasReversal && t.profitPiasters > 0
   );
   const grossProfitPiasters = approvedInc.reduce((acc, t) => acc + t.profitPiasters, 0);
-  const incomingBankFeesPiasters = approvedInc.reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
-  const outgoingProfitBankFeesPiasters = approvedOut
-    .filter((t) => t.bankFeeSource === 'profit')
-    .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
-  const baseGrossProfitPiasters = Math.max(
-    0,
-    grossProfitPiasters - incomingBankFeesPiasters - outgoingProfitBankFeesPiasters
-  );
+  const baseGrossProfitPiasters = Math.max(0, grossProfitPiasters);
   const expectedTotal = computeRoundHalfUpShare(baseGrossProfitPiasters, box.autoPercentThousandths);
 
   const alreadyAllocated = movs
@@ -1363,7 +1344,6 @@ async function syncScheduledSavingsInternal(
 
   const existingKeys = new Set(movs.map((m) => m.autoKey).filter(Boolean) as string[]);
   const approvedInc = inc.filter((t) => t.status === 'approved');
-  const approvedOutProfitFees = out.filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit');
 
   let createdCount = 0;
   let totalAddedPiasters = 0;
@@ -1387,27 +1367,20 @@ async function syncScheduledSavingsInternal(
     if (box.autoMode === 'fixed' && (box.autoFixedPiasters || 0) > 0) {
       amountPiasters = Math.round(box.autoFixedPiasters || 0);
       note = isDaily
-        ? `استقطاع يومي ثابت من الربح بعد العمولات (${cairoDate})`
-        : `استقطاع أسبوعي ثابت من الربح بعد العمولات (${weekKey})`;
+        ? `استقطاع يومي ثابت من الأرباح (${cairoDate})`
+        : `استقطاع أسبوعي ثابت من الأرباح (${weekKey})`;
     } else if (box.autoMode === 'percent' && box.autoPercentThousandths > 0) {
       const periodInc = approvedInc.filter((t) => {
         const d = (t.txDateCairo || '').slice(0, 10);
         return isDaily ? d === cairoDate : getCairoIsoWeekKey(d) === weekKey;
       });
       const periodGross = periodInc.reduce((acc, t) => acc + t.profitPiasters, 0);
-      const periodIncFees = periodInc.reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
-      const periodOutFees = approvedOutProfitFees
-        .filter((t) => {
-          const d = (t.txDateCairo || '').slice(0, 10);
-          return isDaily ? d === cairoDate : getCairoIsoWeekKey(d) === weekKey;
-        })
-        .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
-      const periodNetProfitAfterBankFees = Math.max(0, periodGross - periodIncFees - periodOutFees);
-      amountPiasters = computeRoundHalfUpShare(periodNetProfitAfterBankFees, box.autoPercentThousandths);
+      const periodNetProfit = Math.max(0, periodGross);
+      amountPiasters = computeRoundHalfUpShare(periodNetProfit, box.autoPercentThousandths);
       const pctStr = `${(box.autoPercentThousandths / 1000).toString()}%`;
       note = isDaily
-        ? `استقطاع يومي تلقائي (${pctStr}) من أرباح ${cairoDate} بعد عمولات البنك`
-        : `استقطاع أسبوعي تلقائي (${pctStr}) من أرباح ${weekKey} بعد عمولات البنك`;
+        ? `استقطاع يومي تلقائي (${pctStr}) من أرباح ${cairoDate}`
+        : `استقطاع أسبوعي تلقائي (${pctStr}) من أرباح ${weekKey}`;
     }
 
     if (amountPiasters <= 0) continue;
@@ -1521,14 +1494,13 @@ function computeWalletsWithStats(
       .reduce((acc, t) => acc + t.amountPiasters, 0);
     const walletApprovedOut = out.filter((t) => t.walletId === wid && t.status === 'approved');
     const totalOutgoingPiasters = walletApprovedOut.reduce((acc, t) => acc + t.amountPiasters, 0);
-    const totalOutgoingBankFeesFromBalancePiasters = walletApprovedOut
-      .filter((t) => t.bankFeeSource !== 'profit')
-      .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
-    const totalOutgoingBankFeesFromProfitPiasters = walletApprovedOut
-      .filter((t) => t.bankFeeSource === 'profit')
-      .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0);
-    const totalOutgoingBankFeesPiasters =
-      totalOutgoingBankFeesFromBalancePiasters + totalOutgoingBankFeesFromProfitPiasters;
+    // Unified bank fee policy: all bank fees are deducted from main incoming balance
+    const totalOutgoingBankFeesFromBalancePiasters = walletApprovedOut.reduce(
+      (acc, t) => acc + Number(t.bankFeePiasters || 0),
+      0
+    );
+    const totalOutgoingBankFeesFromProfitPiasters = 0;
+    const totalOutgoingBankFeesPiasters = totalOutgoingBankFeesFromBalancePiasters;
     const totalAdjustmentsPiasters = adj
       .filter((a) => a.walletId === wid && a.status === 'approved')
       .reduce((acc, a) => acc + a.adjustmentPiasters, 0);
@@ -1583,25 +1555,28 @@ function computeSummaryFromData(
   const totalOpeningBalancePiasters = wallets.reduce((a, w) => a + w.openingBalancePiasters, 0);
   const approvedInc = inc.filter((t) => t.status === 'approved');
   const approvedOut = out.filter((t) => t.status === 'approved');
+  const externalApprovedInc = approvedInc.filter((t) => !isInternalTransfer(t));
+  const externalApprovedOut = approvedOut.filter((t) => !isInternalTransfer(t));
   const approvedAdj = adj.filter((a) => a.status === 'approved');
 
-  const totalIncomingPiasters = approvedInc.reduce((a, t) => a + t.amountPiasters, 0);
-  const totalOutgoingPiasters = approvedOut.reduce((a, t) => a + t.amountPiasters, 0);
-  const approvedOutProfitFees = approvedOut.filter((t) => t.bankFeeSource === 'profit');
-  const totalOutgoingBankFeesFromBalancePiasters = approvedOut
-    .filter((t) => t.bankFeeSource !== 'profit')
-    .reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
-  const totalOutgoingBankFeesFromProfitPiasters = approvedOutProfitFees.reduce(
+  // External volume (excludes internal account-to-account transfers so totals aren't inflated)
+  const totalIncomingPiasters = externalApprovedInc.reduce((a, t) => a + t.amountPiasters, 0);
+  const totalOutgoingPiasters = externalApprovedOut.reduce((a, t) => a + t.amountPiasters, 0);
+  // Real cash ledger totals (includes internal transfers so net wallet shift & transfer fees stay exact)
+  const allIncomingPiasters = approvedInc.reduce((a, t) => a + t.amountPiasters, 0);
+  const allOutgoingPiasters = approvedOut.reduce((a, t) => a + t.amountPiasters, 0);
+  // Unified bank fee policy: all bank fees are deducted from main incoming balance
+  const totalOutgoingBankFeesFromBalancePiasters = approvedOut.reduce(
     (a, t) => a + Number(t.bankFeePiasters || 0),
     0
   );
-  const totalOutgoingBankFeesPiasters =
-    totalOutgoingBankFeesFromBalancePiasters + totalOutgoingBankFeesFromProfitPiasters;
+  const totalOutgoingBankFeesFromProfitPiasters = 0;
+  const totalOutgoingBankFeesPiasters = totalOutgoingBankFeesFromBalancePiasters;
   const totalAdjustmentsPiasters = approvedAdj.reduce((a, t) => a + t.adjustmentPiasters, 0);
   const availableBookBalancePiasters =
     totalOpeningBalancePiasters +
-    totalIncomingPiasters -
-    totalOutgoingPiasters -
+    allIncomingPiasters -
+    allOutgoingPiasters -
     totalOutgoingBankFeesPiasters +
     totalAdjustmentsPiasters;
 
@@ -1625,8 +1600,8 @@ function computeSummaryFromData(
   const totalProfitCollectedPiasters = cols.reduce((a, c) => a + c.amountPiasters, 0);
   const uncollectedProfitPiasters = netProfitAfterBankFeesPiasters - totalProfitCollectedPiasters;
 
-  const normalApprovedInc = approvedInc.filter((t) => t.entryKind === 'normal' && !t.hasReversal);
-  const normalApprovedOut = approvedOut.filter((t) => t.entryKind === 'normal' && !t.hasReversal);
+  const normalApprovedInc = externalApprovedInc.filter((t) => t.entryKind === 'normal' && !t.hasReversal);
+  const normalApprovedOut = externalApprovedOut.filter((t) => t.entryKind === 'normal' && !t.hasReversal);
 
   const savDeductedForPrefix = (prefix: string) =>
     profitSavingsMovs
@@ -1665,7 +1640,7 @@ function computeSummaryFromData(
 
       // Display-only daily profit: bank fees are deducted from the main incoming balance,
       // not from earned profit. Never affects savings or ledger totals.
-      const todayNormalOut = approvedOut.filter(
+      const todayNormalOut = externalApprovedOut.filter(
         (t) => t.entryKind === 'normal' && !t.hasReversal && t.amountPiasters > 0 && t.txDateCairo.startsWith(cairoDate)
       );
       const todayOutAmount = todayNormalOut.reduce((a, t) => a + t.amountPiasters, 0);
@@ -2955,7 +2930,8 @@ export const firestoreApi = {
     if (!Number.isInteger(bankFeePiasters) || bankFeePiasters < 0) {
       throw new BusinessError('عمولة البنك يجب أن تكون رقماً صحيحاً أكبر من أو يساوي صفر');
     }
-    const bankFeeSource: 'balance' | 'profit' = body.bankFeeSource === 'profit' ? 'profit' : 'balance';
+    // Unified bank fee policy: all outgoing bank fees are stored as 'balance'
+    const bankFeeSource: 'balance' | 'profit' = 'balance';
     const recipientName = (body.recipientName || '').trim().slice(0, 120);
     if (!recipientName) throw new BusinessError('اسم المستلم مطلوب');
     if (!VALID_CHANNELS.includes(body.channel)) throw new BusinessError('وسيلة التحويل غير صالحة');
@@ -3163,7 +3139,8 @@ export const firestoreApi = {
     if (!Number.isInteger(newBankFee) || newBankFee < 0) {
       throw new BusinessError('عمولة البنك يجب أن تكون رقماً صحيحاً أكبر من أو يساوي صفر');
     }
-    const newSource: 'balance' | 'profit' = body.bankFeeSource === 'profit' ? 'profit' : 'balance';
+    // Unified bank fee policy: all outgoing bank fees are stored as 'balance'
+    const newSource: 'balance' | 'profit' = 'balance';
     const cleanReason = (body.reason || '').trim().slice(0, 300) || 'تعديل عمولة البنك وجهة الخصم';
 
     const [rawWallets, inc, out, adj, cols] = await Promise.all([
@@ -3424,6 +3401,423 @@ export const firestoreApi = {
     }
   },
 
+  async createInternalTransfer(
+    requestedWsId: number | null,
+    body: {
+      idempotencyKey?: string;
+      amountPiasters: number;
+      bankFeePiasters?: number;
+      txDateCairo?: string;
+      fromWalletId: number;
+      fromChannel: TransferChannel;
+      fromWalletNumber?: string;
+      toWalletId: number;
+      toChannel: TransferChannel;
+      toWalletNumber?: string;
+      notes?: string;
+    }
+  ): Promise<{ refCode: string; outgoingTx: OutgoingTransaction; incomingTx: IncomingTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['op.outgoing.create']);
+    assertPerm(actor, ['op.incoming.create']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    return runWithIdempotency(
+      body.idempotencyKey ? `xfer:${wsId}:${body.idempotencyKey}` : undefined,
+      async () => {
+        if (!Number.isInteger(body.amountPiasters) || body.amountPiasters <= 0) {
+          throw new BusinessError('مبلغ التحويل الداخلي يجب أن يكون أكبر من صفر');
+        }
+        const bankFeePiasters =
+          body.bankFeePiasters === undefined ? 0 : Math.round(Number(body.bankFeePiasters));
+        if (!Number.isInteger(bankFeePiasters) || bankFeePiasters < 0) {
+          throw new BusinessError('عمولة البنك يجب أن تكون رقماً صحيحاً أكبر من أو يساوي صفر');
+        }
+        if (!VALID_CHANNELS.includes(body.fromChannel) || !VALID_CHANNELS.includes(body.toChannel)) {
+          throw new BusinessError('وسيلة التحويل غير صالحة');
+        }
+
+        const [rawWallets, inc, out, adj, cols, savMovs] = await Promise.all([
+          fetchRawWallets(wsId),
+          fetchRawIncoming(wsId),
+          fetchRawOutgoing(wsId),
+          fetchRawAdjustments(wsId),
+          fetchRawCollections(wsId),
+          fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
+        ]);
+        const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+        const fromWallet = wallets.find((w) => w.id === body.fromWalletId);
+        const toWallet = wallets.find((w) => w.id === body.toWalletId);
+        if (!fromWallet || !fromWallet.isActive) {
+          throw new BusinessError('الحساب أو المحفظة المصدر غير متاحة');
+        }
+        if (!toWallet || !toWallet.isActive) {
+          throw new BusinessError('الحساب أو المحفظة المستلمة غير متاحة');
+        }
+
+        const fromNumber = cleanWalletNumberInput(body.fromWalletNumber);
+        const toNumber = cleanWalletNumberInput(body.toWalletNumber);
+        const fromNorm = normalizeWalletNumberKey(fromNumber || fromWallet.accountIdentifier || '');
+        const toNorm = normalizeWalletNumberKey(toNumber || toWallet.accountIdentifier || '');
+
+        if (
+          fromWallet.id === toWallet.id &&
+          body.fromChannel === body.toChannel &&
+          fromNorm === toNorm
+        ) {
+          throw new BusinessError('لا يمكن التحويل من نفس الحساب ونفس الرقم إلى نفسه. اختر حساباً أو رقماً مختلفاً.');
+        }
+
+        const totalDeduction = body.amountPiasters + bankFeePiasters;
+        if (totalDeduction > fromWallet.bookBalancePiasters) {
+          const neededLabel =
+            bankFeePiasters > 0
+              ? `إجمالي المطلوب خصمه (${(body.amountPiasters / 100).toLocaleString('en-US')} + عمولة البنك ${(bankFeePiasters / 100).toLocaleString('en-US')} = ${(totalDeduction / 100).toLocaleString('en-US')} ج.م)`
+              : `المبلغ المطلوب (${(body.amountPiasters / 100).toLocaleString('en-US')} ج.م)`;
+          throw new BusinessError(
+            `رصيد الحساب "${fromWallet.name}" غير كافٍ. ${neededLabel} يتجاوز الرصيد المتاح حالياً (${(fromWallet.bookBalancePiasters / 100).toLocaleString('en-US')} ج.م)`
+          );
+        }
+
+        const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols, savMovs);
+        const nowCairo = getCairoNow().cairoDisplay;
+        const txDateCairo = ((body.txDateCairo || '').trim() || nowCairo).slice(0, 32);
+        const userNotes = (body.notes || '').trim();
+
+        const fromEffectiveNumber = fromNumber || (fromWallet.accountIdentifier || '').trim();
+        const toEffectiveNumber = toNumber || (toWallet.accountIdentifier || '').trim();
+        const fromLabel = formatTransferEndpointLabel({
+          channel: body.fromChannel,
+          walletName: fromWallet.name,
+          limitWalletNumber: fromEffectiveNumber,
+        });
+        const toLabel = formatTransferEndpointLabel({
+          channel: body.toChannel,
+          walletName: toWallet.name,
+          limitWalletNumber: toEffectiveNumber,
+        });
+
+        const outNotes = `${INTERNAL_TRANSFER_NOTE_PREFIX} إلى ${toLabel}${userNotes ? ` | ${userNotes}` : ''}`.slice(0, 1000);
+        const inNotes = `${INTERNAL_TRANSFER_NOTE_PREFIX} من ${fromLabel}${userNotes ? ` | ${userNotes}` : ''}`.slice(0, 1000);
+        const sameWallet = fromWallet.id === toWallet.id;
+
+        const outWalletBefore = fromWallet.bookBalancePiasters;
+        const outWalletAfter = outWalletBefore - totalDeduction;
+        const inWalletBefore = sameWallet ? outWalletAfter : toWallet.bookBalancePiasters;
+        const inWalletAfter = inWalletBefore + body.amountPiasters;
+
+        const wsRef = doc(db, 'workspaces', wsKey);
+
+        try {
+          const result = await runTransaction(db, async (tx) => {
+            const wsSnap = await tx.get(wsRef);
+            if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+            const wsData = wsSnap.data() || {};
+            const nextOutId = Number(wsData.nextOutgoingId || 1);
+            const nextInId = Number(wsData.nextIncomingId || 1);
+            const refCode = `${INTERNAL_TRANSFER_REF_PREFIX}${String(nextOutId).padStart(4, '0')}`;
+
+            const outgoingTx: OutgoingTransaction & { workspaceId: number } = {
+              id: nextOutId,
+              workspaceId: wsId,
+              txCode: padCode('OUT', nextOutId),
+              entryKind: 'normal',
+              reversedTxId: null,
+              reversalReason: null,
+              hasReversal: false,
+              amountPiasters: body.amountPiasters,
+              bankFeePiasters,
+              bankFeeSource: 'balance',
+              txDateCairo,
+              recipientName: `تحويل داخلي ← ${toLabel}`.slice(0, 120),
+              recipientPhone: toEffectiveNumber.slice(0, 64),
+              channel: body.fromChannel,
+              walletId: fromWallet.id,
+              walletName: fromWallet.name.slice(0, 120),
+              limitWalletNumber: fromEffectiveNumber.slice(0, 64),
+              referenceNumber: refCode.slice(0, 120),
+              attachmentData: null,
+              notes: outNotes,
+              status: 'approved',
+              walletBalanceBeforePiasters: outWalletBefore,
+              walletBalanceAfterPiasters: outWalletAfter,
+              totalBalanceBeforePiasters: summaryBefore.availableBookBalancePiasters,
+              totalBalanceAfterPiasters: summaryBefore.availableBookBalancePiasters - totalDeduction,
+              cumulativeIncomingAtTxPiasters: summaryBefore.totalIncomingPiasters,
+              createdByUserId: actor.id,
+              createdByUsername: actor.username,
+              createdAtCairo: nowCairo,
+              approvedByUserId: actor.id,
+              approvedByUsername: actor.username,
+              approvedAtCairo: nowCairo,
+            };
+
+            const incomingTx: IncomingTransaction & { workspaceId: number } = {
+              id: nextInId,
+              workspaceId: wsId,
+              txCode: padCode('INC', nextInId),
+              entryKind: 'normal',
+              reversedTxId: null,
+              reversalReason: null,
+              hasReversal: false,
+              amountPiasters: body.amountPiasters,
+              txDateCairo,
+              channel: body.toChannel,
+              senderName: `تحويل داخلي من ${fromLabel}`.slice(0, 120),
+              senderPhone: fromEffectiveNumber.slice(0, 64),
+              walletId: toWallet.id,
+              walletName: toWallet.name.slice(0, 120),
+              limitWalletNumber: toEffectiveNumber.slice(0, 64),
+              referenceNumber: refCode.slice(0, 120),
+              attachmentData: null,
+              notes: inNotes,
+              profitMethod: 'none',
+              profitPercentThousandths: null,
+              profitFixedPiasters: null,
+              rawProfitDisplay: null,
+              profitFormulaText: null,
+              profitPiasters: 0,
+              bankFeePiasters: 0,
+              noProfitReason: 'تحويل داخلي بين الحسابات',
+              status: 'approved',
+              walletBalanceBeforePiasters: inWalletBefore,
+              walletBalanceAfterPiasters: inWalletAfter,
+              cumulativeIncomingBeforePiasters: summaryBefore.totalIncomingPiasters,
+              cumulativeIncomingAfterPiasters: summaryBefore.totalIncomingPiasters,
+              cumulativeProfitBeforePiasters: summaryBefore.totalProfitDuePiasters,
+              cumulativeProfitAfterPiasters: summaryBefore.totalProfitDuePiasters,
+              createdByUserId: actor.id,
+              createdByUsername: actor.username,
+              createdAtCairo: nowCairo,
+              approvedByUserId: actor.id,
+              approvedByUsername: actor.username,
+              approvedAtCairo: nowCairo,
+            };
+
+            tx.set(doc(db, 'workspaces', wsKey, 'outgoingTransactions', String(nextOutId)), outgoingTx);
+            tx.set(doc(db, 'workspaces', wsKey, 'incomingTransactions', String(nextInId)), incomingTx);
+            tx.update(wsRef, {
+              nextOutgoingId: nextOutId + 1,
+              nextIncomingId: nextInId + 1,
+            });
+
+            return { refCode, outgoingTx, incomingTx };
+          });
+
+          await appendAuditLog({
+            workspaceId: wsId,
+            userId: actor.id,
+            username: actor.username,
+            actionType: 'wallet.internal_transfer',
+            targetType: 'internal_transfer',
+            targetRef: result.refCode,
+            after: {
+              fromWallet: fromWallet.name,
+              fromChannel: body.fromChannel,
+              fromNumber: fromEffectiveNumber,
+              toWallet: toWallet.name,
+              toChannel: body.toChannel,
+              toNumber: toEffectiveNumber,
+              amountPiasters: body.amountPiasters,
+              bankFeePiasters,
+              outTxCode: result.outgoingTx.txCode,
+              inTxCode: result.incomingTx.txCode,
+            },
+            reason: userNotes || `تحويل داخلي من ${fromLabel} إلى ${toLabel}`,
+          });
+
+          return result;
+        } catch (err) {
+          throwWrapped(err, OperationType.WRITE, `workspaces/${wsKey}/internalTransfer`);
+        }
+      }
+    );
+  },
+
+  async reverseInternalTransfer(
+    requestedWsId: number | null,
+    refCode: string,
+    reason: string
+  ): Promise<{ refCode: string }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.reversal.create']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const cleanRef = (refCode || '').trim();
+    const cleanReason = (reason || '').trim().slice(0, 300);
+    if (!cleanRef || !getInternalTransferPairKey({ referenceNumber: cleanRef })) {
+      throw new BusinessError('مرجع التحويل الداخلي غير صالح');
+    }
+    if (!cleanReason) {
+      throw new BusinessError('يجب إدخال سبب عكس/إلغاء التحويل الداخلي');
+    }
+
+    const [rawWallets, inc, out, adj, cols, savMovs] = await Promise.all([
+      fetchRawWallets(wsId),
+      fetchRawIncoming(wsId),
+      fetchRawOutgoing(wsId),
+      fetchRawAdjustments(wsId),
+      fetchRawCollections(wsId),
+      fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
+    ]);
+    const origOut = out.find(
+      (t) => t.entryKind === 'normal' && t.status === 'approved' && t.referenceNumber === cleanRef
+    );
+    const origIn = inc.find(
+      (t) => t.entryKind === 'normal' && t.status === 'approved' && t.referenceNumber === cleanRef
+    );
+    if (!origOut && !origIn) {
+      throw new BusinessError('التحويل الداخلي غير موجود', 404);
+    }
+    if ((origOut && origOut.hasReversal) || (origIn && origIn.hasReversal)) {
+      throw new BusinessError('تم عكس هذا التحويل الداخلي مسبقاً');
+    }
+
+    const wallets = computeWalletsWithStats(rawWallets, inc, out, adj, cols);
+    const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols, savMovs);
+    const toCleanInt = (v: unknown): number => {
+      const n = Math.round(Number(v) || 0);
+      return n === 0 ? 0 : n;
+    };
+    const nowCairo = getCairoNow().cairoDisplay;
+    const wsRef = doc(db, 'workspaces', wsKey);
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const wsSnap = await tx.get(wsRef);
+        if (!wsSnap.exists()) throw new BusinessError('مساحة العمل غير موجودة', 404);
+        const wsData = wsSnap.data() || {};
+        let nextOutId = Number(wsData.nextOutgoingId || 1);
+        let nextInId = Number(wsData.nextIncomingId || 1);
+        const wsUpdates: Record<string, number> = {};
+
+        if (origOut) {
+          const wOut = wallets.find((w) => w.id === origOut.walletId);
+          const revAmount = toCleanInt(-toCleanInt(origOut.amountPiasters));
+          const revBankFee = toCleanInt(-toCleanInt(origOut.bankFeePiasters));
+          const revTotal = toCleanInt(revAmount + revBankFee);
+          const wBefore = toCleanInt(wOut ? wOut.bookBalancePiasters : 0);
+          const wAfter = toCleanInt(wBefore - revTotal);
+
+          const revOut: OutgoingTransaction & { workspaceId: number } = {
+            id: nextOutId,
+            workspaceId: wsId,
+            txCode: `REV-${origOut.txCode}`,
+            entryKind: 'reversal',
+            reversedTxId: origOut.id,
+            reversalReason: cleanReason,
+            hasReversal: false,
+            amountPiasters: revAmount,
+            bankFeePiasters: revBankFee,
+            bankFeeSource: 'balance',
+            txDateCairo: nowCairo,
+            recipientName: origOut.recipientName,
+            recipientPhone: origOut.recipientPhone,
+            channel: origOut.channel,
+            walletId: origOut.walletId,
+            walletName: origOut.walletName,
+            limitWalletNumber: cleanWalletNumberInput(origOut.limitWalletNumber),
+            referenceNumber: origOut.referenceNumber,
+            attachmentData: null,
+            notes: `${INTERNAL_TRANSFER_NOTE_PREFIX} قيد عكسي للتحويل ${cleanRef} — ${cleanReason}`.slice(0, 1000),
+            status: 'approved',
+            walletBalanceBeforePiasters: wBefore,
+            walletBalanceAfterPiasters: wAfter,
+            totalBalanceBeforePiasters: toCleanInt(summaryBefore.availableBookBalancePiasters),
+            totalBalanceAfterPiasters: toCleanInt(summaryBefore.availableBookBalancePiasters - revTotal),
+            cumulativeIncomingAtTxPiasters: toCleanInt(summaryBefore.totalIncomingPiasters),
+            createdByUserId: actor.id,
+            createdByUsername: actor.username,
+            createdAtCairo: nowCairo,
+            approvedByUserId: actor.id,
+            approvedByUsername: actor.username,
+            approvedAtCairo: nowCairo,
+          };
+          tx.update(doc(db, 'workspaces', wsKey, 'outgoingTransactions', String(origOut.id)), { hasReversal: true });
+          tx.set(doc(db, 'workspaces', wsKey, 'outgoingTransactions', String(nextOutId)), revOut);
+          nextOutId += 1;
+          wsUpdates.nextOutgoingId = nextOutId;
+        }
+
+        if (origIn) {
+          const wIn = wallets.find((w) => w.id === origIn.walletId);
+          const revAmount = toCleanInt(-toCleanInt(origIn.amountPiasters));
+          const wBefore = toCleanInt(wIn ? wIn.bookBalancePiasters : 0);
+          const wAfter = toCleanInt(wBefore + revAmount);
+
+          const revIn: IncomingTransaction & { workspaceId: number } = {
+            id: nextInId,
+            workspaceId: wsId,
+            txCode: `REV-${origIn.txCode}`,
+            entryKind: 'reversal',
+            reversedTxId: origIn.id,
+            reversalReason: cleanReason,
+            hasReversal: false,
+            amountPiasters: revAmount,
+            txDateCairo: nowCairo,
+            channel: origIn.channel,
+            senderName: origIn.senderName,
+            senderPhone: origIn.senderPhone,
+            walletId: origIn.walletId,
+            walletName: origIn.walletName,
+            limitWalletNumber: cleanWalletNumberInput(origIn.limitWalletNumber),
+            referenceNumber: origIn.referenceNumber,
+            attachmentData: null,
+            notes: `${INTERNAL_TRANSFER_NOTE_PREFIX} قيد عكسي للتحويل ${cleanRef} — ${cleanReason}`.slice(0, 1000),
+            profitMethod: 'none',
+            profitPercentThousandths: null,
+            profitFixedPiasters: null,
+            rawProfitDisplay: null,
+            profitFormulaText: null,
+            profitPiasters: 0,
+            bankFeePiasters: 0,
+            noProfitReason: cleanReason,
+            status: 'approved',
+            walletBalanceBeforePiasters: wBefore,
+            walletBalanceAfterPiasters: wAfter,
+            cumulativeIncomingBeforePiasters: toCleanInt(summaryBefore.totalIncomingPiasters),
+            cumulativeIncomingAfterPiasters: toCleanInt(summaryBefore.totalIncomingPiasters),
+            cumulativeProfitBeforePiasters: toCleanInt(summaryBefore.totalProfitDuePiasters),
+            cumulativeProfitAfterPiasters: toCleanInt(summaryBefore.totalProfitDuePiasters),
+            createdByUserId: actor.id,
+            createdByUsername: actor.username,
+            createdAtCairo: nowCairo,
+            approvedByUserId: actor.id,
+            approvedByUsername: actor.username,
+            approvedAtCairo: nowCairo,
+          };
+          tx.update(doc(db, 'workspaces', wsKey, 'incomingTransactions', String(origIn.id)), { hasReversal: true });
+          tx.set(doc(db, 'workspaces', wsKey, 'incomingTransactions', String(nextInId)), revIn);
+          nextInId += 1;
+          wsUpdates.nextIncomingId = nextInId;
+        }
+
+        if (Object.keys(wsUpdates).length > 0) {
+          tx.update(wsRef, wsUpdates);
+        }
+      });
+
+      await appendAuditLog({
+        workspaceId: wsId,
+        userId: actor.id,
+        username: actor.username,
+        actionType: 'wallet.internal_transfer_reverse',
+        targetType: 'internal_transfer',
+        targetRef: cleanRef,
+        after: {
+          amountPiasters: origOut?.amountPiasters ?? origIn?.amountPiasters ?? 0,
+          bankFeePiasters: origOut?.bankFeePiasters ?? 0,
+        },
+        reason: cleanReason,
+      });
+
+      return { refCode: cleanRef };
+    } catch (err) {
+      throwWrapped(err, OperationType.WRITE, `workspaces/${wsKey}/internalTransfer`);
+    }
+  },
+
   async listProfits(requestedWsId: number | null): Promise<{
     summary: DashboardSummary;
     incoming: IncomingTransaction[];
@@ -3501,14 +3895,12 @@ export const firestoreApi = {
       fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
     ]);
     const approvedInc = inc.filter((t) => t.status === 'approved');
-    const approvedOutProfitFees = out.filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit');
     const grossProfit = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
-    const incFees = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
-    const outProfitFees = approvedOutProfitFees.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
     const savFromProfit = savMovs
       .filter((m) => Boolean(m.deductFromProfit))
       .reduce((a, m) => a + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters), 0);
-    const netProfitAfterFeesAndSavings = grossProfit - incFees - outProfitFees - savFromProfit;
+    // Unified bank fee policy: bank fees never reduce collectible profit
+    const netProfitAfterFeesAndSavings = grossProfit - savFromProfit;
     const totalCollected = cols.reduce((a, c) => a + c.amountPiasters, 0);
     const availableUncollected = netProfitAfterFeesAndSavings - totalCollected;
     const fmtEgp = (p: number) =>
@@ -3605,14 +3997,12 @@ export const firestoreApi = {
       fetchRawSavingsMovements(wsId).catch(() => [] as SavingsMovement[]),
     ]);
     const approvedInc = inc.filter((t) => t.status === 'approved');
-    const approvedOutProfitFees = out.filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit');
     const grossProfit = approvedInc.reduce((a, t) => a + t.profitPiasters, 0);
-    const incFees = approvedInc.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
-    const outProfitFees = approvedOutProfitFees.reduce((a, t) => a + Number(t.bankFeePiasters || 0), 0);
     const savFromProfit = savMovs
       .filter((m) => Boolean(m.deductFromProfit))
       .reduce((a, m) => a + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters), 0);
-    const netProfitAfterFeesAndSavings = grossProfit - incFees - outProfitFees - savFromProfit;
+    // Unified bank fee policy: bank fees never reduce collectible profit
+    const netProfitAfterFeesAndSavings = grossProfit - savFromProfit;
     const totalOtherCollected = cols
       .filter((c) => Number(c.id) !== Number(id))
       .reduce((a, c) => a + c.amountPiasters, 0);

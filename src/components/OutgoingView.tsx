@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Link2, Pencil, Plus, Printer, Search, Unlink, X } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
+import { isInternalTransfer } from '../shared/internalTransfer.ts';
 import { isLimitChannel, resolveTxLimitWalletNumber } from '../shared/limits.ts';
 import { formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
 import {
@@ -93,21 +94,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
     [transactions]
   );
 
-  const totalAllTimeBankFeesFromBalance = useMemo(
-    () =>
-      transactions
-        .filter((t) => t.status === 'approved' && t.bankFeeSource !== 'profit')
-        .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
-    [transactions]
-  );
-
-  const totalAllTimeBankFeesFromProfit = useMemo(
-    () =>
-      transactions
-        .filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit')
-        .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
-    [transactions]
-  );
+  const totalAllTimeBankFeesFromBalance = totalAllTimeBankFees;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -141,24 +128,8 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
     [filtered]
   );
 
-  const filteredApprovedBankFeesFromBalance = useMemo(
-    () =>
-      filtered
-        .filter((t) => t.status === 'approved' && t.bankFeeSource !== 'profit')
-        .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
-    [filtered]
-  );
-
-  const filteredApprovedBankFeesFromProfit = useMemo(
-    () =>
-      filtered
-        .filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit')
-        .reduce((acc, t) => acc + Number(t.bankFeePiasters || 0), 0),
-    [filtered]
-  );
-
+  const filteredApprovedBankFeesFromBalance = filteredApprovedBankFees;
   const filteredApprovedMainDeducted = filteredApprovedTotal + filteredApprovedBankFeesFromBalance;
-  const hasProfitChargedFees = filteredApprovedBankFeesFromProfit !== 0 || totalAllTimeBankFeesFromProfit !== 0;
 
   const uniqueRecipientsCount = useMemo(() => {
     const s = new Set(filtered.filter((t) => t.entryKind === 'normal').map((t) => `${t.recipientName}|${t.recipientPhone}`));
@@ -258,8 +229,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
   const buildRows = () =>
     filtered.map((t) => {
       const fee = Number(t.bankFeePiasters || 0);
-      const feeSource: BankFeeSource = t.bankFeeSource === 'profit' ? 'profit' : 'balance';
-      const mainDeducted = t.amountPiasters + (feeSource === 'balance' ? fee : 0);
+      const mainDeducted = t.amountPiasters + fee;
       return [
         t.txCode,
         t.txDateCairo,
@@ -267,7 +237,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
         t.recipientPhone || '—',
         formatPiasters(t.amountPiasters, false),
         formatPiasters(fee, false),
-        fee !== 0 ? BANK_FEE_SOURCE_LABELS[feeSource] : '—',
+        fee !== 0 ? 'مخصومة من الوارد الأساسي' : '—',
         formatPiasters(mainDeducted, false),
         CHANNEL_LABELS[t.channel],
         t.walletName,
@@ -292,9 +262,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
           <div className="text-xs text-slate-500">خصومات البنك (الصادر)</div>
           <div className="text-xl font-bold text-amber-700 font-mono-num mt-1">{formatPiasters(filteredApprovedBankFees)}</div>
           <div className="text-[11px] text-slate-500 font-mono-num mt-1">
-            {hasProfitChargedFees
-              ? `من الرصيد: ${formatPiasters(filteredApprovedBankFeesFromBalance)} · من الربح: ${formatPiasters(filteredApprovedBankFeesFromProfit)}`
-              : `منذ بداية العمل: ${formatPiasters(totalAllTimeBankFees)}`}
+            من الوارد الأساسي · منذ البداية: {formatPiasters(totalAllTimeBankFees)}
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -345,13 +313,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                       generatedAt: new Date().toLocaleString('ar-EG'),
                       summaryPairs: [
                         { label: 'إجمالي الصادر (الفلتر)', value: formatPiasters(filteredApprovedTotal) },
-                        { label: 'إجمالي خصومات البنك', value: formatPiasters(filteredApprovedBankFees) },
-                        ...(filteredApprovedBankFeesFromProfit !== 0
-                          ? [
-                              { label: 'بنك من الرصيد', value: formatPiasters(filteredApprovedBankFeesFromBalance) },
-                              { label: 'بنك من الربح', value: formatPiasters(filteredApprovedBankFeesFromProfit) },
-                            ]
-                          : []),
+                        { label: 'إجمالي خصومات البنك (من الوارد الأساسي)', value: formatPiasters(filteredApprovedBankFees) },
                         { label: 'المخصوم من الرصيد الأساسي', value: formatPiasters(filteredApprovedMainDeducted) },
                         { label: 'عدد المستلمين', value: String(uniqueRecipientsCount) },
                       ],
@@ -488,8 +450,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
               ) : (
                 pagedRows.map((t) => {
                   const fee = Number(t.bankFeePiasters || 0);
-                  const feeSource: BankFeeSource = t.bankFeeSource === 'profit' ? 'profit' : 'balance';
-                  const mainDeducted = t.amountPiasters + (feeSource === 'balance' ? fee : 0);
+                  const mainDeducted = t.amountPiasters + fee;
                   const editable = canEditRow(t);
                   const resolvedWallet = resolveTxLimitWalletNumber(t, walletsById);
                   const isChecked = selectedIds.includes(t.id);
@@ -522,6 +483,11 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                       </td>
                       <td className="px-3 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
                         <div>{t.txCode}</div>
+                        {isInternalTransfer(t) && (
+                          <div className="mt-1 inline-block px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-sans font-bold">
+                            تحويل داخلي
+                          </div>
+                        )}
                         {groupInfo && (
                           <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-sans font-bold">
                             <Link2 className="w-2.5 h-2.5" />
@@ -540,8 +506,8 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                           <div>
                             <div className="font-mono-num font-semibold text-amber-700">{formatPiasters(fee)}</div>
                             {fee !== 0 && (
-                              <div className={`text-[11px] font-medium ${feeSource === 'profit' ? 'text-indigo-700' : 'text-slate-500'}`}>
-                                من {BANK_FEE_SOURCE_LABELS[feeSource]}
+                              <div className="text-[11px] font-medium text-slate-500">
+                                من الوارد الأساسي
                               </div>
                             )}
                           </div>
@@ -553,7 +519,7 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                                 setSelectedTxMode('editBankFee');
                                 setSelectedTx(t);
                               }}
-                              title={fee === 0 ? 'إضافة عمولة البنك' : 'تعديل عمولة البنك وجهة الخصم'}
+                              title={fee === 0 ? 'إضافة عمولة البنك' : 'تعديل عمولة البنك'}
                               aria-label={`${fee === 0 ? 'إضافة' : 'تعديل'} عمولة البنك للعملية ${t.txCode}`}
                               className="px-1.5 py-0.5 text-[11px] font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded inline-flex items-center gap-0.5 cursor-pointer"
                             >
@@ -565,11 +531,6 @@ export const OutgoingView: React.FC<OutgoingViewProps> = ({
                       </td>
                       <td className="px-3 py-3 whitespace-nowrap">
                         <div className="font-mono-num font-bold text-slate-900">{formatPiasters(mainDeducted)}</div>
-                        {feeSource === 'profit' && fee !== 0 && (
-                          <div className="text-[11px] text-slate-500 font-mono-num">
-                            سحب المحفظة: {formatPiasters(t.amountPiasters + fee)}
-                          </div>
-                        )}
                       </td>
                       <td className="px-3 py-3 text-xs text-slate-700">
                         <div>{CHANNEL_LABELS[t.channel]}</div>

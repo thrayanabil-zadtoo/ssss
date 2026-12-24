@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Edit2, Plus, Trash2, Wallet } from 'lucide-react';
+import { ArrowLeftRight, Edit2, Plus, Trash2, Undo2, Wallet } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import {
+  buildInternalTransferPairs,
+  isInternalTransfer,
+  type InternalTransferPair,
+} from '../shared/internalTransfer.ts';
 import { formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
-  BANK_FEE_SOURCE_LABELS,
   CHANNEL_LABELS,
   type AuthUser,
   type IncomingTransaction,
@@ -21,6 +25,7 @@ interface WalletsViewProps {
   outgoing: OutgoingTransaction[];
   adjustments: ReconciliationAdjustment[];
   initialSelectedWalletId?: number;
+  onOpenInternalTransfer?: () => void;
   onRefresh: () => void;
 }
 
@@ -31,10 +36,16 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
   outgoing,
   adjustments,
   initialSelectedWalletId,
+  onOpenInternalTransfer,
   onRefresh,
 }) => {
   const canManage = userHasPermission(user, 'fin.wallets.manage');
   const canViewProfitTotals = userHasPermission(user, 'fin.profits.view_totals');
+  const canInternalTransfer =
+    Boolean(onOpenInternalTransfer) &&
+    userHasPermission(user, 'op.incoming.create') &&
+    userHasPermission(user, 'op.outgoing.create');
+  const canReverse = userHasPermission(user, 'fin.reversal.create');
   const [selectedWalletId, setSelectedWalletId] = useState<number | null>(initialSelectedWalletId ?? wallets[0]?.id ?? null);
   const [typeFilter, setTypeFilter] = useState<'all' | 'bank_account' | 'usdt' | 'mobile'>('all');
   const [showAddForm, setShowAddForm] = useState(false);
@@ -53,6 +64,10 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<WalletRecord | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [reverseTarget, setReverseTarget] = useState<InternalTransferPair | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reverseError, setReverseError] = useState<string | null>(null);
+  const [reversing, setReversing] = useState(false);
 
   useEffect(() => {
     if (initialSelectedWalletId !== undefined) {
@@ -147,6 +162,35 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
     }
   };
 
+  const handleReverseTransfer = async () => {
+    if (!reverseTarget) return;
+    const cleanReason = reverseReason.trim();
+    if (!cleanReason) {
+      setReverseError('يجب إدخال سبب عكس/إلغاء التحويل');
+      return;
+    }
+    setReverseError(null);
+    setReversing(true);
+    try {
+      await api.reverseInternalTransfer(reverseTarget.refCode, cleanReason);
+      const ref = reverseTarget.refCode;
+      setReverseTarget(null);
+      setReverseReason('');
+      setNotice(`تم عكس التحويل الداخلي ${ref} وإعادة الأرصدة بدقة.`);
+      onRefresh();
+    } catch (err: any) {
+      setReverseError(err?.message || 'تعذر عكس التحويل الداخلي');
+    } finally {
+      setReversing(false);
+    }
+  };
+
+  const transferPairs = useMemo(() => {
+    const byId = new Map<number, WalletRecord>();
+    for (const w of wallets) byId.set(w.id, w);
+    return buildInternalTransferPairs(incoming, outgoing, byId);
+  }, [incoming, outgoing, wallets]);
+
   const filteredWallets = useMemo(() => {
     if (typeFilter === 'all') return wallets;
     if (typeFilter === 'bank_account') return wallets.filter((w) => w.walletType === 'bank_account');
@@ -184,11 +228,19 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
 
     for (const t of incoming) {
       if (t.walletId === selectedWallet.id && t.status === 'approved') {
+        const isXfer = isInternalTransfer(t);
         items.push({
           id: `in-${t.id}`,
           date: t.txDateCairo,
           code: t.txCode,
-          kind: t.entryKind === 'reversal' ? 'قيد عكسي وارد' : 'وارد',
+          kind:
+            t.entryKind === 'reversal'
+              ? isXfer
+                ? 'عكس تحويل داخلي'
+                : 'قيد عكسي وارد'
+              : isXfer
+              ? 'تحويل داخلي (وارد)'
+              : 'وارد',
           desc: t.senderName ? `من: ${t.senderName}` : CHANNEL_LABELS[t.channel],
           deltaPiasters: t.amountPiasters,
         });
@@ -197,17 +249,24 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
     for (const t of outgoing) {
       if (t.walletId === selectedWallet.id && t.status === 'approved') {
         const fee = Number(t.bankFeePiasters || 0);
-        const feeSource = t.bankFeeSource === 'profit' ? 'profit' : 'balance';
         const totalOut = t.amountPiasters + fee;
+        const isXfer = isInternalTransfer(t);
         items.push({
           id: `out-${t.id}`,
           date: t.txDateCairo,
           code: t.txCode,
-          kind: t.entryKind === 'reversal' ? 'قيد عكسي صادر' : 'صادر',
+          kind:
+            t.entryKind === 'reversal'
+              ? isXfer
+                ? 'عكس تحويل داخلي'
+                : 'قيد عكسي صادر'
+              : isXfer
+              ? 'تحويل داخلي (صادر)'
+              : 'صادر',
           desc:
             fee !== 0
-              ? `إلى: ${t.recipientName} (المبلغ ${formatPiasters(Math.abs(t.amountPiasters))} + عمولة بنك ${formatPiasters(Math.abs(fee))} — من ${BANK_FEE_SOURCE_LABELS[feeSource]})`
-              : `إلى: ${t.recipientName}`,
+              ? `${isXfer ? '' : 'إلى: '}${t.recipientName} (المبلغ ${formatPiasters(Math.abs(t.amountPiasters))} + عمولة بنك ${formatPiasters(Math.abs(fee))} — من الوارد الأساسي)`
+              : `${isXfer ? '' : 'إلى: '}${t.recipientName}`,
           deltaPiasters: -totalOut,
         });
       }
@@ -285,29 +344,43 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
             أضف وعدّد الحسابات البنكية ومحافظ USDT ومحافظ الهاتف بحرية كاملة مع كشف حركة مستقل لكل حساب
           </p>
         </div>
-        {canManage && (
+        {(canInternalTransfer || canManage) && (
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => openCreate('bank_account')}
-              className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة حساب بنكي</span>
-            </button>
-            <button
-              onClick={() => openCreate('usdt')}
-              className="px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة حساب USDT</span>
-            </button>
-            <button
-              onClick={() => openCreate('instapay')}
-              className="px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>محفظة / إنستاباي</span>
-            </button>
+            {canInternalTransfer && (
+              <button
+                type="button"
+                onClick={onOpenInternalTransfer}
+                className="px-3.5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+                <span>تحويل بين الحسابات</span>
+              </button>
+            )}
+            {canManage && (
+              <>
+                <button
+                  onClick={() => openCreate('bank_account')}
+                  className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>إضافة حساب بنكي</span>
+                </button>
+                <button
+                  onClick={() => openCreate('usdt')}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-indigo-300 hover:bg-indigo-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>إضافة حساب USDT</span>
+                </button>
+                <button
+                  onClick={() => openCreate('instapay')}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>محفظة / إنستاباي</span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -468,26 +541,11 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                     <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(w.totalOutgoingPiasters)}</td>
                     <td className="px-4 py-3 font-mono-num text-amber-700">
                       <div>{formatPiasters(w.totalOutgoingBankFeesPiasters)}</div>
-                      {canViewProfitTotals && w.totalOutgoingBankFeesFromProfitPiasters !== 0 && (
-                        <div className="text-[11px] text-slate-500 font-normal mt-0.5 whitespace-nowrap">
-                          {w.totalOutgoingBankFeesFromBalancePiasters !== 0
-                            ? `من الرصيد: ${formatPiasters(w.totalOutgoingBankFeesFromBalancePiasters)} · `
-                            : ''}
-                          <span className="text-indigo-700">
-                            من الربح: {formatPiasters(w.totalOutgoingBankFeesFromProfitPiasters)}
-                          </span>
-                        </div>
-                      )}
                     </td>
                     <td className="px-4 py-3 font-mono-num text-slate-700">{formatPiasters(w.totalAdjustmentsPiasters)}</td>
                     {canViewProfitTotals && (
                       <td className="px-4 py-3 font-mono-num text-indigo-700">
                         <div>{formatPiasters(w.totalProfitDuePiasters)}</div>
-                        {w.totalOutgoingBankFeesFromProfitPiasters !== 0 && (
-                          <div className="text-[11px] text-slate-500 font-normal mt-0.5 whitespace-nowrap">
-                            الأصل: {formatPiasters(w.grossProfitDuePiasters)}
-                          </div>
-                        )}
                       </td>
                     )}
                     <td
@@ -589,12 +647,6 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 <strong className="font-mono-num text-amber-700">
                   {formatPiasters(selectedWallet.totalOutgoingBankFeesPiasters)}
                 </strong>
-                {canViewProfitTotals && selectedWallet.totalOutgoingBankFeesFromProfitPiasters !== 0 && (
-                  <span className="text-slate-500 font-mono-num mr-1">
-                    (من الرصيد: {formatPiasters(selectedWallet.totalOutgoingBankFeesFromBalancePiasters)} · من الربح:{' '}
-                    {formatPiasters(selectedWallet.totalOutgoingBankFeesFromProfitPiasters)})
-                  </span>
-                )}
               </span>
               {canViewProfitTotals && (
                 <span>
@@ -659,6 +711,104 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
         </div>
       )}
 
+      {/* Internal Transfers History */}
+      {transferPairs.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-indigo-50/40">
+            <div className="flex items-center gap-2">
+              <ArrowLeftRight className="w-4 h-4 text-indigo-700" />
+              <h3 className="text-base font-bold text-slate-900">
+                سجل التحويلات الداخلية بين الحسابات ({transferPairs.length})
+              </h3>
+            </div>
+            {canInternalTransfer && (
+              <button
+                type="button"
+                onClick={onOpenInternalTransfer}
+                className="px-3 py-1.5 text-xs font-bold text-indigo-800 bg-white border border-indigo-300 hover:bg-indigo-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                <span>تحويل جديد</span>
+              </button>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs sm:text-sm">
+              <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th className="text-right font-medium px-4 py-3">التاريخ</th>
+                  <th className="text-right font-medium px-4 py-3">المرجع</th>
+                  <th className="text-right font-medium px-4 py-3">من (المصدر)</th>
+                  <th className="text-right font-medium px-4 py-3">إلى (المستلم)</th>
+                  <th className="text-right font-medium px-4 py-3">المبلغ</th>
+                  <th className="text-right font-medium px-4 py-3">عمولة البنك</th>
+                  <th className="text-right font-medium px-4 py-3">الحالة</th>
+                  {canReverse && <th className="text-right font-medium px-4 py-3">إجراء</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {transferPairs.map((pair) => (
+                  <tr
+                    key={pair.refCode}
+                    className={pair.hasReversal ? 'opacity-60 bg-slate-50/60' : 'hover:bg-slate-50'}
+                  >
+                    <td className="px-4 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">
+                      {pair.date}
+                    </td>
+                    <td className="px-4 py-3 font-mono-num font-bold text-indigo-900 whitespace-nowrap">
+                      {pair.refCode}
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      <div className="font-semibold text-slate-900">{pair.fromWalletName}</div>
+                      <div className="text-slate-500 font-mono-num" dir="ltr">
+                        {pair.fromNumber || CHANNEL_LABELS[pair.fromChannel]}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      <div className="font-semibold text-slate-900">{pair.toWalletName}</div>
+                      <div className="text-slate-500 font-mono-num" dir="ltr">
+                        {pair.toNumber || CHANNEL_LABELS[pair.toChannel]}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 font-mono-num font-bold text-indigo-800 whitespace-nowrap">
+                      {formatPiasters(pair.amountPiasters)}
+                    </td>
+                    <td className="px-4 py-3 font-mono-num text-xs text-amber-700 whitespace-nowrap">
+                      {pair.bankFeePiasters > 0 ? formatPiasters(pair.bankFeePiasters) : '—'}
+                    </td>
+                    <td className="px-4 py-3 text-xs whitespace-nowrap">
+                      {pair.hasReversal ? (
+                        <span className="text-amber-800 font-semibold">معكوس / ملغى</span>
+                      ) : (
+                        <span className="text-emerald-700 font-semibold">مكتمل</span>
+                      )}
+                    </td>
+                    {canReverse && (
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {!pair.hasReversal && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReverseTarget(pair);
+                              setReverseReason('');
+                              setReverseError(null);
+                            }}
+                            className="px-2.5 py-1 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Undo2 className="w-3.5 h-3.5" />
+                            <span>عكس</span>
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Delete Wallet Confirmation Modal */}
       {deleteTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
@@ -694,6 +844,55 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 className="px-5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg cursor-pointer"
               >
                 {deleting ? 'جارٍ الحذف...' : 'تأكيد الحذف النهائي'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Reverse Internal Transfer Modal */}
+      {reverseTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4 shadow-xl">
+            <h3 className="text-base font-bold text-rose-700">تأكيد عكس التحويل الداخلي</h3>
+            <p className="text-sm text-slate-700 leading-relaxed">
+              سيتم إنشاء قيد عكسي للطرفين لإلغاء التحويل{' '}
+              <strong className="font-mono-num">{reverseTarget.refCode}</strong> بقيمة{' '}
+              <strong className="font-mono-num">{formatPiasters(reverseTarget.amountPiasters)}</strong> وإعادة الأرصدة كما كانت.
+            </p>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">سبب العكس / الإلغاء *</label>
+              <input
+                type="text"
+                value={reverseReason}
+                onChange={(e) => setReverseReason(e.target.value)}
+                placeholder="مثال: تحويل بالخطأ على رقم مختلف"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            {reverseError && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                {reverseError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={reversing}
+                onClick={() => {
+                  setReverseTarget(null);
+                  setReverseError(null);
+                }}
+                className="px-4 py-2 text-xs text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={reversing}
+                onClick={handleReverseTransfer}
+                className="px-5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                {reversing ? 'جارٍ العكس...' : 'تأكيد العكس'}
               </button>
             </div>
           </div>

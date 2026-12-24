@@ -102,10 +102,11 @@ function createEmptyBucket(year: number, monthIndex: number): MonthBucket {
 }
 
 function finalizeBucket(b: MonthBucket): MonthBucket {
-  b.profitBankFeesPiasters = b.incomingBankFeesPiasters + b.outgoingProfitBankFeesPiasters;
-  b.profitAfterBankFeesPiasters = b.grossProfitPiasters - b.profitBankFeesPiasters;
+  // Unified bank fee policy: bank fees are deducted from main incoming balance, never from profit
+  b.profitBankFeesPiasters = b.incomingBankFeesPiasters + b.outgoingBalanceBankFeesPiasters;
+  b.profitAfterBankFeesPiasters = b.grossProfitPiasters;
   b.remainingUncollectedPiasters =
-    b.profitAfterBankFeesPiasters - b.savingsFromProfitPiasters - b.collectedProfitPiasters;
+    b.grossProfitPiasters - b.savingsFromProfitPiasters - b.collectedProfitPiasters;
   b.hasActivity =
     b.incomingCount > 0 ||
     b.outgoingCount > 0 ||
@@ -214,12 +215,8 @@ export const MonthlyProfitsView: React.FC<MonthlyProfitsViewProps> = ({
         b.outgoingCount += 1;
       }
       const fee = Number(t.bankFeePiasters || 0);
-      if (t.bankFeeSource === 'profit') {
-        b.outgoingProfitBankFeesPiasters += fee;
-        if (fee !== 0) b.outgoingFeeItems.push(t);
-      } else {
-        b.outgoingBalanceBankFeesPiasters += fee;
-      }
+      b.outgoingBalanceBankFeesPiasters += fee;
+      if (fee !== 0) b.outgoingFeeItems.push(t);
     }
 
     for (const m of scopedSavings) {
@@ -309,18 +306,18 @@ export const MonthlyProfitsView: React.FC<MonthlyProfitsViewProps> = ({
       subtitle: `${selectedWalletName}${selectedWalletId !== 'all' ? ' (التوفير على مستوى البرنامج ككل لا يظهر عند التصفية لخزنة واحدة)' : ''}`,
       generatedAt: getCairoNow().cairoDisplay,
       summaryPairs: [
-        { label: 'الربح قبل العمولات', value: formatPiasters(yearTotals.grossProfit) },
-        { label: 'عمولات البنك (من الربح)', value: formatPiasters(yearTotals.profitBankFees) },
-        { label: 'الربح بعد عمولات البنك', value: formatPiasters(yearTotals.profitAfterBankFees) },
+        { label: 'إجمالي الأرباح', value: formatPiasters(yearTotals.grossProfit) },
+        { label: 'عمولات البنك (من الوارد الأساسي)', value: formatPiasters(yearTotals.profitBankFees) },
+        { label: 'الأرباح المعتمدة', value: formatPiasters(yearTotals.profitAfterBankFees) },
         { label: 'التوفير من الأرباح', value: formatPiasters(yearTotals.savingsFromProfit) },
         { label: 'المحصّل منه', value: formatPiasters(yearTotals.collectedProfit) },
         { label: 'المتبقي غير المحصّل', value: formatPiasters(yearTotals.remainingUncollected) },
       ],
       headers: [
         'الشهر',
-        'الربح قبل العمولات',
-        'عمولات البنك (من الربح)',
-        'الربح بعد عمولات البنك',
+        'إجمالي الأرباح',
+        'عمولات البنك (موحّدة)',
+        'الأرباح المعتمدة',
         'التوفير',
         'المحصّل منه',
         'المتبقي غير المحصّل',
@@ -440,7 +437,7 @@ export const MonthlyProfitsView: React.FC<MonthlyProfitsViewProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
         <div className="bg-white border border-emerald-200 rounded-2xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>إجمالي الربح بعد عمولات البنك (كامل {effectiveSelectedYear})</span>
+            <span>إجمالي الأرباح (كامل {effectiveSelectedYear})</span>
             <Coins className="w-4 h-4 text-emerald-600" />
           </div>
           <div
@@ -451,7 +448,7 @@ export const MonthlyProfitsView: React.FC<MonthlyProfitsViewProps> = ({
             {formatPiasters(yearTotals.profitAfterBankFees)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1 font-mono-num">
-            قبل العمولات: {formatPiasters(yearTotals.grossProfit)} · عمولات: {formatPiasters(yearTotals.profitBankFees)}
+            عمولات البنك (من الوارد الأساسي): {formatPiasters(yearTotals.profitBankFees)}
           </div>
         </div>
 
@@ -587,13 +584,13 @@ export const MonthlyProfitsView: React.FC<MonthlyProfitsViewProps> = ({
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2 text-slate-600">
-                      <span>عمولات البنك</span>
+                      <span>عمولات البنك (من الوارد الأساسي)</span>
                       <span className="font-mono-num font-medium text-amber-700">
                         {formatPiasters(m.profitBankFeesPiasters)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2 text-emerald-800">
-                      <span>بعد عمولات البنك</span>
+                      <span>الأرباح المعتمدة (دون خصم بنك)</span>
                       <span className="font-mono-num font-semibold text-emerald-700">
                         {formatPiasters(m.profitAfterBankFeesPiasters)}
                       </span>
@@ -655,7 +652,7 @@ export const MonthlyProfitsView: React.FC<MonthlyProfitsViewProps> = ({
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div>
-              <div className="text-slate-400">الربح بعد عمولات البنك</div>
+              <div className="text-slate-400">إجمالي الأرباح</div>
               <div className="text-base font-bold font-mono-num text-emerald-400 mt-0.5">
                 {formatPiasters(grandTotals.profitAfterBankFees)}
               </div>
@@ -714,7 +711,7 @@ export const MonthlyProfitsView: React.FC<MonthlyProfitsViewProps> = ({
             <div className="p-5 space-y-5 text-xs">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
-                  <div className="text-slate-600 text-[11px]">بعد عمولات البنك</div>
+                  <div className="text-slate-600 text-[11px]">الأرباح المعتمدة</div>
                   <div className="font-bold font-mono-num text-sm text-emerald-700 mt-0.5">
                     {formatPiasters(activeDetailMonth.profitAfterBankFeesPiasters)}
                   </div>
@@ -811,7 +808,7 @@ export const MonthlyProfitsView: React.FC<MonthlyProfitsViewProps> = ({
               {activeDetailMonth.outgoingFeeItems.length > 0 && (
                 <div className="space-y-2">
                   <h4 className="font-bold text-slate-800 text-xs">
-                    عمولات البنك المخصومة من الربح ({activeDetailMonth.outgoingFeeItems.length})
+                    عمولات البنك على الصادر (مخصومة من الوارد الأساسي) ({activeDetailMonth.outgoingFeeItems.length})
                   </h4>
                   <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden max-h-48 overflow-y-auto">
                     {activeDetailMonth.outgoingFeeItems.map((t) => (

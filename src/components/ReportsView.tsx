@@ -126,24 +126,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const list = outgoing.filter((t) => t.status === 'approved' && inRange(t.txDateCairo));
       const sumAmt = list.reduce((a, b) => a + b.amountPiasters, 0);
       const sumBankFees = list.reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
-      const sumBankFeesFromBalance = list
-        .filter((b) => b.bankFeeSource !== 'profit')
-        .reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
-      const sumBankFeesFromProfit = list
-        .filter((b) => b.bankFeeSource === 'profit')
-        .reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
       return {
         title: 'تقرير الصادر التفصيلي',
         summaryPairs: [
           { label: 'عدد التحويلات', value: String(list.length) },
           { label: 'إجمالي الصادر', value: formatPiasters(sumAmt) },
-          ...(sumBankFeesFromProfit !== 0
-            ? [
-                { label: 'خصومات البنك (من الرصيد)', value: formatPiasters(sumBankFeesFromBalance) },
-                { label: 'خصومات البنك (من الربح)', value: formatPiasters(sumBankFeesFromProfit) },
-              ]
-            : [{ label: 'إجمالي خصومات البنك', value: formatPiasters(sumBankFees) }]),
-          { label: 'إجمالي المخصوم من الرصيد الأساسي', value: formatPiasters(sumAmt + sumBankFeesFromBalance) },
+          { label: 'إجمالي خصومات البنك (من الوارد الأساسي)', value: formatPiasters(sumBankFees) },
+          { label: 'إجمالي المخصوم من الرصيد الأساسي', value: formatPiasters(sumAmt + sumBankFees) },
         ],
         headers: [
           'رقم العملية',
@@ -161,8 +150,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         ],
         rows: list.map((t) => {
           const fee = Number(t.bankFeePiasters || 0);
-          const feeSource: BankFeeSource = t.bankFeeSource === 'profit' ? 'profit' : 'balance';
-          const mainDeducted = t.amountPiasters + (feeSource === 'balance' ? fee : 0);
+          const mainDeducted = t.amountPiasters + fee;
           return [
             t.txCode,
             t.txDateCairo,
@@ -172,7 +160,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             CHANNEL_LABELS[t.channel],
             formatPiasters(t.amountPiasters, false),
             formatPiasters(fee, false),
-            fee !== 0 ? BANK_FEE_SOURCE_LABELS[feeSource] : '—',
+            fee !== 0 ? 'مخصومة من الوارد الأساسي' : '—',
             formatPiasters(mainDeducted, false),
             t.referenceNumber || '—',
             t.createdByUsername,
@@ -184,20 +172,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (reportType === 'profits_due') {
       const list = incoming.filter((t) => t.status === 'approved' && inRange(t.txDateCairo));
       const sumProf = list.reduce((a, b) => a + b.profitPiasters, 0);
-      const sumOutProfitFees = outgoing
-        .filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit' && inRange(t.txDateCairo))
-        .reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
       return {
         title: 'تقرير الأرباح المستحقة',
         summaryPairs: [
           { label: 'عدد العمليات', value: String(list.length) },
-          ...(sumOutProfitFees !== 0
-            ? [
-                { label: 'أرباح الوارد (قبل خصم البنك)', value: formatPiasters(sumProf) },
-                { label: 'عمولات بنك مخصومة من الربح', value: formatPiasters(sumOutProfitFees) },
-                { label: 'صافي الربح المستحق', value: formatPiasters(sumProf - sumOutProfitFees) },
-              ]
-            : [{ label: 'إجمالي الأرباح المستحقة', value: formatPiasters(sumProf) }]),
+          { label: 'إجمالي الأرباح المستحقة (دون خصم عمولات البنك)', value: formatPiasters(sumProf) },
         ],
         headers: ['رقم العملية', 'التاريخ', 'مبلغ الوارد', 'طريقة الاحتساب', 'المعادلة', 'الربح المستحق (ج.م)', 'المستخدم'],
         rows: list.map((t) => [
@@ -213,11 +192,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
 
     if (reportType === 'profits_collected') {
-      const grossDue = incoming.filter((t) => t.status === 'approved' && inRange(t.txDateCairo)).reduce((a, b) => a + b.profitPiasters, 0);
-      const sumOutProfitFees = outgoing
-        .filter((t) => t.status === 'approved' && t.bankFeeSource === 'profit' && inRange(t.txDateCairo))
-        .reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
-      const totalDue = grossDue - sumOutProfitFees;
+      const totalDue = incoming.filter((t) => t.status === 'approved' && inRange(t.txDateCairo)).reduce((a, b) => a + b.profitPiasters, 0);
       const list = collections.filter((c) => inRange(c.collectedAtCairo));
       const totalCol = list.reduce((a, b) => a + b.amountPiasters, 0);
       return {
@@ -360,9 +335,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         const st = ensure(t.createdByUsername);
         st.outCount += 1;
         st.outTotal += t.amountPiasters;
-        if (t.bankFeeSource === 'profit') {
-          st.profit -= Number(t.bankFeePiasters || 0);
-        }
       }
       for (const m of savingsMovements) {
         if (m.type !== 'deposit' || !inRange(m.movementDateCairo)) continue;

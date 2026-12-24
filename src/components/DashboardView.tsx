@@ -573,25 +573,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             breakdown: [
               { label: 'قيمة الرصيد', value: formatPiasters(grossBalanceBeforeDeductions), tone: 'text-slate-700' },
               {
-                label: summary.totalOutgoingBankFeesFromProfitPiasters !== 0 ? 'خصم البنك (من الرصيد)' : 'خصم البنك',
+                label: 'خصم البنك',
                 value:
                   summary.totalOutgoingBankFeesFromBalancePiasters > 0
                     ? `-${formatPiasters(summary.totalOutgoingBankFeesFromBalancePiasters)}`
                     : formatPiasters(summary.totalOutgoingBankFeesFromBalancePiasters),
                 tone: 'text-amber-700',
               },
-              ...(summary.totalOutgoingBankFeesFromProfitPiasters !== 0
-                ? [
-                    {
-                      label: 'بنك من الربح',
-                      value:
-                        summary.totalOutgoingBankFeesFromProfitPiasters > 0
-                          ? `-${formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters)}`
-                          : formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters),
-                      tone: 'text-amber-700',
-                    },
-                  ]
-                : []),
               {
                 label: 'خصم العمولة',
                 value:
@@ -625,20 +613,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             title: 'الربح المستحق',
             value: formatPiasters(summary.totalProfitDuePiasters),
             sub:
-              summary.totalOutgoingBankFeesFromProfitPiasters !== 0 ||
               Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0
-                ? [
-                    `المتوقع ${formatPiasters(summary.grossProfitDuePiasters)}`,
-                    summary.totalOutgoingBankFeesFromProfitPiasters !== 0
-                      ? `خصم بنك: -${formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters)}`
-                      : '',
-                    Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0
-                      ? `توفير: -${formatPiasters(Number(summary.totalSavingsDeductedFromProfitPiasters || 0))}`
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                : 'مجموع أرباح الوارد بعد الخصومات',
+                ? `المتوقع ${formatPiasters(summary.grossProfitDuePiasters)} · توفير: -${formatPiasters(Number(summary.totalSavingsDeductedFromProfitPiasters || 0))}`
+                : 'مجموع أرباح الوارد',
             accent: 'text-indigo-700',
             icon: TrendingUp,
             clickable: canViewProfits,
@@ -648,27 +625,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             id: 'bank-fees',
             title: 'العمولات البنكية',
             value: formatPiasters(summary.totalBankFeesPiasters),
-            sub: `الربح بعد الخصم: ${formatPiasters(summary.netProfitAfterBankFeesPiasters)}`,
+            sub: 'مخصومة من الوارد الأساسي (لا تُخصم من الربح)',
             breakdown:
-              summary.totalOutgoingBankFeesPiasters !== 0
+              summary.totalBankFeesPiasters !== 0
                 ? [
                     {
-                      label: 'صادر من الرصيد',
+                      label: 'صادر (من الوارد الأساسي)',
                       value: formatPiasters(summary.totalOutgoingBankFeesFromBalancePiasters),
                       tone: 'text-amber-700',
                     },
-                    ...(summary.totalOutgoingBankFeesFromProfitPiasters !== 0
-                      ? [
-                          {
-                            label: 'صادر من الربح',
-                            value: formatPiasters(summary.totalOutgoingBankFeesFromProfitPiasters),
-                            tone: 'text-indigo-700',
-                          },
-                        ]
-                      : []),
-                    { label: 'وارد للعرض', value: formatPiasters(summary.totalIncomingBankFeesPiasters), tone: 'text-slate-700' },
+                    { label: 'وارد', value: formatPiasters(summary.totalIncomingBankFeesPiasters), tone: 'text-slate-700' },
                     {
-                      label: 'الربح بعد الخصم',
+                      label: 'الربح بعد التوفير',
                       value: formatPiasters(summary.netProfitAfterBankFeesPiasters),
                       tone: summary.netProfitAfterBankFeesPiasters < 0 ? 'text-rose-700' : 'text-emerald-700',
                     },
@@ -1832,25 +1800,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(w.totalOutgoingPiasters)}</td>
                     <td className="px-4 py-3 font-mono-num text-amber-700">
                       <div>{formatPiasters(w.totalOutgoingBankFeesPiasters)}</div>
-                      {canViewProfitTotals && w.totalOutgoingBankFeesFromProfitPiasters !== 0 && (
-                        <div className="text-[11px] text-slate-500 font-normal mt-0.5">
-                          {w.totalOutgoingBankFeesFromBalancePiasters !== 0
-                            ? `من الرصيد: ${formatPiasters(w.totalOutgoingBankFeesFromBalancePiasters)} · `
-                            : ''}
-                          <span className="text-indigo-700">
-                            من الربح: {formatPiasters(w.totalOutgoingBankFeesFromProfitPiasters)}
-                          </span>
-                        </div>
-                      )}
                     </td>
                     {canViewProfitTotals && (
                       <td className="px-4 py-3 font-mono-num text-indigo-700">
                         <div>{formatPiasters(w.totalProfitDuePiasters)}</div>
-                        {w.totalOutgoingBankFeesFromProfitPiasters !== 0 && (
-                          <div className="text-[11px] text-slate-500 font-normal mt-0.5">
-                            الأصل: {formatPiasters(w.grossProfitDuePiasters)}
-                          </div>
-                        )}
                       </td>
                     )}
                     <td

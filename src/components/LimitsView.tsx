@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Banknote, Search } from 'lucide-react';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Banknote, Search } from 'lucide-react';
 import type { PrintableReportData } from '../lib/exportUtils.ts';
 import {
   computeDirectionLimitReport,
@@ -28,6 +28,7 @@ interface LimitsViewProps {
   wallets: WalletRecord[];
   canViewProfitTotals?: boolean;
   initialDirection?: LimitDirection;
+  onOpenInternalTransfer?: () => void;
   onRefresh: () => void;
   onPrintReport: (report: PrintableReportData) => void;
 }
@@ -56,7 +57,12 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
   wallets,
   canViewProfitTotals = false,
   initialDirection,
+  onOpenInternalTransfer,
 }) => {
+  const canInternalTransfer =
+    Boolean(onOpenInternalTransfer) &&
+    userHasPermission(user, 'op.incoming.create') &&
+    userHasPermission(user, 'op.outgoing.create');
   const canViewMagdy = userHasPermission(user, 'view.magdy_statement');
   const canViewOutgoing = userHasPermission(user, 'view.outgoing') || canViewMagdy;
   const canViewIncoming = userHasPermission(user, 'view.incoming') || canViewMagdy;
@@ -603,15 +609,27 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
                   : 'الرصيد المتبقي لكل رقم (بعد خصم الصادر)'}
               </h3>
             </div>
-            <div className="text-xs text-slate-600">
-              إجمالي المتبقي:{' '}
-              <strong
-                className={`font-mono-num text-sm ${
-                  totalNetRemainingPiasters < 0 ? 'text-rose-700' : 'text-teal-700'
-                }`}
-              >
-                {formatPiasters(totalNetRemainingPiasters)}
-              </strong>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {canInternalTransfer && (
+                <button
+                  type="button"
+                  onClick={onOpenInternalTransfer}
+                  className="px-3 py-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  <span>تحويل بين الحسابات</span>
+                </button>
+              )}
+              <div className="text-xs text-slate-600">
+                إجمالي المتبقي:{' '}
+                <strong
+                  className={`font-mono-num text-sm ${
+                    totalNetRemainingPiasters < 0 ? 'text-rose-700' : 'text-teal-700'
+                  }`}
+                >
+                  {formatPiasters(totalNetRemainingPiasters)}
+                </strong>
+              </div>
             </div>
           </div>
           <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
