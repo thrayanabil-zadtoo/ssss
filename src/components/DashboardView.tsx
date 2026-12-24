@@ -289,9 +289,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       alternativeDailyRem: number | null;
     }[] = [];
 
+    const canMagdy = userHasPermission(user, 'view.magdy_statement');
     const checkDir = (dir: LimitDirection) => {
-      if (dir === 'send' && !canViewOutgoing) return;
-      if (dir === 'receive' && !canViewIncoming) return;
+      if (dir === 'send' && !canViewOutgoing && !canMagdy) return;
+      if (dir === 'receive' && !canViewIncoming && !canMagdy) return;
       const report = computeDirectionLimitReport({
         direction: dir,
         incoming,
@@ -333,7 +334,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     checkDir('send');
     checkDir('receive');
     return alerts;
-  }, [canViewLimits, canViewIncoming, canViewOutgoing, incoming, outgoing, wallets, todayCairo]);
+  }, [user, canViewLimits, canViewIncoming, canViewOutgoing, incoming, outgoing, wallets, todayCairo]);
 
   const dailyCloseData = useMemo(() => {
     const targetDay = (closeDate || todayCairo).slice(0, 10);

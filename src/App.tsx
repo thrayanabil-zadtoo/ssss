@@ -656,9 +656,10 @@ export default function App() {
 
   const todayCairoStr = getCairoNow().cairoDate;
   const limitAlertsBadge = useMemo(() => {
-    if (!viewUser) return { count: 0, hasExceeded: false };
-    const canInc = userHasPermission(viewUser, 'view.incoming');
-    const canOut = userHasPermission(viewUser, 'view.outgoing');
+    if (!viewUser || !isPageVisibleForUser(viewUser, 'limits')) return { count: 0, hasExceeded: false };
+    const canMagdy = userHasPermission(viewUser, 'view.magdy_statement');
+    const canInc = userHasPermission(viewUser, 'view.incoming') || canMagdy;
+    const canOut = userHasPermission(viewUser, 'view.outgoing') || canMagdy;
     if (!canInc && !canOut) return { count: 0, hasExceeded: false };
     let count = 0;
     let hasExceeded = false;

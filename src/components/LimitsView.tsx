@@ -4,6 +4,7 @@ import type { PrintableReportData } from '../lib/exportUtils.ts';
 import {
   computeDirectionLimitReport,
   computeWalletNumberNetBalances,
+  getDirectionLimits,
   type LimitChannel,
   type LimitDirection,
   type LimitStatus,
@@ -56,8 +57,9 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
   canViewProfitTotals = false,
   initialDirection,
 }) => {
-  const canViewOutgoing = userHasPermission(user, 'view.outgoing');
-  const canViewIncoming = userHasPermission(user, 'view.incoming');
+  const canViewMagdy = userHasPermission(user, 'view.magdy_statement');
+  const canViewOutgoing = userHasPermission(user, 'view.outgoing') || canViewMagdy;
+  const canViewIncoming = userHasPermission(user, 'view.incoming') || canViewMagdy;
 
   const resolveDefaultDirection = (): LimitDirection => {
     if (initialDirection === 'receive' && canViewIncoming) return 'receive';
@@ -85,7 +87,23 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
   const effectiveDate = targetDate || todayCairo;
   const isToday = effectiveDate === todayCairo;
 
-  const sendWallets = useMemo(
+  const netBalances = useMemo(
+    () =>
+      computeWalletNumberNetBalances({
+        incoming,
+        outgoing,
+        wallets,
+      }),
+    [incoming, outgoing, wallets]
+  );
+
+  const netBalancesByKey = useMemo(() => {
+    const map = new Map<string, WalletNumberNetBalance>();
+    for (const item of netBalances) map.set(item.key, item);
+    return map;
+  }, [netBalances]);
+
+  const sendReport = useMemo(
     () =>
       canViewOutgoing
         ? computeDirectionLimitReport({
@@ -95,12 +113,12 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
             wallets,
             targetDateCairo: effectiveDate,
             channelFilter: 'all',
-          }).wallets.filter((w) => w.monthCount > 0)
+          })
         : null,
     [canViewOutgoing, outgoing, wallets, effectiveDate]
   );
 
-  const receiveWallets = useMemo(
+  const receiveReport = useMemo(
     () =>
       canViewIncoming
         ? computeDirectionLimitReport({
@@ -110,10 +128,115 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
             wallets,
             targetDateCairo: effectiveDate,
             channelFilter: 'all',
-          }).wallets.filter((w) => w.monthCount > 0)
+          })
         : null,
     [canViewIncoming, incoming, wallets, effectiveDate]
   );
+
+  const activeWalletKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (sendReport) {
+      for (const w of sendReport.wallets) {
+        if (w.monthCount > 0) keys.add(w.key);
+      }
+    }
+    if (receiveReport) {
+      for (const w of receiveReport.wallets) {
+        if (w.monthCount > 0) keys.add(w.key);
+      }
+    }
+    for (const b of netBalances) {
+      const remaining = canViewProfitTotals
+        ? b.netRemainingPiasters
+        : b.totalIncomingPiasters - b.totalOutgoingPiasters - b.totalOutgoingBankFeesFromBalancePiasters;
+      if (remaining !== 0) keys.add(b.key);
+    }
+    return keys;
+  }, [sendReport, receiveReport, netBalances, canViewProfitTotals]);
+
+  const buildZeroUsageSummary = (
+    targetDir: LimitDirection,
+    meta: {
+      key: string;
+      channel: LimitChannel;
+      walletNumberDisplay: string;
+      walletNumberNormalized: string;
+      linkedWalletNames: string[];
+      linkedWallet?: WalletRecord | null;
+    }
+  ): WalletLimitSummary => {
+    const { rule, dailyLimitPiasters, monthlyLimitPiasters, isUnlimited } = getDirectionLimits(
+      meta.channel,
+      targetDir
+    );
+    return {
+      key: meta.key,
+      channel: meta.channel,
+      rule,
+      walletNumberDisplay: meta.walletNumberDisplay,
+      walletNumberNormalized: meta.walletNumberNormalized,
+      linkedWallet: meta.linkedWallet ?? null,
+      linkedWalletNames: meta.linkedWalletNames,
+      canShowBalanceCap: false,
+      hasExplicitTxNumber: true,
+      isUnlimited,
+      dailyLimitPiasters,
+      dailyUsedPiasters: 0,
+      dailyRemainingPiasters: dailyLimitPiasters,
+      dailyPercent: isUnlimited ? null : 0,
+      monthlyLimitPiasters,
+      monthlyUsedPiasters: 0,
+      monthlyRemainingPiasters: monthlyLimitPiasters,
+      monthlyPercent: isUnlimited ? null : 0,
+      todayCount: 0,
+      monthCount: 0,
+      status: isUnlimited ? 'unlimited' : 'ok',
+      latestEntry: null,
+      entries: [],
+    };
+  };
+
+  const sendWallets = useMemo(() => {
+    if (!sendReport) return null;
+    const result = sendReport.wallets.filter((w) => activeWalletKeys.has(w.key));
+    const existingKeys = new Set(result.map((w) => w.key));
+    if (receiveReport) {
+      for (const w of receiveReport.wallets) {
+        if (activeWalletKeys.has(w.key) && !existingKeys.has(w.key)) {
+          existingKeys.add(w.key);
+          result.push(buildZeroUsageSummary('send', w));
+        }
+      }
+    }
+    for (const b of netBalances) {
+      if (activeWalletKeys.has(b.key) && !existingKeys.has(b.key)) {
+        existingKeys.add(b.key);
+        result.push(buildZeroUsageSummary('send', b));
+      }
+    }
+    return result;
+  }, [sendReport, receiveReport, netBalances, activeWalletKeys]);
+
+  const receiveWallets = useMemo(() => {
+    if (!receiveReport) return null;
+    const result = receiveReport.wallets.filter((w) => activeWalletKeys.has(w.key));
+    const existingKeys = new Set(result.map((w) => w.key));
+    if (sendReport) {
+      for (const w of sendReport.wallets) {
+        if (activeWalletKeys.has(w.key) && !existingKeys.has(w.key)) {
+          existingKeys.add(w.key);
+          result.push(buildZeroUsageSummary('receive', w));
+        }
+      }
+    }
+    for (const b of netBalances) {
+      if (activeWalletKeys.has(b.key) && !existingKeys.has(b.key)) {
+        existingKeys.add(b.key);
+        result.push(buildZeroUsageSummary('receive', b));
+      }
+    }
+    return result;
+  }, [sendReport, receiveReport, netBalances, activeWalletKeys]);
 
   const activeWallets = direction === 'send' ? sendWallets : receiveWallets;
 
@@ -135,22 +258,6 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
       return hay.includes(normalizedQuery);
     });
   }, [activeWallets, channelFilter, normalizedQuery]);
-
-  const netBalances = useMemo(
-    () =>
-      computeWalletNumberNetBalances({
-        incoming,
-        outgoing,
-        wallets,
-      }),
-    [incoming, outgoing, wallets]
-  );
-
-  const netBalancesByKey = useMemo(() => {
-    const map = new Map<string, WalletNumberNetBalance>();
-    for (const item of netBalances) map.set(item.key, item);
-    return map;
-  }, [netBalances]);
 
   const filteredNetBalances = useMemo(() => {
     return netBalances.filter((b) => {
@@ -202,6 +309,14 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
               </div>
               <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                 <span className="font-medium text-slate-700">{w.rule.shortLabel}</span>
+                {w.monthCount === 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-slate-500">
+                      {isSend ? 'لا يوجد صادر هذا الشهر' : 'لا يوجد وارد هذا الشهر'}
+                    </span>
+                  </>
+                )}
                 {w.linkedWalletNames.length > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
