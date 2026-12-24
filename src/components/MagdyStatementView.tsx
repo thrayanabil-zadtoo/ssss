@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { exportToExcel, type PrintableReportData, type PrintableReportPage } from '../lib/exportUtils.ts';
+import { resolveTxLimitWalletNumber } from '../shared/limits.ts';
 import { formatPiasters, getCairoNow } from '../shared/money.ts';
 import {
   getLinkGroupsStorageKey,
@@ -30,6 +31,7 @@ import {
   type OutgoingTransaction,
   type WalletRecord,
 } from '../shared/types.ts';
+import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
 
 interface MagdyStatementViewProps {
   user: AuthUser;
@@ -257,6 +259,9 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
   }, [filteredOutgoing, manualLinkGroups]);
 
   const stats = useMemo(() => {
+    const walletsById = new Map<number, WalletRecord>();
+    for (const w of wallets) walletsById.set(w.id, w);
+
     const totalIncomingPiasters = filteredIncoming.reduce((a, t) => a + t.amountPiasters, 0);
     const incomingCount = filteredIncoming.filter((t) => t.entryKind === 'normal' && !t.hasReversal).length;
 
@@ -275,6 +280,47 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     const totalBankFeesPiasters = totalIncomingBankFeesPiasters + totalOutgoingBankFeesPiasters;
     const remainingAfterProfitPiasters = differencePiasters - profit3PercentPiasters - totalBankFeesPiasters;
 
+    const computeChannelBox = (channel: 'vodafone_cash' | 'instapay') => {
+      let inc = 0;
+      let out = 0;
+      let fees = 0;
+      const walletKeys = new Set<string>();
+      for (const t of filteredIncoming) {
+        if (t.channel !== channel) continue;
+        inc += t.amountPiasters;
+        fees += Number(t.bankFeePiasters || 0);
+        const resolved = resolveTxLimitWalletNumber(t, walletsById);
+        const wk = resolved.normalized || (t.walletId ? `id:${t.walletId}` : '');
+        if (wk) walletKeys.add(wk);
+      }
+      for (const t of filteredOutgoing) {
+        if (t.channel !== channel) continue;
+        out += t.amountPiasters;
+        fees += Number(t.bankFeePiasters || 0);
+        const resolved = resolveTxLimitWalletNumber(t, walletsById);
+        const wk = resolved.normalized || (t.walletId ? `id:${t.walletId}` : '');
+        if (wk) walletKeys.add(wk);
+      }
+      const profit3 = Math.round((inc * 3) / 100);
+      const available = inc - out - profit3 - fees;
+      return {
+        incomingPiasters: inc,
+        outgoingPiasters: out,
+        bankFeesPiasters: fees,
+        profit3Piasters: profit3,
+        availablePiasters: available,
+        walletCount: walletKeys.size,
+      };
+    };
+
+    const vodafoneCash = computeChannelBox('vodafone_cash');
+    const instapay = computeChannelBox('instapay');
+    const hasOtherChannels =
+      filteredIncoming.some((t) => t.channel !== 'vodafone_cash' && t.channel !== 'instapay') ||
+      filteredOutgoing.some((t) => t.channel !== 'vodafone_cash' && t.channel !== 'instapay');
+    const otherChannelsAvailablePiasters =
+      remainingAfterProfitPiasters - (vodafoneCash.availablePiasters + instapay.availablePiasters);
+
     return {
       totalIncomingPiasters,
       incomingCount,
@@ -284,8 +330,12 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       profit3PercentPiasters,
       remainingAfterProfitPiasters,
       totalBankFeesPiasters,
+      vodafoneCash,
+      instapay,
+      hasOtherChannels,
+      otherChannelsAvailablePiasters,
     };
-  }, [filteredIncoming, filteredOutgoing]);
+  }, [filteredIncoming, filteredOutgoing, wallets]);
 
   const hasActiveFilter =
     yearFilter !== 'all' ||
@@ -365,7 +415,12 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       ...(canViewIncoming && canViewOutgoing
         ? [
             `المبلغ المتبقي (الفرق): ${formatPiasters(stats.differencePiasters)}`,
-            `المبلغ المتبقي بعد خصم الربح (3%) وعمولات البنك: ${formatPiasters(stats.remainingAfterProfitPiasters)} (متاح للإرسال — قبل عمولات البنك للتحويلات القادمة)`,
+            `المتوفر في محافظ فودافون كاش: ${formatPiasters(stats.vodafoneCash.availablePiasters)}`,
+            `المتوفر في محافظ إنستاباي: ${formatPiasters(stats.instapay.availablePiasters)}`,
+            ...(stats.otherChannelsAvailablePiasters !== 0
+              ? [`قنوات أخرى: ${formatPiasters(stats.otherChannelsAvailablePiasters)}`]
+              : []),
+            `الحصيلة النهائية (مجموع المربعين بعد خصم الربح 3% وعمولات البنك): ${formatPiasters(stats.remainingAfterProfitPiasters)} (متاح للإرسال — قبل عمولات البنك للتحويلات القادمة)`,
             `الربح المخصوم (3%): ${formatPiasters(stats.profit3PercentPiasters)}`,
             `تنبيه: عمولات البنك وقدرها ${formatPiasters(stats.totalBankFeesPiasters)} تم خصمها من مبلغ الوارد الأساسي`,
             `عمولات البنك حتى الآن: ${formatPiasters(stats.totalBankFeesPiasters)}`,
@@ -544,10 +599,22 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
             tone: stats.differencePiasters < 0 ? 'rose' : 'emerald',
           },
           {
-            label: 'المبلغ المتبقي بعد خصم الربح (3%) وعمولات البنك',
+            label: 'المتوفر الحالي — فودافون كاش',
+            value: formatPiasters(stats.vodafoneCash.availablePiasters),
+            subtext: `الوارد: ${formatPiasters(stats.vodafoneCash.incomingPiasters)} · الصادر: ${formatPiasters(stats.vodafoneCash.outgoingPiasters)}`,
+            tone: stats.vodafoneCash.availablePiasters < 0 ? 'rose' : 'emerald',
+          },
+          {
+            label: 'المتوفر الحالي — إنستاباي',
+            value: formatPiasters(stats.instapay.availablePiasters),
+            subtext: `الوارد: ${formatPiasters(stats.instapay.incomingPiasters)} · الصادر: ${formatPiasters(stats.instapay.outgoingPiasters)}`,
+            tone: stats.instapay.availablePiasters < 0 ? 'rose' : 'indigo',
+          },
+          {
+            label: 'الحصيلة النهائية (مجموع فودافون كاش + إنستاباي)',
             value: formatPiasters(stats.remainingAfterProfitPiasters),
             highlightText: 'متاح للإرسال',
-            subtext: `الربح المخصوم (3%): ${formatPiasters(stats.profit3PercentPiasters)} · عمولات البنك السابقة: ${formatPiasters(stats.totalBankFeesPiasters)} · غير شامل عمولات التحويلات القادمة`,
+            subtext: `الربح المخصوم (3%): ${formatPiasters(stats.profit3PercentPiasters)} · عمولات البنك السابقة: ${formatPiasters(stats.totalBankFeesPiasters)}${stats.otherChannelsAvailablePiasters !== 0 ? ` · قنوات أخرى: ${formatPiasters(stats.otherChannelsAvailablePiasters)}` : ''} · غير شامل عمولات التحويلات القادمة`,
             tone: stats.remainingAfterProfitPiasters < 0 ? 'rose' : 'indigo',
           },
           {
@@ -590,7 +657,12 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       ...(canViewIncoming && canViewOutgoing
         ? [
             ['المبلغ المتبقي (الفرق)', '', Number((stats.differencePiasters / 100).toFixed(2))],
-            ['المبلغ المتبقي بعد خصم الربح (3%) وعمولات البنك (متاح للإرسال — قبل عمولات التحويلات القادمة)', '', Number((stats.remainingAfterProfitPiasters / 100).toFixed(2))],
+            ['المتوفر الحالي — محافظ فودافون كاش', '', Number((stats.vodafoneCash.availablePiasters / 100).toFixed(2))],
+            ['المتوفر الحالي — محافظ إنستاباي', '', Number((stats.instapay.availablePiasters / 100).toFixed(2))],
+            ...(stats.otherChannelsAvailablePiasters !== 0
+              ? [['قنوات أخرى', '', Number((stats.otherChannelsAvailablePiasters / 100).toFixed(2))]]
+              : []),
+            ['الحصيلة النهائية بعد خصم الربح (3%) وعمولات البنك (متاح للإرسال — قبل عمولات التحويلات القادمة)', '', Number((stats.remainingAfterProfitPiasters / 100).toFixed(2))],
             [`تنبيه: عمولات البنك وقدرها ${formatPiasters(stats.totalBankFeesPiasters)} تم خصمها من مبلغ الوارد الأساسي`, '', ''],
             ['عمولات البنك حتى الآن', '', Number((stats.totalBankFeesPiasters / 100).toFixed(2))],
           ]
@@ -1083,48 +1155,109 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       {/* Net Remaining & Profit-Deducted Boxes + Notice */}
       {canViewIncoming && canViewOutgoing && (
         <div className="space-y-3">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <div className="bg-slate-900 text-white rounded-2xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="bg-slate-900 text-white rounded-2xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs text-slate-300">المبلغ المتبقي (الفرق)</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                بدون أي خصومات
+              </div>
+            </div>
+            <div
+              className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
+                stats.differencePiasters < 0 ? 'text-rose-300' : 'text-emerald-300'
+              }`}
+            >
+              {formatPiasters(stats.differencePiasters)}
+            </div>
+          </div>
+
+          {/* Two Channel Available Balance Boxes: Vodafone Cash & InstaPay */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-2xl border-2 border-red-200 bg-red-50/55 px-3.5 sm:px-5 py-3.5 space-y-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ChannelBrandIcon channel="vodafone_cash" size="sm" framed />
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 leading-tight truncate">
+                    فودافون كاش
+                  </div>
+                  <div className="text-[10px] sm:text-[11px] text-slate-600 leading-tight">
+                    المتوفر الحالي بالمحافظ
+                  </div>
+                </div>
+              </div>
+              <div
+                className={`text-lg sm:text-2xl font-extrabold font-mono-num text-center pt-1 ${
+                  stats.vodafoneCash.availablePiasters < 0 ? 'text-rose-700' : 'text-red-800'
+                }`}
+              >
+                {formatPiasters(stats.vodafoneCash.availablePiasters)}
+              </div>
+              <div className="pt-1.5 border-t border-red-200/70 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[10px] font-mono-num text-slate-600">
+                <span>وارد: {formatPiasters(stats.vodafoneCash.incomingPiasters)}</span>
+                <span>·</span>
+                <span>صادر: {formatPiasters(stats.vodafoneCash.outgoingPiasters)}</span>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border-2 border-purple-200 bg-purple-50/55 px-3.5 sm:px-5 py-3.5 space-y-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ChannelBrandIcon channel="instapay" size="sm" framed />
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 leading-tight truncate">
+                    إنستاباي
+                  </div>
+                  <div className="text-[10px] sm:text-[11px] text-slate-600 leading-tight">
+                    المتوفر الحالي بالحسابات
+                  </div>
+                </div>
+              </div>
+              <div
+                className={`text-lg sm:text-2xl font-extrabold font-mono-num text-center pt-1 ${
+                  stats.instapay.availablePiasters < 0 ? 'text-rose-700' : 'text-purple-900'
+                }`}
+              >
+                {formatPiasters(stats.instapay.availablePiasters)}
+              </div>
+              <div className="pt-1.5 border-t border-purple-200/70 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[10px] font-mono-num text-slate-600">
+                <span>وارد: {formatPiasters(stats.instapay.incomingPiasters)}</span>
+                <span>·</span>
+                <span>صادر: {formatPiasters(stats.instapay.outgoingPiasters)}</span>
+              </div>
+            </div>
+          </div>
+
+          {stats.hasOtherChannels && stats.otherChannelsAvailablePiasters !== 0 && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 flex items-center justify-between text-xs text-slate-700">
+              <span className="font-medium">قنوات أخرى</span>
+              <span className="font-mono-num font-bold">{formatPiasters(stats.otherChannelsAvailablePiasters)}</span>
+            </div>
+          )}
+
+          {/* Final Combined Result Below the Two Boxes */}
+          <div className="border-2 border-indigo-300 bg-indigo-50/80 text-indigo-950 rounded-2xl px-4 sm:px-6 py-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="text-xs text-slate-300">المبلغ المتبقي (الفرق)</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  بدون أي خصومات
+                <div className="text-xs sm:text-sm font-bold text-indigo-950">
+                  الحصيلة النهائية (مجموع فودافون كاش + إنستاباي)
+                </div>
+                <div className="text-[11px] text-indigo-800 mt-0.5 font-mono-num">
+                  بعد خصم الربح (3%): {formatPiasters(stats.profit3PercentPiasters)} · وعمولات البنك: {formatPiasters(stats.totalBankFeesPiasters)}
                 </div>
               </div>
               <div
                 className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
-                  stats.differencePiasters < 0 ? 'text-rose-300' : 'text-emerald-300'
+                  stats.remainingAfterProfitPiasters < 0 ? 'text-rose-700' : 'text-indigo-900'
                 }`}
               >
-                {formatPiasters(stats.differencePiasters)}
+                {formatPiasters(stats.remainingAfterProfitPiasters)}
               </div>
             </div>
-
-            <div className="border-2 border-indigo-300 bg-indigo-50/80 text-indigo-950 rounded-2xl px-4 sm:px-6 py-4 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs sm:text-sm font-bold text-indigo-950">
-                    المبلغ المتبقي بعد خصم الربح (3%) وعمولات البنك
-                  </div>
-                  <div className="text-[11px] text-indigo-800 mt-0.5 font-mono-num">
-                    الربح المخصوم (3%): {formatPiasters(stats.profit3PercentPiasters)} · عمولات البنك من الوارد الأساسي: {formatPiasters(stats.totalBankFeesPiasters)}
-                  </div>
-                </div>
-                <div
-                  className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
-                    stats.remainingAfterProfitPiasters < 0 ? 'text-rose-700' : 'text-indigo-900'
-                  }`}
-                >
-                  {formatPiasters(stats.remainingAfterProfitPiasters)}
-                </div>
+            <div className="pt-2 border-t border-indigo-200/80 text-center space-y-1">
+              <div className="text-base sm:text-lg font-extrabold text-indigo-950">
+                متاح للإرسال
               </div>
-              <div className="pt-2 border-t border-indigo-200/80 text-center space-y-1">
-                <div className="text-base sm:text-lg font-extrabold text-indigo-950">
-                  متاح للإرسال
-                </div>
-                <div className="text-[11px] font-medium text-indigo-800 leading-relaxed">
-                  لا يشمل عمولات البنك الخاصة بالتحويلات الجديدة — تُخصم تعرفة البنك تلقائياً عند تنفيذ كل صادر جديد
-                </div>
+              <div className="text-[11px] font-medium text-indigo-800 leading-relaxed">
+                لا يشمل عمولات البنك الخاصة بالتحويلات الجديدة — تُخصم تعرفة البنك تلقائياً عند تنفيذ كل صادر جديد
               </div>
             </div>
           </div>
