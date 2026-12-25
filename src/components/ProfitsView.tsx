@@ -291,10 +291,14 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-xs text-slate-500">أرباح اليوم</div>
-          <div className="text-base font-bold font-mono-num text-slate-900 mt-1">{formatPiasters(summary.profitStats.todayProfitPiasters)}</div>
+          <div className="text-base font-bold font-mono-num text-slate-900 mt-1">
+            {formatPiasters(
+              Number(summary.profitStats.todayIncomingExpectedPiasters ?? summary.profitStats.todayProfitPiasters)
+            )}
+          </div>
           <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-            {summary.profitStats.todayProfitPiasters !== 0
-              ? 'من وارد اليوم · قبل التوفير · العمولات من المبلغ الأساسي'
+            {Number(summary.profitStats.todayIncomingExpectedPiasters ?? summary.profitStats.todayProfitPiasters) !== 0
+              ? 'من وارد اليوم كاملاً · قبل التوفير والعمولات'
               : 'لا يوجد وارد اليوم · قبل التوفير'}
             {Number(summary.profitStats.todaySavingsDeductedPiasters || 0) !== 0 && (
               <span className="block font-mono-num text-teal-700 mt-0.5">

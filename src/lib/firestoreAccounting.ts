@@ -1641,7 +1641,7 @@ function computeSummaryFromData(
     profitStats: (() => {
       const incProfitForPrefix = (prefix: string) =>
         approvedInc
-          .filter((t) => t.txDateCairo.startsWith(prefix))
+          .filter((t) => (t.txDateCairo || '').trim().startsWith(prefix))
           .reduce((a, t) => a + t.profitPiasters, 0);
 
       // Daily profit always equals the total profit earned from today's approved incoming

@@ -479,7 +479,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
     if (showProfitsSection) {
       summaryPairs.push({
-        label: 'ربح اليوم (بعد العمولات)',
+        label: 'ربح اليوم (من الوارد)',
         value: formatPiasters(dailyCloseData.netProfitAfterBankFees),
       });
     }
@@ -493,7 +493,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const rows: (string | number)[][] = walletNumberBalances.map((b) => {
       const rem = canViewProfitTotals
         ? b.netRemainingPiasters
-        : b.totalIncomingPiasters - b.totalOutgoingPiasters - b.totalOutgoingBankFeesFromBalancePiasters;
+        : b.totalIncomingPiasters -
+          b.totalOutgoingPiasters -
+          b.totalIncomingBankFeesPiasters -
+          b.totalOutgoingBankFeesFromBalancePiasters;
       return [
         b.walletNumberDisplay,
         CHANNEL_LIMIT_RULES[b.channel].shortLabel,
@@ -774,14 +777,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <div
               className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate ${
-                summary.profitStats.todayProfitPiasters < 0 ? 'text-rose-700' : 'text-teal-900'
+                Number(summary.profitStats.todayIncomingExpectedPiasters ?? summary.profitStats.todayProfitPiasters) < 0
+                  ? 'text-rose-700'
+                  : 'text-teal-900'
               }`}
             >
-              {formatPiasters(summary.profitStats.todayProfitPiasters)}
+              {formatPiasters(
+                Number(summary.profitStats.todayIncomingExpectedPiasters ?? summary.profitStats.todayProfitPiasters)
+              )}
             </div>
             <div className="text-[10px] font-medium text-teal-800/80 mt-0.5 truncate">
-              {summary.profitStats.todayProfitPiasters !== 0
-                ? 'من وارد اليوم · قبل التوفير · العمولات من المبلغ الأساسي'
+              {Number(summary.profitStats.todayIncomingExpectedPiasters ?? summary.profitStats.todayProfitPiasters) !== 0
+                ? 'من وارد اليوم كاملاً · قبل التوفير والعمولات'
                 : 'لا يوجد وارد اليوم · العمولات من المبلغ الأساسي'}
             </div>
           </button>
