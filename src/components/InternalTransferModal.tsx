@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowLeftRight, Info, X } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
@@ -61,6 +61,22 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
     defaultTo?.walletType ?? 'vodafone_cash'
   );
   const [toNumber, setToNumber] = useState<string>(defaultTo?.accountIdentifier || '');
+
+  useEffect(() => {
+    if (activeWallets.length === 0) return;
+    if (!activeWallets.some((w) => w.id === fromWalletId)) {
+      const w = activeWallets[0];
+      setFromWalletId(w.id);
+      setFromChannel(w.walletType);
+      setFromNumber(w.accountIdentifier || '');
+    }
+    if (!activeWallets.some((w) => w.id === toWalletId)) {
+      const w = activeWallets[1] ?? activeWallets[0];
+      setToWalletId(w.id);
+      setToChannel(w.walletType);
+      setToNumber(w.accountIdentifier || '');
+    }
+  }, [activeWallets, fromWalletId, toWalletId]);
 
   const [amountStr, setAmountStr] = useState('');
   const [bankFeeStr, setBankFeeStr] = useState('0');

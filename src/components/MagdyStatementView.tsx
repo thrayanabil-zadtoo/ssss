@@ -350,6 +350,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       totalOutgoingPiasters,
       outgoingCount,
       differencePiasters,
+      internalNetPiasters: internalNetTotal,
       profit3PercentPiasters,
       remainingAfterProfitPiasters,
       totalBankFeesPiasters,
@@ -1304,6 +1305,95 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
               <div className="text-[11px] font-medium text-indigo-800 leading-relaxed">
                 لا يشمل عمولات البنك الخاصة بالتحويلات الجديدة — تُخصم تعرفة البنك تلقائياً عند تنفيذ كل صادر جديد
               </div>
+            </div>
+          </div>
+
+          {/* Explicit Arithmetic Breakdown Box */}
+          <div className="border-2 border-slate-300 bg-white rounded-2xl px-4 sm:px-6 py-4 space-y-3 shadow-xs">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
+              <h4 className="text-xs sm:text-sm font-extrabold text-slate-900">
+                العملية الحسابية النهائية
+              </h4>
+              <span className="text-[11px] text-slate-500 font-medium">
+                الوارد − الصادر − 3% − عمولات البنك = المتبقي
+              </span>
+            </div>
+
+            <div className="space-y-2 text-xs sm:text-sm">
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-semibold text-slate-700">الوارد</span>
+                <span className="font-mono-num font-bold text-emerald-700">
+                  {formatPiasters(stats.totalIncomingPiasters)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-semibold text-slate-700">− الصادر</span>
+                <span className="font-mono-num font-bold text-rose-700">
+                  − {formatPiasters(stats.totalOutgoingPiasters)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-semibold text-slate-700">− العمولة (3%)</span>
+                <span className="font-mono-num font-bold text-indigo-700">
+                  − {formatPiasters(stats.profit3PercentPiasters)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-semibold text-slate-700">− عمولات البنك</span>
+                <span className="font-mono-num font-bold text-amber-700">
+                  − {formatPiasters(stats.totalBankFeesPiasters)}
+                </span>
+              </div>
+              {stats.internalNetPiasters !== 0 && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="font-semibold text-slate-700">
+                    {stats.internalNetPiasters > 0 ? '+ صافي تحويلات داخلية' : '− صافي تحويلات داخلية'}
+                  </span>
+                  <span className="font-mono-num font-bold text-indigo-700">
+                    {stats.internalNetPiasters > 0 ? '+' : '−'}{' '}
+                    {formatPiasters(Math.abs(stats.internalNetPiasters))}
+                  </span>
+                </div>
+              )}
+              <div className="pt-2.5 mt-1 border-t-2 border-slate-900 flex items-center justify-between gap-3">
+                <span className="text-sm sm:text-base font-extrabold text-slate-900">
+                  = المتبقي
+                </span>
+                <span
+                  className={`text-lg sm:text-2xl font-extrabold font-mono-num ${
+                    stats.remainingAfterProfitPiasters < 0 ? 'text-rose-700' : 'text-slate-900'
+                  }`}
+                >
+                  {formatPiasters(stats.remainingAfterProfitPiasters)}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-center space-y-1">
+              <div className="text-xs font-mono-num text-slate-700 leading-relaxed flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5">
+                <span className="text-emerald-700 font-bold">{formatPiasters(stats.totalIncomingPiasters)}</span>
+                <span>−</span>
+                <span className="text-rose-700 font-bold">{formatPiasters(stats.totalOutgoingPiasters)}</span>
+                <span>−</span>
+                <span className="text-indigo-700 font-bold">{formatPiasters(stats.profit3PercentPiasters)}</span>
+                <span>−</span>
+                <span className="text-amber-700 font-bold">{formatPiasters(stats.totalBankFeesPiasters)}</span>
+                {stats.internalNetPiasters !== 0 && (
+                  <>
+                    <span>{stats.internalNetPiasters > 0 ? '+' : '−'}</span>
+                    <span className="text-indigo-700 font-bold">
+                      {formatPiasters(Math.abs(stats.internalNetPiasters))}
+                    </span>
+                  </>
+                )}
+                <span>=</span>
+                <span className="text-slate-900 font-extrabold">
+                  {formatPiasters(stats.remainingAfterProfitPiasters)}
+                </span>
+              </div>
+              <p className="text-[11px] sm:text-xs font-semibold text-slate-700 leading-relaxed pt-1 border-t border-slate-200/80">
+                المتاح للإرسال من جميع المحافظ، ويتم خصم عمولات البنك تلقائياً وقت إرسال الصادر.
+              </p>
             </div>
           </div>
 

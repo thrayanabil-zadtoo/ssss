@@ -328,6 +328,11 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
   const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
   const [channel, setChannel] = useState<TransferChannel>('instapay');
   const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
+  useEffect(() => {
+    if (activeWallets.length > 0 && !activeWallets.some((w) => w.id === walletId)) {
+      setWalletId(activeWallets[0].id);
+    }
+  }, [activeWallets, walletId]);
   const [limitWalletNumber, setLimitWalletNumber] = useState<string>(
     () => PRESET_LIMIT_WALLET_NUMBERS.instapay?.[0] ?? ''
   );
@@ -378,7 +383,11 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
     };
   }, [amountPiasters, profitMethod, percentThousandths, fixedProfitPiasters, noProfitReason]);
 
-  const selectedWallet = wallets.find((w) => w.id === walletId);
+  const effectiveWalletId =
+    walletId && activeWallets.some((w) => w.id === walletId)
+      ? walletId
+      : (activeWallets[0]?.id ?? 0);
+  const selectedWallet = wallets.find((w) => w.id === effectiveWalletId);
   const canViewIncomingHistory = userHasPermission(user, 'view.incoming');
   const walletSuggestions = useMemo(
     () => collectKnownWalletNumbers(wallets, existingIncoming, existingOutgoing, isLimitChannel(channel) ? channel : undefined),
@@ -538,9 +547,12 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
       setError('يرجى إدخال مبلغ وارد صحيح أكبر من صفر');
       return;
     }
-    if (!walletId) {
+    if (!effectiveWalletId) {
       setError('يرجى اختيار المحفظة أو الحساب المستلم');
       return;
+    }
+    if (effectiveWalletId !== walletId) {
+      setWalletId(effectiveWalletId);
     }
     if (profitMethod === 'percentage' && !Number.isInteger(percentThousandths)) {
       setError('يرجى إدخال نسبة ربح مئوية صحيحة');
@@ -568,7 +580,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
         channel,
         senderName,
         senderPhone,
-        walletId,
+        walletId: effectiveWalletId,
         limitWalletNumber: cleanWalletNumberInput(limitWalletNumber),
         referenceNumber,
         attachmentData,
@@ -648,7 +660,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">الحساب أو المحفظة المستلمة *</label>
                 <select
-                  value={walletId}
+                  value={effectiveWalletId}
                   onChange={(e) => handleIncomingWalletChange(Number(e.target.value))}
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
                 >
@@ -1171,6 +1183,11 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
   const bankFeeSource: BankFeeSource = 'balance';
   const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
   const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
+  useEffect(() => {
+    if (activeWallets.length > 0 && !activeWallets.some((w) => w.id === walletId)) {
+      setWalletId(activeWallets[0].id);
+    }
+  }, [activeWallets, walletId]);
   const [channel, setChannel] = useState<TransferChannel>('instapay');
   const [limitWalletNumber, setLimitWalletNumber] = useState<string>(
     () => PRESET_LIMIT_WALLET_NUMBERS.instapay?.[0] ?? ''
@@ -1220,7 +1237,11 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
     };
   }, [canViewProfitTotals, existingIncoming, validAmount]);
 
-  const selectedWallet = wallets.find((w) => w.id === walletId);
+  const effectiveWalletId =
+    walletId && activeWallets.some((w) => w.id === walletId)
+      ? walletId
+      : (activeWallets[0]?.id ?? 0);
+  const selectedWallet = wallets.find((w) => w.id === effectiveWalletId);
   const canViewOutgoingHistory = userHasPermission(user, 'view.outgoing');
   const walletSuggestions = useMemo(
     () => collectKnownWalletNumbers(wallets, existingIncoming, existingOutgoing, isLimitChannel(channel) ? channel : undefined),
@@ -1602,9 +1623,12 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
       setError('اسم المستلم مطلوب');
       return;
     }
-    if (!walletId) {
+    if (!effectiveWalletId) {
       setError('يرجى اختيار الحساب المصدر للتحويل');
       return;
+    }
+    if (effectiveWalletId !== walletId) {
+      setWalletId(effectiveWalletId);
     }
     if (!isSplitActive) {
       if (totalWalletDeduction > availablePiasters) {
@@ -1664,7 +1688,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
           recipientName: recipientName.trim(),
           recipientPhone: recipientPhone.trim(),
           channel,
-          walletId,
+          walletId: effectiveWalletId,
           limitWalletNumber: cleanWalletNumberInput(limitWalletNumber),
           referenceNumber,
           attachmentData,
@@ -1701,7 +1725,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
           recipientName: recipientName.trim(),
           recipientPhone: recipientPhone.trim(),
           channel,
-          walletId,
+          walletId: effectiveWalletId,
           limitWalletNumber: effectiveLimitWalletNumber,
           referenceNumber,
           attachmentData,
@@ -1802,7 +1826,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">الحساب أو المحفظة المصدر *</label>
                 <select
-                  value={walletId}
+                  value={effectiveWalletId}
                   onChange={(e) => handleOutgoingWalletChange(Number(e.target.value))}
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
                 >
@@ -2888,6 +2912,15 @@ export const CollectProfitModal: React.FC<CollectProfitModalProps> = ({ wallets,
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const [amountStr, setAmountStr] = useState('');
   const [walletId, setWalletId] = useState<number>(activeWallets[0]?.id ?? 0);
+  useEffect(() => {
+    if (activeWallets.length > 0 && !activeWallets.some((w) => w.id === walletId)) {
+      setWalletId(activeWallets[0].id);
+    }
+  }, [activeWallets, walletId]);
+  const effectiveWalletId =
+    walletId && activeWallets.some((w) => w.id === walletId)
+      ? walletId
+      : (activeWallets[0]?.id ?? 0);
   const [collectionMethod, setCollectionMethod] = useState('إنستاباي / تحويل مباشر');
   const [referenceNumber, setReferenceNumber] = useState('');
   const [collectedAtCairo, setCollectedAtCairo] = useState(() => getCairoNow().cairoDisplay);
@@ -2919,12 +2952,16 @@ export const CollectProfitModal: React.FC<CollectProfitModalProps> = ({ wallets,
       );
       return;
     }
+    if (!effectiveWalletId) {
+      setError('يرجى اختيار المحفظة أو الحساب');
+      return;
+    }
     setSubmitting(true);
     try {
       await api.collectProfit({
         idempotencyKey,
         amountPiasters,
-        walletId,
+        walletId: effectiveWalletId,
         collectionMethod,
         referenceNumber,
         notes,
@@ -3012,7 +3049,7 @@ export const CollectProfitModal: React.FC<CollectProfitModalProps> = ({ wallets,
           <div>
             <label className="block text-sm font-medium text-slate-700 mb-1.5">الحساب / المحفظة المستقبلة للربح *</label>
             <select
-              value={walletId}
+              value={effectiveWalletId}
               onChange={(e) => setWalletId(Number(e.target.value))}
               className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
             >
