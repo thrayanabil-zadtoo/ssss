@@ -293,17 +293,9 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
           <div className="text-xs text-slate-500">أرباح اليوم</div>
           <div className="text-base font-bold font-mono-num text-slate-900 mt-1">{formatPiasters(summary.profitStats.todayProfitPiasters)}</div>
           <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-            {summary.profitStats.todayProfitSource === 'outgoing'
-              ? 'من صادر اليوم · بعد العمولات وقبل التوفير'
-              : summary.profitStats.todayProfitSource === 'incoming'
-              ? 'من وارد اليوم · بعد العمولات وقبل التوفير'
-              : 'بعد العمولات · قبل التوفير'}
-            {summary.profitStats.todayProfitSource === 'outgoing' &&
-              Number(summary.profitStats.todayIncomingExpectedPiasters || 0) > 0 && (
-                <span className="block font-mono-num text-sky-700 mt-0.5">
-                  متوقع وارد اليوم: {formatPiasters(Number(summary.profitStats.todayIncomingExpectedPiasters || 0))}
-                </span>
-              )}
+            {summary.profitStats.todayProfitPiasters !== 0
+              ? 'من وارد اليوم · قبل التوفير · العمولات من المبلغ الأساسي'
+              : 'لا يوجد وارد اليوم · قبل التوفير'}
             {Number(summary.profitStats.todaySavingsDeductedPiasters || 0) !== 0 && (
               <span className="block font-mono-num text-teal-700 mt-0.5">
                 توفير اليوم: {formatPiasters(Number(summary.profitStats.todaySavingsDeductedPiasters || 0))}
@@ -600,7 +592,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
             <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
               <div className="flex items-center gap-2 text-xs text-slate-600">
                 <Landmark className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>تفاصيل العمولات البنكية المسجلة على عمليات الوارد المعتمدة — دون خصم من مبلغ الوارد أو رصيد الحساب.</span>
+                <span>تفاصيل العمولات البنكية المسجلة — تُخصم جميعها من الرصيد الأساسي المتاح للإرسال دون المساس بالأرباح أو التوفير.</span>
               </div>
               <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                 <input

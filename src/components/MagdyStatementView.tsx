@@ -336,11 +336,24 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       };
     };
 
-    const vodafoneCash = computeChannelBox('vodafone_cash');
-    const instapay = computeChannelBox('instapay');
     const hasOtherChannels =
       filteredIncoming.some((t) => t.channel !== 'vodafone_cash' && t.channel !== 'instapay') ||
       filteredOutgoing.some((t) => t.channel !== 'vodafone_cash' && t.channel !== 'instapay');
+    const vodafoneCash = computeChannelBox('vodafone_cash');
+    const rawInstapay = computeChannelBox('instapay');
+    const instapay = !hasOtherChannels
+      ? (() => {
+          const exactProfit3 = profit3PercentPiasters - vodafoneCash.profit3Piasters;
+          const delta = exactProfit3 - rawInstapay.profit3Piasters;
+          return delta === 0
+            ? rawInstapay
+            : {
+                ...rawInstapay,
+                profit3Piasters: exactProfit3,
+                availablePiasters: rawInstapay.availablePiasters - delta,
+              };
+        })()
+      : rawInstapay;
     const otherChannelsAvailablePiasters =
       remainingAfterProfitPiasters - (vodafoneCash.availablePiasters + instapay.availablePiasters);
 

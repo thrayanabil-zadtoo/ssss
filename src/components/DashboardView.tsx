@@ -267,6 +267,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ? b.netRemainingPiasters
             : b.totalIncomingPiasters -
               b.totalOutgoingPiasters -
+              b.totalIncomingBankFeesPiasters -
               b.totalOutgoingBankFeesFromBalancePiasters -
               b.totalOutgoingBankFeesFromProfitPiasters),
         0
@@ -360,17 +361,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const totalIncomingBankFees = incDay.reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
     const totalOutgoing = outDay.reduce((a, b) => a + b.amountPiasters, 0);
     const totalOutgoingBankFees = outDay.reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
-    const totalOutgoingBankFeesFromProfit = outDay
-      .filter((t) => t.bankFeeSource === 'profit')
-      .reduce((a, b) => a + Number(b.bankFeePiasters || 0), 0);
 
-    const dailyNetProfitAfterFees =
-      totalIncomingProfit - totalIncomingBankFees - totalOutgoingBankFeesFromProfit;
+    // Unified policy: bank fees deduct from the main incoming balance, never from earned profit.
+    const dailyNetProfit = totalIncomingProfit;
 
     const totalSavingsDeductedFromProfit = savDay
       .filter((m) => Boolean(m.deductFromProfit))
       .reduce((a, m) => a + (m.type === 'deposit' ? m.amountPiasters : -m.amountPiasters), 0);
-    const dailyProfitAfterDailySavings = dailyNetProfitAfterFees - totalSavingsDeductedFromProfit;
+    const dailyProfitAfterDailySavings = dailyNetProfit - totalSavingsDeductedFromProfit;
 
     const totalSavingsAdded = savDay
       .filter((m) => m.type === 'deposit')
@@ -387,10 +385,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       `━━━━━━━━━━━━━━`,
       ...(canViewIncoming ? [`📥 الوارد (${incCount} عملية): ${formatPiasters(totalIncoming)}`] : []),
       ...(canViewOutgoing ? [`📤 الصادر (${outCount} عملية): ${formatPiasters(totalOutgoing)}`] : []),
-      `🏦 عمولات البنك: ${formatPiasters(totalIncomingBankFees + totalOutgoingBankFees)}`,
+      `🏦 عمولات البنك (من الأساسي): ${formatPiasters(totalIncomingBankFees + totalOutgoingBankFees)}`,
       ...(showProfitsSection
         ? [
-            `💰 ربح اليوم (بعد العمولات): ${formatPiasters(dailyNetProfitAfterFees)}`,
+            `💰 ربح اليوم (من الوارد): ${formatPiasters(dailyNetProfit)}`,
             ...(totalSavingsDeductedFromProfit !== 0
               ? [`  (بعد توفير اليوم ${formatPiasters(totalSavingsDeductedFromProfit)}: ${formatPiasters(dailyProfitAfterDailySavings)})`]
               : []),
@@ -410,7 +408,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ...walletNumberBalances.map((b) => {
               const rem = canViewProfitTotals
                 ? b.netRemainingPiasters
-                : b.totalIncomingPiasters - b.totalOutgoingPiasters - b.totalOutgoingBankFeesFromBalancePiasters;
+                : b.totalIncomingPiasters -
+                  b.totalOutgoingPiasters -
+                  b.totalIncomingBankFeesPiasters -
+                  b.totalOutgoingBankFeesFromBalancePiasters;
               return `• ${b.walletNumberDisplay} (${CHANNEL_LIMIT_RULES[b.channel].shortLabel}): ${formatPiasters(rem)}`;
             }),
           ]
@@ -426,7 +427,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       totalOutgoing,
       totalBankFees: totalIncomingBankFees + totalOutgoingBankFees,
       totalSavingsDeductedFromProfit,
-      netProfitAfterBankFees: dailyNetProfitAfterFees,
+      netProfitAfterBankFees: dailyNetProfit,
       dailyProfitAfterDailySavings,
       totalSavingsAdded,
       totalSavingsWithdrawn,
@@ -575,17 +576,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {
                 label: 'خصم البنك',
                 value:
-                  summary.totalOutgoingBankFeesFromBalancePiasters > 0
-                    ? `-${formatPiasters(summary.totalOutgoingBankFeesFromBalancePiasters)}`
-                    : formatPiasters(summary.totalOutgoingBankFeesFromBalancePiasters),
+                  summary.totalBankFeesPiasters > 0
+                    ? `-${formatPiasters(summary.totalBankFeesPiasters)}`
+                    : formatPiasters(summary.totalBankFeesPiasters),
                 tone: 'text-amber-700',
               },
               {
-                label: 'خصم العمولة',
+                label: 'خصم العمولة (من الوارد)',
                 value:
-                  summary.totalProfitDuePiasters > 0
-                    ? `-${formatPiasters(summary.totalProfitDuePiasters)}`
-                    : formatPiasters(summary.totalProfitDuePiasters),
+                  summary.grossProfitDuePiasters > 0
+                    ? `-${formatPiasters(summary.grossProfitDuePiasters)}`
+                    : formatPiasters(summary.grossProfitDuePiasters),
                 tone: 'text-indigo-700',
               },
             ],
@@ -779,11 +780,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {formatPiasters(summary.profitStats.todayProfitPiasters)}
             </div>
             <div className="text-[10px] font-medium text-teal-800/80 mt-0.5 truncate">
-              {summary.profitStats.todayProfitSource === 'outgoing'
-                ? 'من صادر اليوم · قبل التوفير · العمولات من المبلغ الأساسي'
-                : summary.profitStats.todayProfitSource === 'incoming'
+              {summary.profitStats.todayProfitPiasters !== 0
                 ? 'من وارد اليوم · قبل التوفير · العمولات من المبلغ الأساسي'
-                : 'حتى الآن · قبل التوفير · العمولات من المبلغ الأساسي'}
+                : 'لا يوجد وارد اليوم · العمولات من المبلغ الأساسي'}
             </div>
           </button>
 
@@ -834,6 +833,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ? bal.netRemainingPiasters
               : bal.totalIncomingPiasters -
                 bal.totalOutgoingPiasters -
+                bal.totalIncomingBankFeesPiasters -
                 bal.totalOutgoingBankFeesFromBalancePiasters -
                 bal.totalOutgoingBankFeesFromProfitPiasters;
             const toneClass =
@@ -1199,7 +1199,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                   {showProfitsSection && (
                     <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/50 p-3">
-                      <div className="text-[11px] text-indigo-700">ربح اليوم (بعد العمولات)</div>
+                      <div className="text-[11px] text-indigo-700">ربح اليوم (من الوارد)</div>
                       <div className="text-base font-bold font-mono-num text-indigo-800 mt-0.5">
                         {formatPiasters(dailyCloseData.netProfitAfterBankFees)}
                       </div>

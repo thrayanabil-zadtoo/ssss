@@ -1489,9 +1489,12 @@ function computeWalletsWithStats(
 ): WalletRecord[] {
   return rawWallets.map((w) => {
     const wid = Number(w.id);
-    const totalIncomingPiasters = inc
-      .filter((t) => t.walletId === wid && t.status === 'approved')
-      .reduce((acc, t) => acc + t.amountPiasters, 0);
+    const walletApprovedInc = inc.filter((t) => t.walletId === wid && t.status === 'approved');
+    const totalIncomingPiasters = walletApprovedInc.reduce((acc, t) => acc + t.amountPiasters, 0);
+    const totalIncomingBankFeesPiasters = walletApprovedInc.reduce(
+      (acc, t) => acc + Number(t.bankFeePiasters || 0),
+      0
+    );
     const walletApprovedOut = out.filter((t) => t.walletId === wid && t.status === 'approved');
     const totalOutgoingPiasters = walletApprovedOut.reduce((acc, t) => acc + t.amountPiasters, 0);
     // Unified bank fee policy: all bank fees are deducted from main incoming balance
@@ -1504,16 +1507,19 @@ function computeWalletsWithStats(
     const totalAdjustmentsPiasters = adj
       .filter((a) => a.walletId === wid && a.status === 'approved')
       .reduce((acc, a) => acc + a.adjustmentPiasters, 0);
-    const grossProfitDuePiasters = inc
-      .filter((t) => t.walletId === wid && t.status === 'approved')
-      .reduce((acc, t) => acc + t.profitPiasters, 0);
+    const grossProfitDuePiasters = walletApprovedInc.reduce((acc, t) => acc + t.profitPiasters, 0);
     const totalProfitDuePiasters = grossProfitDuePiasters;
     const collectedProfitPiasters = cols
       .filter((c) => c.walletId === wid)
       .reduce((acc, c) => acc + c.amountPiasters, 0);
     const opening = Number(w.openingBalancePiasters || 0);
     const bookBalancePiasters =
-      opening + totalIncomingPiasters - totalOutgoingPiasters - totalOutgoingBankFeesPiasters + totalAdjustmentsPiasters;
+      opening +
+      totalIncomingPiasters -
+      totalOutgoingPiasters -
+      totalOutgoingBankFeesPiasters -
+      totalIncomingBankFeesPiasters +
+      totalAdjustmentsPiasters;
     return {
       id: wid,
       workspaceId: Number(w.workspaceId || 1),
@@ -1638,27 +1644,13 @@ function computeSummaryFromData(
           .filter((t) => t.txDateCairo.startsWith(prefix))
           .reduce((a, t) => a + t.profitPiasters, 0);
 
-      // Display-only daily profit: bank fees are deducted from the main incoming balance,
-      // not from earned profit. Never affects savings or ledger totals.
-      const todayNormalOut = externalApprovedOut.filter(
-        (t) => t.entryKind === 'normal' && !t.hasReversal && t.amountPiasters > 0 && t.txDateCairo.startsWith(cairoDate)
-      );
-      const todayOutAmount = todayNormalOut.reduce((a, t) => a + t.amountPiasters, 0);
+      // Daily profit always equals the total profit earned from today's approved incoming
+      // transactions (never overridden by today's outgoing volume). Bank fees deduct from
+      // the main incoming balance, never from earned profit.
       const todayIncomingNetBeforeSavings = incProfitForPrefix(cairoDate);
-      const todayOutGrossShare =
-        todayOutAmount > 0 && totalIncomingPiasters > 0 && grossProfitDuePiasters > 0
-          ? Math.round((todayOutAmount * grossProfitDuePiasters) / totalIncomingPiasters)
-          : 0;
-
-      let todayProfitDisplayPiasters = 0;
-      let todayProfitSource: 'outgoing' | 'incoming' | 'none' = 'none';
-      if (todayOutAmount > 0) {
-        todayProfitDisplayPiasters = todayOutGrossShare;
-        todayProfitSource = 'outgoing';
-      } else if (todayIncomingNetBeforeSavings !== 0) {
-        todayProfitDisplayPiasters = todayIncomingNetBeforeSavings;
-        todayProfitSource = 'incoming';
-      }
+      const todayProfitDisplayPiasters = todayIncomingNetBeforeSavings;
+      const todayProfitSource: 'outgoing' | 'incoming' | 'none' =
+        todayIncomingNetBeforeSavings !== 0 ? 'incoming' : 'none';
 
       const todaySavingsDeductedPiasters = savDeductedForPrefix(cairoDate);
       const monthProfitBeforeSavingsPiasters = incProfitForPrefix(monthPrefix);
@@ -3090,7 +3082,7 @@ export const firestoreApi = {
       ...(existing as any),
       workspaceId: wsId,
       bankFeePiasters: bankFee,
-      bankFeeSource: existing.bankFeeSource === 'profit' ? 'profit' : 'balance',
+      bankFeeSource: 'balance',
       status: 'approved',
       walletBalanceBeforePiasters: walletBefore,
       walletBalanceAfterPiasters: walletAfter,
@@ -3350,7 +3342,7 @@ export const firestoreApi = {
           hasReversal: false,
           amountPiasters: revAmount,
           bankFeePiasters: revBankFee,
-          bankFeeSource: orig.bankFeeSource === 'profit' ? 'profit' : 'balance',
+          bankFeeSource: 'balance',
           txDateCairo: nowCairo,
           recipientName: orig.recipientName,
           recipientPhone: orig.recipientPhone,

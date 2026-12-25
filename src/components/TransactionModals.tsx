@@ -14,6 +14,7 @@ import {
   type LimitDirection,
   type TransactionLimitPreview,
 } from '../shared/limits.ts';
+import { isInternalTransfer } from '../shared/internalTransfer.ts';
 import {
   calculatePercentageProfit,
   formatPercentFromThousandths,
@@ -1219,7 +1220,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
 
   const outgoingProfitPreview = useMemo(() => {
     if (!canViewProfitTotals) return null;
-    const approvedInc = existingIncoming.filter((t) => t.status === 'approved');
+    const approvedInc = existingIncoming.filter((t) => t.status === 'approved' && !isInternalTransfer(t));
     const totalIncAmount = approvedInc.reduce((acc, t) => acc + t.amountPiasters, 0);
     const totalIncProfit = approvedInc.reduce((acc, t) => acc + t.profitPiasters, 0);
     if (totalIncAmount <= 0 || totalIncProfit <= 0) return null;
@@ -1336,6 +1337,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
   const getNumberRemainingPiasters = (entry: {
     netRemainingPiasters: number;
     totalIncomingPiasters: number;
+    totalIncomingBankFeesPiasters: number;
     totalOutgoingPiasters: number;
     totalOutgoingBankFeesFromBalancePiasters: number;
   }) =>
@@ -1343,6 +1345,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
       ? entry.netRemainingPiasters
       : entry.totalIncomingPiasters -
         entry.totalOutgoingPiasters -
+        entry.totalIncomingBankFeesPiasters -
         entry.totalOutgoingBankFeesFromBalancePiasters;
 
   const selectedLimitNumberEntry = useMemo(() => {

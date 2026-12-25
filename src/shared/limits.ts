@@ -960,11 +960,12 @@ export interface WalletNumberNetBalance {
   walletNumberNormalized: string;
   linkedWalletNames: string[];
   totalIncomingPiasters: number;
+  totalIncomingBankFeesPiasters: number;
   totalProfitPiasters: number;
   totalOutgoingPiasters: number;
   totalOutgoingBankFeesFromBalancePiasters: number;
   totalOutgoingBankFeesFromProfitPiasters: number;
-  /** Incoming - Profit - Outgoing - OutgoingBankFeesFromBalance (matches netAvailableAfterProfit). */
+  /** Incoming - Profit - Outgoing - IncomingBankFees - OutgoingBankFees (matches netAvailableAfterProfit). */
   netRemainingPiasters: number;
   incomingCount: number;
   outgoingCount: number;
@@ -973,7 +974,7 @@ export interface WalletNumberNetBalance {
 /**
  * Computes actual remaining balance for every Vodafone Cash / InstaPay wallet number
  * from all approved transactions (including reversals):
- * netRemaining = totalIncoming - totalProfit - totalOutgoing - outgoingBankFeesFromBalance.
+ * netRemaining = totalIncoming - totalProfit - totalOutgoing - incomingBankFees - outgoingBankFees.
  */
 export function computeWalletNumberNetBalances(params: {
   incoming: IncomingTransaction[];
@@ -1006,6 +1007,7 @@ export function computeWalletNumberNetBalances(params: {
         linkedWalletNames: [],
         walletNameSet: new Set<string>(),
         totalIncomingPiasters: 0,
+        totalIncomingBankFeesPiasters: 0,
         totalProfitPiasters: 0,
         totalOutgoingPiasters: 0,
         totalOutgoingBankFeesFromBalancePiasters: 0,
@@ -1028,6 +1030,7 @@ export function computeWalletNumberNetBalances(params: {
     if (!resolved.normalized) continue;
     const b = ensureBucket(tx.channel, resolved.display, resolved.normalized, tx.walletName || '');
     b.totalIncomingPiasters += Number(tx.amountPiasters || 0);
+    b.totalIncomingBankFeesPiasters += Number(tx.bankFeePiasters || 0);
     b.totalProfitPiasters += Number(tx.profitPiasters || 0);
     if (tx.entryKind === 'normal' && !tx.hasReversal) {
       b.incomingCount += 1;
@@ -1054,6 +1057,7 @@ export function computeWalletNumberNetBalances(params: {
       b.totalIncomingPiasters -
       b.totalProfitPiasters -
       b.totalOutgoingPiasters -
+      b.totalIncomingBankFeesPiasters -
       b.totalOutgoingBankFeesFromBalancePiasters -
       b.totalOutgoingBankFeesFromProfitPiasters;
     results.push({
@@ -1063,6 +1067,7 @@ export function computeWalletNumberNetBalances(params: {
       walletNumberNormalized: b.walletNumberNormalized,
       linkedWalletNames: Array.from(b.walletNameSet),
       totalIncomingPiasters: b.totalIncomingPiasters,
+      totalIncomingBankFeesPiasters: b.totalIncomingBankFeesPiasters,
       totalProfitPiasters: b.totalProfitPiasters,
       totalOutgoingPiasters: b.totalOutgoingPiasters,
       totalOutgoingBankFeesFromBalancePiasters: b.totalOutgoingBankFeesFromBalancePiasters,
