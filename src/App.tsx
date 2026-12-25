@@ -858,7 +858,11 @@ export default function App() {
             </div>
           </div>
 
-          <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          <div className="px-3 pt-3 pb-1 shrink-0">
+            <PWAInstallButton />
+          </div>
+
+          <nav className="flex-1 min-h-0 p-3 space-y-1 overflow-y-auto">
             {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const active = nav.page === item.page;
@@ -936,7 +940,6 @@ export default function App() {
                 </div>
               </button>
             )}
-            <PWAInstallButton />
             <button
               onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
               className={`w-full px-3 py-2 text-xs font-medium rounded-lg flex items-center justify-center gap-2 cursor-pointer border ${
@@ -955,14 +958,17 @@ export default function App() {
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex">
             <div className="fixed inset-0 bg-slate-900/50" onClick={() => setMobileMenuOpen(false)} />
-            <div className="relative w-72 bg-white h-full flex flex-col z-10 shadow-xl">
-              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="relative w-72 max-w-[85vw] bg-white h-dvh max-h-dvh flex flex-col z-10 shadow-xl">
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
                 <span className="text-lg font-bold text-slate-900">{magdyOnly ? 'بيان مجدي' : 'تحويلات'}</span>
                 <button onClick={() => setMobileMenuOpen(false)} className="p-1.5 text-slate-500">
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+              <div className="px-3 pt-3 pb-2 border-b border-slate-100 shrink-0">
+                <PWAInstallButton />
+              </div>
+              <nav className="flex-1 min-h-0 p-3 space-y-1 overflow-y-auto">
                 {visibleNavItems.map((item) => {
                   const Icon = item.icon;
                   const active = nav.page === item.page;
@@ -1010,8 +1016,7 @@ export default function App() {
                   </div>
                 )}
               </nav>
-              <div className="p-4 border-t border-slate-200 space-y-2.5">
-                <PWAInstallButton />
+              <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-slate-200 space-y-2.5 shrink-0">
                 <button
                   onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
                   className={`w-full px-3 py-2 text-xs font-medium rounded-lg flex items-center justify-center gap-2 border ${
