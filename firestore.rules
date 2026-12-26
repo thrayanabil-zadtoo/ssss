@@ -147,7 +147,7 @@ service cloud.firestore {
         && d.mustChangePassword is bool
         && d.accountScope in ['shared_main', 'isolated_branch']
         && d.workspaceId is int && d.workspaceId >= 1
-        && d.permissions is list && d.permissions.size() <= 40
+        && d.permissions is list && d.permissions.size() <= 60
         && (d.permissions.size() == 0 || d.permissions[0] is string)
         && validNullableString(d.lastLoginCairo, 32)
         && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
@@ -455,6 +455,62 @@ service cloud.firestore {
         && d.sortOrder is int && d.sortOrder >= 0
         && d.updatedAtCairo is string && d.updatedAtCairo.size() >= 1 && d.updatedAtCairo.size() <= 32
         && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
+    }
+
+    function validFrozenChannel(ch) {
+      return ch in ['vodafone_cash', 'orange_cash', 'etisalat_cash', 'instapay', 'usdt', 'paypal', 'bank_account', 'other'];
+    }
+
+    function validFrozenCurrency(cur) {
+      return cur in ['EGP', 'USD', 'USDT', 'EUR'];
+    }
+
+    function isValidFrozenTx(d, txId) {
+      return d.keys().hasAll([
+          'id', 'workspaceId', 'txCode', 'kind', 'channel', 'currency',
+          'accountLabel', 'partyName', 'amountCents', 'feePercentThousandths',
+          'feeCents', 'netAmountCents', 'toChannel', 'toCurrency',
+          'toAccountLabel', 'toAmountCents', 'exchangeRateText',
+          'txDateCairo', 'referenceNumber', 'notes',
+          'createdByUserId', 'createdByUsername', 'createdAtCairo', 'createdAtMs'
+        ])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'txCode', 'kind', 'channel', 'currency',
+          'accountLabel', 'partyName', 'amountCents', 'feePercentThousandths',
+          'feeCents', 'netAmountCents', 'toChannel', 'toCurrency',
+          'toAccountLabel', 'toAmountCents', 'exchangeRateText',
+          'txDateCairo', 'referenceNumber', 'notes',
+          'createdByUserId', 'createdByUsername', 'createdAtCairo', 'createdAtMs'
+        ])
+        && isValidId(d.id)
+        && d.id == txId
+        && d.workspaceId is int && d.workspaceId >= 1
+        && d.txCode is string && d.txCode.size() >= 1 && d.txCode.size() <= 40
+        && d.kind in ['incoming', 'outgoing', 'transfer']
+        && validFrozenChannel(d.channel)
+        && validFrozenCurrency(d.currency)
+        && d.accountLabel is string && d.accountLabel.size() <= 160
+        && d.partyName is string && d.partyName.size() <= 160
+        && d.amountCents is int && d.amountCents > 0
+        && d.feePercentThousandths is int && d.feePercentThousandths >= 0 && d.feePercentThousandths <= 100000
+        && d.feeCents is int && d.feeCents >= 0
+        && d.netAmountCents is int && d.netAmountCents >= 0
+        && (d.toChannel == null || validFrozenChannel(d.toChannel))
+        && (d.toCurrency == null || validFrozenCurrency(d.toCurrency))
+        && d.toAccountLabel is string && d.toAccountLabel.size() <= 160
+        && (d.toAmountCents == null || (d.toAmountCents is int && d.toAmountCents > 0))
+        && (
+          d.kind != 'transfer'
+          || (d.toChannel != null && d.toCurrency != null && d.toAmountCents != null)
+        )
+        && d.exchangeRateText is string && d.exchangeRateText.size() <= 120
+        && d.txDateCairo is string && d.txDateCairo.size() >= 1 && d.txDateCairo.size() <= 32
+        && d.referenceNumber is string && d.referenceNumber.size() <= 120
+        && d.notes is string && d.notes.size() <= 1000
+        && d.createdByUserId is int && d.createdByUserId >= 1
+        && d.createdByUsername is string && d.createdByUsername.size() >= 1 && d.createdByUsername.size() <= 64
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && d.createdAtMs is int && d.createdAtMs >= 0;
     }
 
     // ==================== COLLECTION RULES ====================
@@ -920,6 +976,35 @@ service cloud.firestore {
         allow delete: if isValidId(cardId)
           && canAccessWorkspace(wsDocId)
           && (isSuperAdmin() || hasPerm('fin.wallets_banks.manage'));
+      }
+
+      match /frozenTransactions/{txId} {
+        allow get: if isValidId(txId)
+          && canAccessWorkspace(wsDocId)
+          && (isSuperAdmin() || hasAnyPerm(['view.frozen_funds', 'fin.frozen_funds.manage', 'view.frozen_stats.usdt', 'view.frozen_stats.usd', 'view.frozen_stats.egp', 'view.frozen_stats.paypal_usd']));
+        allow list: if canAccessWorkspace(wsDocId)
+          && (isSuperAdmin() || hasAnyPerm(['view.frozen_funds', 'fin.frozen_funds.manage', 'view.frozen_stats.usdt', 'view.frozen_stats.usd', 'view.frozen_stats.egp', 'view.frozen_stats.paypal_usd']));
+        allow create: if isValidId(txId)
+          && canAccessWorkspace(wsDocId)
+          && (isSuperAdmin() || hasPerm('fin.frozen_funds.manage'))
+          && isValidFrozenTx(incoming(), txId)
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId;
+        allow update: if isValidId(txId)
+          && canAccessWorkspace(wsDocId)
+          && (isSuperAdmin() || hasPerm('fin.frozen_funds.manage'))
+          && isValidFrozenTx(incoming(), txId)
+          && ('ws_' + string(incoming().workspaceId)) == wsDocId
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().txCode == existing().txCode
+          && incoming().kind == existing().kind
+          && incoming().createdByUserId == existing().createdByUserId
+          && incoming().createdByUsername == existing().createdByUsername
+          && incoming().createdAtCairo == existing().createdAtCairo
+          && incoming().createdAtMs == existing().createdAtMs;
+        allow delete: if isValidId(txId)
+          && canAccessWorkspace(wsDocId)
+          && (isSuperAdmin() || hasPerm('fin.frozen_funds.manage'));
       }
 
       match /reconciliationAdjustments/{adjDocId} {

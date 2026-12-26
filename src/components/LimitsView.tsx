@@ -20,6 +20,7 @@ import type {
   WalletRecord,
 } from '../shared/types.ts';
 import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
+import { CopyButton } from './CopyButton.tsx';
 
 interface LimitsViewProps {
   user: AuthUser;
@@ -310,8 +311,11 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <ChannelBrandIcon channel={w.channel} size="md" framed />
             <div className="min-w-0">
-              <div dir="ltr" className="font-mono-num text-base sm:text-lg font-bold text-slate-900 inline-block break-all">
-                {w.walletNumberDisplay}
+              <div className="flex items-center gap-1">
+                <div dir="ltr" className="font-mono-num text-base sm:text-lg font-bold text-slate-900 inline-block break-all">
+                  {w.walletNumberDisplay}
+                </div>
+                <CopyButton value={w.walletNumberDisplay} title="نسخ الرقم" />
               </div>
               <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                 <span className="font-medium text-slate-700">{w.rule.shortLabel}</span>
@@ -462,7 +466,7 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
                   <span>{canViewProfitTotals ? 'الرصيد الفعلي المتبقي (بعد الربح والصادر)' : 'الرصيد المتبقي (بعد الصادر)'}</span>
                 </span>
                 <span
-                  className={`font-mono-num text-base font-bold ${
+                  className={`font-mono-num text-base font-bold privacy-mask ${
                     remaining < 0 ? 'text-rose-700' : 'text-teal-700'
                   }`}
                 >
@@ -623,7 +627,7 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
               <div className="text-xs text-slate-600">
                 إجمالي المتبقي:{' '}
                 <strong
-                  className={`font-mono-num text-sm ${
+                  className={`font-mono-num text-sm privacy-mask ${
                     totalNetRemainingPiasters < 0 ? 'text-rose-700' : 'text-teal-700'
                   }`}
                 >
@@ -646,8 +650,11 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <ChannelBrandIcon channel={bal.channel} size="sm" framed />
                       <div className="min-w-0">
-                        <div dir="ltr" className="font-mono-num text-sm font-bold text-slate-900 truncate inline-block">
-                          {bal.walletNumberDisplay}
+                        <div className="flex items-center gap-1">
+                          <div dir="ltr" className="font-mono-num text-sm font-bold text-slate-900 truncate inline-block">
+                            {bal.walletNumberDisplay}
+                          </div>
+                          <CopyButton value={bal.walletNumberDisplay} title="نسخ الرقم" />
                         </div>
                         {bal.linkedWalletNames.length > 0 && (
                           <div className="text-[11px] text-slate-500 truncate">
@@ -659,7 +666,7 @@ export const LimitsView: React.FC<LimitsViewProps> = ({
                     <div className="text-left shrink-0">
                       <div className="text-[10px] text-slate-500">المتبقي الفعلي</div>
                       <div
-                        className={`font-mono-num text-base font-bold ${
+                        className={`font-mono-num text-base font-bold privacy-mask ${
                           remaining < 0 ? 'text-rose-700' : 'text-teal-700'
                         }`}
                       >

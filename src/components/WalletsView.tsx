@@ -17,6 +17,7 @@ import {
   type WalletRecord,
   type WalletType,
 } from '../shared/types.ts';
+import { CopyButton } from './CopyButton.tsx';
 
 interface WalletsViewProps {
   user: AuthUser;
@@ -534,22 +535,25 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-600">
                       <div className="font-medium text-slate-800">{w.bankOrNetwork || w.ownerName || '—'}</div>
-                      <div className="font-mono-num">{w.accountIdentifier || '—'}</div>
+                      <div className="flex items-center gap-1">
+                        <span className="font-mono-num">{w.accountIdentifier || '—'}</span>
+                        {w.accountIdentifier && <CopyButton value={w.accountIdentifier} title="نسخ رقم الحساب / المحفظة" />}
+                      </div>
                     </td>
-                    <td className="px-4 py-3 font-mono-num text-slate-700">{formatPiasters(w.openingBalancePiasters)}</td>
-                    <td className="px-4 py-3 font-mono-num text-emerald-700">{formatPiasters(w.totalIncomingPiasters)}</td>
-                    <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(w.totalOutgoingPiasters)}</td>
-                    <td className="px-4 py-3 font-mono-num text-amber-700">
+                    <td className="px-4 py-3 font-mono-num text-slate-700 privacy-mask">{formatPiasters(w.openingBalancePiasters)}</td>
+                    <td className="px-4 py-3 font-mono-num text-emerald-700 privacy-mask">{formatPiasters(w.totalIncomingPiasters)}</td>
+                    <td className="px-4 py-3 font-mono-num text-rose-700 privacy-mask">{formatPiasters(w.totalOutgoingPiasters)}</td>
+                    <td className="px-4 py-3 font-mono-num text-amber-700 privacy-mask">
                       <div>{formatPiasters(w.totalOutgoingBankFeesPiasters)}</div>
                     </td>
-                    <td className="px-4 py-3 font-mono-num text-slate-700">{formatPiasters(w.totalAdjustmentsPiasters)}</td>
+                    <td className="px-4 py-3 font-mono-num text-slate-700 privacy-mask">{formatPiasters(w.totalAdjustmentsPiasters)}</td>
                     {canViewProfitTotals && (
-                      <td className="px-4 py-3 font-mono-num text-indigo-700">
+                      <td className="px-4 py-3 font-mono-num text-indigo-700 privacy-mask">
                         <div>{formatPiasters(w.totalProfitDuePiasters)}</div>
                       </td>
                     )}
                     <td
-                      className={`px-4 py-3 font-mono-num font-bold ${
+                      className={`px-4 py-3 font-mono-num font-bold privacy-mask ${
                         canViewProfitTotals && w.netBalanceAfterProfitPiasters < 0
                           ? 'text-amber-700'
                           : canViewProfitTotals
@@ -595,16 +599,16 @@ export const WalletsView: React.FC<WalletsViewProps> = ({
                 <td colSpan={2} className="px-4 py-3 text-slate-900">
                   إجمالي الحسابات الظاهرة ({filteredWallets.length})
                 </td>
-                <td className="px-4 py-3 font-mono-num">{formatPiasters(totals.opening)}</td>
-                <td className="px-4 py-3 font-mono-num text-emerald-700">{formatPiasters(totals.incoming)}</td>
-                <td className="px-4 py-3 font-mono-num text-rose-700">{formatPiasters(totals.outgoing)}</td>
-                <td className="px-4 py-3 font-mono-num text-amber-700">{formatPiasters(totals.outgoingBankFees)}</td>
-                <td className="px-4 py-3 font-mono-num">{formatPiasters(totals.adjustments)}</td>
+                <td className="px-4 py-3 font-mono-num privacy-mask">{formatPiasters(totals.opening)}</td>
+                <td className="px-4 py-3 font-mono-num text-emerald-700 privacy-mask">{formatPiasters(totals.incoming)}</td>
+                <td className="px-4 py-3 font-mono-num text-rose-700 privacy-mask">{formatPiasters(totals.outgoing)}</td>
+                <td className="px-4 py-3 font-mono-num text-amber-700 privacy-mask">{formatPiasters(totals.outgoingBankFees)}</td>
+                <td className="px-4 py-3 font-mono-num privacy-mask">{formatPiasters(totals.adjustments)}</td>
                 {canViewProfitTotals && (
-                  <td className="px-4 py-3 font-mono-num text-indigo-700">{formatPiasters(totals.profitDue)}</td>
+                  <td className="px-4 py-3 font-mono-num text-indigo-700 privacy-mask">{formatPiasters(totals.profitDue)}</td>
                 )}
                 <td
-                  className={`px-4 py-3 font-mono-num ${
+                  className={`px-4 py-3 font-mono-num privacy-mask ${
                     canViewProfitTotals && totals.netAfterProfit < 0
                       ? 'text-amber-700'
                       : canViewProfitTotals

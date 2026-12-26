@@ -5,6 +5,10 @@ import type {
   AuthUser,
   BankFeeSource,
   DashboardSummary,
+  FrozenChannel,
+  FrozenCurrency,
+  FrozenTransaction,
+  FrozenTxKind,
   IncomingTransaction,
   LoginLogEntry,
   OutgoingTransaction,
@@ -344,6 +348,49 @@ export const api = {
   ) => firestoreApi.updateWalletBankLimit(activeWorkspaceId, id, body),
   deleteWalletBankLimit: (id: string): Promise<{ ok: boolean }> =>
     firestoreApi.deleteWalletBankLimit(activeWorkspaceId, id),
+
+  listFrozenTransactions: (): Promise<{ transactions: FrozenTransaction[] }> =>
+    firestoreApi.listFrozenTransactions(activeWorkspaceId),
+  createFrozenTransaction: (body: {
+    kind: FrozenTxKind;
+    channel: FrozenChannel;
+    currency: FrozenCurrency;
+    accountLabel?: string;
+    partyName?: string;
+    amountCents: number;
+    feePercentThousandths?: number;
+    feeCents?: number;
+    toChannel?: FrozenChannel | null;
+    toCurrency?: FrozenCurrency | null;
+    toAccountLabel?: string;
+    toAmountCents?: number | null;
+    exchangeRateText?: string;
+    txDateCairo?: string;
+    referenceNumber?: string;
+    notes?: string;
+  }) => firestoreApi.createFrozenTransaction(activeWorkspaceId, body),
+  updateFrozenTransaction: (
+    id: string,
+    body: {
+      channel?: FrozenChannel;
+      currency?: FrozenCurrency;
+      accountLabel?: string;
+      partyName?: string;
+      amountCents?: number;
+      feePercentThousandths?: number;
+      feeCents?: number;
+      toChannel?: FrozenChannel | null;
+      toCurrency?: FrozenCurrency | null;
+      toAccountLabel?: string;
+      toAmountCents?: number | null;
+      exchangeRateText?: string;
+      txDateCairo?: string;
+      referenceNumber?: string;
+      notes?: string;
+    }
+  ) => firestoreApi.updateFrozenTransaction(activeWorkspaceId, id, body),
+  deleteFrozenTransaction: (id: string): Promise<{ ok: boolean }> =>
+    firestoreApi.deleteFrozenTransaction(activeWorkspaceId, id),
 
   listRecipients: (): Promise<{ recipients: RecipientRecord[] }> =>
     firestoreApi.listRecipients(activeWorkspaceId),

@@ -377,3 +377,80 @@ export interface WalletBankLimitCard {
   createdAtCairo: string;
 }
 
+// ==================== FROZEN FUNDS (100% ISOLATED SECTION) ====================
+export type FrozenTxKind = 'incoming' | 'outgoing' | 'transfer';
+export type FrozenChannel =
+  | 'vodafone_cash'
+  | 'orange_cash'
+  | 'etisalat_cash'
+  | 'instapay'
+  | 'usdt'
+  | 'paypal'
+  | 'bank_account'
+  | 'other';
+export type FrozenCurrency = 'EGP' | 'USD' | 'USDT' | 'EUR';
+
+export const FROZEN_DEFAULT_FEE_PERCENT_THOUSANDTHS = 2000; // 2%
+
+export const FROZEN_CHANNEL_LABELS: Record<FrozenChannel, string> = {
+  vodafone_cash: 'فودافون كاش',
+  orange_cash: 'أورنج كاش',
+  etisalat_cash: 'اتصالات كاش',
+  instapay: 'إنستاباي (InstaPay)',
+  usdt: 'عملات مشفرة (USDT)',
+  paypal: 'PayPal (باي بال)',
+  bank_account: 'حساب بنكي',
+  other: 'وسيلة أخرى',
+};
+
+export const FROZEN_CHANNEL_DEFAULT_CURRENCY: Record<FrozenChannel, FrozenCurrency> = {
+  vodafone_cash: 'EGP',
+  orange_cash: 'EGP',
+  etisalat_cash: 'EGP',
+  instapay: 'EGP',
+  usdt: 'USDT',
+  paypal: 'USD',
+  bank_account: 'EGP',
+  other: 'EGP',
+};
+
+export const FROZEN_CURRENCY_LABELS: Record<FrozenCurrency, string> = {
+  EGP: 'جنيه مصري (ج.م)',
+  USD: 'دولار أمريكي (USD)',
+  USDT: 'تيثر (USDT)',
+  EUR: 'يورو (EUR)',
+};
+
+export const FROZEN_CURRENCY_SHORT: Record<FrozenCurrency, string> = {
+  EGP: 'ج.م',
+  USD: 'USD',
+  USDT: 'USDT',
+  EUR: 'EUR',
+};
+
+export interface FrozenTransaction {
+  id: string;
+  workspaceId: number;
+  txCode: string;
+  kind: FrozenTxKind;
+  channel: FrozenChannel;
+  currency: FrozenCurrency;
+  accountLabel: string;
+  partyName: string;
+  amountCents: number;
+  feePercentThousandths: number;
+  feeCents: number;
+  netAmountCents: number;
+  toChannel: FrozenChannel | null;
+  toCurrency: FrozenCurrency | null;
+  toAccountLabel: string;
+  toAmountCents: number | null;
+  exchangeRateText: string;
+  txDateCairo: string;
+  referenceNumber: string;
+  notes: string;
+  createdByUserId: number;
+  createdByUsername: string;
+  createdAtCairo: string;
+  createdAtMs: number;
+}

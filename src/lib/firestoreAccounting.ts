@@ -41,35 +41,46 @@ import {
 import { calculatePercentageProfit, getCairoNow } from '../shared/money.ts';
 import { ALL_PERMISSION_KEYS, type PermissionKey } from '../shared/permissions.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
-import type {
-  AccountScope,
-  AppSettings,
-  AuditLogEntry,
-  AuthUser,
-  DashboardSummary,
-  IncomingTransaction,
-  LoginLogEntry,
-  LoginLogRoleCategory,
-  OutgoingTransaction,
-  ProfitCollection,
-  ProfitMethod,
-  RecipientRecord,
-  ReconciliationAdjustment,
-  SavingsAutoMode,
-  SavingsAutoSchedule,
-  SavingsBox,
-  SavingsBoxCategory,
-  SavingsMovement,
-  SavingsMovementKind,
-  SavingsMovementType,
-  SavingsSourceType,
-  TransferChannel,
-  WalletBankLimitCard,
-  WalletBankLimitUnit,
-  WalletBankTrackingMode,
-  WalletRecord,
-  WalletType,
+import {
+  FROZEN_DEFAULT_FEE_PERCENT_THOUSANDTHS,
+  type AccountScope,
+  type AppSettings,
+  type AuditLogEntry,
+  type AuthUser,
+  type DashboardSummary,
+  type FrozenChannel,
+  type FrozenCurrency,
+  type FrozenTransaction,
+  type FrozenTxKind,
+  type IncomingTransaction,
+  type LoginLogEntry,
+  type LoginLogRoleCategory,
+  type OutgoingTransaction,
+  type ProfitCollection,
+  type ProfitMethod,
+  type RecipientRecord,
+  type ReconciliationAdjustment,
+  type SavingsAutoMode,
+  type SavingsAutoSchedule,
+  type SavingsBox,
+  type SavingsBoxCategory,
+  type SavingsMovement,
+  type SavingsMovementKind,
+  type SavingsMovementType,
+  type SavingsSourceType,
+  type TransferChannel,
+  type WalletBankLimitCard,
+  type WalletBankLimitUnit,
+  type WalletBankTrackingMode,
+  type WalletRecord,
+  type WalletType,
 } from '../shared/types.ts';
+import {
+  FROZEN_CHANNELS,
+  FROZEN_CURRENCIES,
+  calculateFrozenFeeCents,
+  computeImpliedRateText,
+} from '../shared/frozenFunds.ts';
 import {
   OperationType,
   auth,
@@ -5241,6 +5252,360 @@ export const firestoreApi = {
     }
   },
 
+  // ==================== FROZEN FUNDS (100% ISOLATED) ====================
+  async listFrozenTransactions(
+    requestedWsId: number | null
+  ): Promise<{ transactions: FrozenTransaction[] }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, [
+      'view.frozen_funds',
+      'fin.frozen_funds.manage',
+      'view.frozen_stats.usdt',
+      'view.frozen_stats.usd',
+      'view.frozen_stats.egp',
+      'view.frozen_stats.paypal_usd',
+    ]);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const validCh = (v: unknown): FrozenChannel =>
+      FROZEN_CHANNELS.includes(v as FrozenChannel) ? (v as FrozenChannel) : 'other';
+    const validCur = (v: unknown): FrozenCurrency =>
+      FROZEN_CURRENCIES.includes(v as FrozenCurrency) ? (v as FrozenCurrency) : 'EGP';
+    const validKind = (v: unknown): FrozenTxKind =>
+      v === 'outgoing' || v === 'transfer' ? v : 'incoming';
+
+    try {
+      const snap = await getDocs(collection(db, 'workspaces', wsKey, 'frozenTransactions'));
+      const transactions: FrozenTransaction[] = snap.docs
+        .map((d) => {
+          const data = d.data() as any;
+          const kind = validKind(data.kind);
+          const amountCents = Math.max(0, Math.round(Number(data.amountCents || 0)));
+          const feeCents = Math.max(0, Math.round(Number(data.feeCents || 0)));
+          const netAmountCents = Math.max(0, Math.round(Number(data.netAmountCents ?? amountCents)));
+          return {
+            id: String(data.id || d.id),
+            workspaceId: Number(data.workspaceId || wsId),
+            txCode: String(data.txCode || d.id),
+            kind,
+            channel: validCh(data.channel),
+            currency: validCur(data.currency),
+            accountLabel: String(data.accountLabel || ''),
+            partyName: String(data.partyName || ''),
+            amountCents,
+            feePercentThousandths: Math.max(0, Math.round(Number(data.feePercentThousandths || 0))),
+            feeCents,
+            netAmountCents,
+            toChannel: kind === 'transfer' && data.toChannel ? validCh(data.toChannel) : null,
+            toCurrency: kind === 'transfer' && data.toCurrency ? validCur(data.toCurrency) : null,
+            toAccountLabel: String(data.toAccountLabel || ''),
+            toAmountCents:
+              kind === 'transfer' && data.toAmountCents !== null && data.toAmountCents !== undefined
+                ? Math.max(0, Math.round(Number(data.toAmountCents || 0)))
+                : null,
+            exchangeRateText: String(data.exchangeRateText || ''),
+            txDateCairo: String(data.txDateCairo || ''),
+            referenceNumber: String(data.referenceNumber || ''),
+            notes: String(data.notes || ''),
+            createdByUserId: Math.max(1, Math.round(Number(data.createdByUserId || actor.id))),
+            createdByUsername: String(data.createdByUsername || ''),
+            createdAtCairo: String(data.createdAtCairo || ''),
+            createdAtMs: Math.max(0, Math.round(Number(data.createdAtMs || 0))),
+          };
+        })
+        .sort((a, b) => {
+          const dateCmp = b.txDateCairo.localeCompare(a.txDateCairo);
+          if (dateCmp !== 0) return dateCmp;
+          return b.createdAtMs - a.createdAtMs;
+        });
+      return { transactions };
+    } catch (err) {
+      throwWrapped(err, OperationType.LIST, `workspaces/${wsKey}/frozenTransactions`);
+    }
+  },
+
+  async createFrozenTransaction(
+    requestedWsId: number | null,
+    body: {
+      kind: FrozenTxKind;
+      channel: FrozenChannel;
+      currency: FrozenCurrency;
+      accountLabel?: string;
+      partyName?: string;
+      amountCents: number;
+      feePercentThousandths?: number;
+      feeCents?: number;
+      toChannel?: FrozenChannel | null;
+      toCurrency?: FrozenCurrency | null;
+      toAccountLabel?: string;
+      toAmountCents?: number | null;
+      exchangeRateText?: string;
+      txDateCairo?: string;
+      referenceNumber?: string;
+      notes?: string;
+    }
+  ): Promise<{ transaction: FrozenTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.frozen_funds.manage']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+
+    const kind: FrozenTxKind = body.kind === 'outgoing' || body.kind === 'transfer' ? body.kind : 'incoming';
+    if (!FROZEN_CHANNELS.includes(body.channel)) throw new BusinessError('الوسيلة غير صالحة');
+    if (!FROZEN_CURRENCIES.includes(body.currency)) throw new BusinessError('العملة غير صالحة');
+
+    const amountCents = Math.round(Number(body.amountCents || 0));
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+      throw new BusinessError('يرجى إدخال مبلغ صحيح أكبر من صفر');
+    }
+
+    let feePercentThousandths = 0;
+    let feeCents = 0;
+    let netAmountCents = amountCents;
+    let toChannel: FrozenChannel | null = null;
+    let toCurrency: FrozenCurrency | null = null;
+    let toAccountLabel = '';
+    let toAmountCents: number | null = null;
+    let exchangeRateText = '';
+
+    if (kind === 'incoming') {
+      feePercentThousandths =
+        body.feePercentThousandths !== undefined
+          ? Math.max(0, Math.min(100000, Math.round(Number(body.feePercentThousandths))))
+          : FROZEN_DEFAULT_FEE_PERCENT_THOUSANDTHS;
+      feeCents = calculateFrozenFeeCents(amountCents, feePercentThousandths);
+      netAmountCents = Math.max(0, amountCents - feeCents);
+    } else if (kind === 'outgoing') {
+      feeCents = Math.max(0, Math.round(Number(body.feeCents || 0)));
+      feePercentThousandths = 0;
+      netAmountCents = amountCents;
+    } else {
+      if (!body.toChannel || !FROZEN_CHANNELS.includes(body.toChannel)) {
+        throw new BusinessError('يرجى اختيار وسيلة الوجهة للتحويل الداخلي');
+      }
+      if (!body.toCurrency || !FROZEN_CURRENCIES.includes(body.toCurrency)) {
+        throw new BusinessError('يرجى اختيار عملة الوجهة للتحويل الداخلي');
+      }
+      const parsedTo = Math.round(Number(body.toAmountCents || 0));
+      if (!Number.isSafeInteger(parsedTo) || parsedTo <= 0) {
+        throw new BusinessError('يرجى إدخال المبلغ المستلم في الوجهة');
+      }
+      toChannel = body.toChannel;
+      toCurrency = body.toCurrency;
+      toAccountLabel = String(body.toAccountLabel || '').trim().slice(0, 160);
+      toAmountCents = parsedTo;
+      feeCents = Math.max(0, Math.round(Number(body.feeCents || 0)));
+      feePercentThousandths = 0;
+      netAmountCents = amountCents;
+      exchangeRateText = (
+        String(body.exchangeRateText || '').trim() ||
+        computeImpliedRateText(amountCents, body.currency, parsedTo, toCurrency)
+      ).slice(0, 120);
+    }
+
+    const prefix = kind === 'incoming' ? 'FZI' : kind === 'outgoing' ? 'FZO' : 'FZT';
+    const existingSnap = await getDocs(collection(db, 'workspaces', wsKey, 'frozenTransactions'));
+    let maxSeq = 0;
+    existingSnap.docs.forEach((d) => {
+      const code = String((d.data() as any)?.txCode || '');
+      if (code.startsWith(`${prefix}-`)) {
+        const num = Number(code.slice(prefix.length + 1));
+        if (Number.isFinite(num) && num > maxSeq) maxSeq = num;
+      }
+    });
+    const txCode = `${prefix}-${String(maxSeq + 1).padStart(4, '0')}`;
+    const nowInfo = getCairoNow();
+    const id = `fz_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const transaction: FrozenTransaction = {
+      id,
+      workspaceId: wsId,
+      txCode,
+      kind,
+      channel: body.channel,
+      currency: body.currency,
+      accountLabel: String(body.accountLabel || '').trim().slice(0, 160),
+      partyName: String(body.partyName || '').trim().slice(0, 160),
+      amountCents,
+      feePercentThousandths,
+      feeCents,
+      netAmountCents,
+      toChannel,
+      toCurrency,
+      toAccountLabel,
+      toAmountCents,
+      exchangeRateText,
+      txDateCairo: String(body.txDateCairo || nowInfo.cairoDisplay).trim().slice(0, 32) || nowInfo.cairoDisplay,
+      referenceNumber: String(body.referenceNumber || '').trim().slice(0, 120),
+      notes: String(body.notes || '').trim().slice(0, 1000),
+      createdByUserId: actor.id,
+      createdByUsername: actor.username.slice(0, 64),
+      createdAtCairo: nowInfo.cairoDisplay,
+      createdAtMs: Date.now(),
+    };
+
+    try {
+      await setDoc(doc(db, 'workspaces', wsKey, 'frozenTransactions', id), transaction);
+      return { transaction };
+    } catch (err) {
+      throwWrapped(err, OperationType.CREATE, `workspaces/${wsKey}/frozenTransactions/${id}`);
+    }
+  },
+
+  async updateFrozenTransaction(
+    requestedWsId: number | null,
+    id: string,
+    body: {
+      channel?: FrozenChannel;
+      currency?: FrozenCurrency;
+      accountLabel?: string;
+      partyName?: string;
+      amountCents?: number;
+      feePercentThousandths?: number;
+      feeCents?: number;
+      toChannel?: FrozenChannel | null;
+      toCurrency?: FrozenCurrency | null;
+      toAccountLabel?: string;
+      toAmountCents?: number | null;
+      exchangeRateText?: string;
+      txDateCairo?: string;
+      referenceNumber?: string;
+      notes?: string;
+    }
+  ): Promise<{ transaction: FrozenTransaction }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.frozen_funds.manage']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const ref = doc(db, 'workspaces', wsKey, 'frozenTransactions', id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) throw new BusinessError('العملية غير موجودة', 404);
+    const existing = snap.data() as FrozenTransaction;
+
+    const kind = existing.kind;
+    const channel = body.channel ?? existing.channel;
+    const currency = body.currency ?? existing.currency;
+    if (!FROZEN_CHANNELS.includes(channel)) throw new BusinessError('الوسيلة غير صالحة');
+    if (!FROZEN_CURRENCIES.includes(currency)) throw new BusinessError('العملة غير صالحة');
+
+    const amountCents = Math.round(Number(body.amountCents ?? existing.amountCents));
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+      throw new BusinessError('يرجى إدخال مبلغ صحيح أكبر من صفر');
+    }
+
+    let feePercentThousandths = existing.feePercentThousandths;
+    let feeCents = existing.feeCents;
+    let netAmountCents = existing.netAmountCents;
+    let toChannel: FrozenChannel | null = existing.toChannel ?? null;
+    let toCurrency: FrozenCurrency | null = existing.toCurrency ?? null;
+    let toAccountLabel = existing.toAccountLabel || '';
+    let toAmountCents: number | null = existing.toAmountCents ?? null;
+    let exchangeRateText = existing.exchangeRateText || '';
+
+    if (kind === 'incoming') {
+      feePercentThousandths =
+        body.feePercentThousandths !== undefined
+          ? Math.max(0, Math.min(100000, Math.round(Number(body.feePercentThousandths))))
+          : existing.feePercentThousandths;
+      feeCents = calculateFrozenFeeCents(amountCents, feePercentThousandths);
+      netAmountCents = Math.max(0, amountCents - feeCents);
+    } else if (kind === 'outgoing') {
+      feePercentThousandths = 0;
+      feeCents = Math.max(0, Math.round(Number(body.feeCents ?? existing.feeCents ?? 0)));
+      netAmountCents = amountCents;
+    } else {
+      toChannel = (body.toChannel ?? existing.toChannel) as FrozenChannel | null;
+      toCurrency = (body.toCurrency ?? existing.toCurrency) as FrozenCurrency | null;
+      if (!toChannel || !FROZEN_CHANNELS.includes(toChannel)) {
+        throw new BusinessError('يرجى اختيار وسيلة الوجهة للتحويل الداخلي');
+      }
+      if (!toCurrency || !FROZEN_CURRENCIES.includes(toCurrency)) {
+        throw new BusinessError('يرجى اختيار عملة الوجهة للتحويل الداخلي');
+      }
+      const parsedTo = Math.round(Number(body.toAmountCents ?? existing.toAmountCents ?? 0));
+      if (!Number.isSafeInteger(parsedTo) || parsedTo <= 0) {
+        throw new BusinessError('يرجى إدخال المبلغ المستلم في الوجهة');
+      }
+      toAmountCents = parsedTo;
+      toAccountLabel =
+        body.toAccountLabel !== undefined
+          ? String(body.toAccountLabel).trim().slice(0, 160)
+          : String(existing.toAccountLabel || '').slice(0, 160);
+      feePercentThousandths = 0;
+      feeCents = Math.max(0, Math.round(Number(body.feeCents ?? existing.feeCents ?? 0)));
+      netAmountCents = amountCents;
+      exchangeRateText = (
+        (body.exchangeRateText !== undefined ? String(body.exchangeRateText).trim() : '') ||
+        computeImpliedRateText(amountCents, currency, parsedTo, toCurrency)
+      ).slice(0, 120);
+    }
+
+    const updated: FrozenTransaction = {
+      id: existing.id,
+      workspaceId: Number(existing.workspaceId || wsId),
+      txCode: existing.txCode,
+      kind,
+      channel,
+      currency,
+      accountLabel:
+        body.accountLabel !== undefined
+          ? String(body.accountLabel).trim().slice(0, 160)
+          : String(existing.accountLabel || '').slice(0, 160),
+      partyName:
+        body.partyName !== undefined
+          ? String(body.partyName).trim().slice(0, 160)
+          : String(existing.partyName || '').slice(0, 160),
+      amountCents,
+      feePercentThousandths,
+      feeCents,
+      netAmountCents,
+      toChannel,
+      toCurrency,
+      toAccountLabel,
+      toAmountCents,
+      exchangeRateText,
+      txDateCairo:
+        body.txDateCairo !== undefined
+          ? String(body.txDateCairo).trim().slice(0, 32) || existing.txDateCairo
+          : existing.txDateCairo,
+      referenceNumber:
+        body.referenceNumber !== undefined
+          ? String(body.referenceNumber).trim().slice(0, 120)
+          : String(existing.referenceNumber || '').slice(0, 120),
+      notes:
+        body.notes !== undefined
+          ? String(body.notes).trim().slice(0, 1000)
+          : String(existing.notes || '').slice(0, 1000),
+      createdByUserId: existing.createdByUserId,
+      createdByUsername: existing.createdByUsername,
+      createdAtCairo: existing.createdAtCairo,
+      createdAtMs: existing.createdAtMs,
+    };
+
+    try {
+      await setDoc(ref, updated);
+      return { transaction: updated };
+    } catch (err) {
+      throwWrapped(err, OperationType.UPDATE, `workspaces/${wsKey}/frozenTransactions/${id}`);
+    }
+  },
+
+  async deleteFrozenTransaction(requestedWsId: number | null, id: string): Promise<{ ok: boolean }> {
+    const actor = await getCurrentActorDoc();
+    assertPerm(actor, ['fin.frozen_funds.manage']);
+    const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
+    const ref = doc(db, 'workspaces', wsKey, 'frozenTransactions', id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) throw new BusinessError('العملية غير موجودة', 404);
+    try {
+      await deleteDoc(ref);
+      return { ok: true };
+    } catch (err) {
+      throwWrapped(err, OperationType.DELETE, `workspaces/${wsKey}/frozenTransactions/${id}`);
+    }
+  },
+
   async listRecipients(requestedWsId: number | null): Promise<{ recipients: RecipientRecord[] }> {
     const actor = await getCurrentActorDoc();
     assertPerm(actor, ['view.incoming', 'view.outgoing', 'op.incoming.create', 'op.outgoing.create', 'op.recipient.manage', 'view.reports']);
@@ -6207,6 +6572,7 @@ export const firestoreApi = {
           const subCols = [
             'wallets',
             'walletBankLimits',
+            'frozenTransactions',
             'recipients',
             'incomingTransactions',
             'outgoingTransactions',
@@ -6297,6 +6663,7 @@ export const firestoreApi = {
       savingsBoxes,
       savingsMovements,
       walletBankLimitsSnap,
+      frozenTransactionsSnap,
       auditLogs,
     ] = await Promise.all([
       fetchGlobalSettings(),
@@ -6309,10 +6676,17 @@ export const firestoreApi = {
       fetchRawSavingsBoxes(wsId),
       fetchRawSavingsMovements(wsId),
       getDocs(collection(db, 'workspaces', wsKey, 'walletBankLimits')),
+      getDocs(collection(db, 'workspaces', wsKey, 'frozenTransactions')),
       fetchAllDocsByIdDesc(`workspaces/${wsKey}/auditLogs`, 500, 40),
     ]);
 
     const walletBankLimits = walletBankLimitsSnap.docs.map((d) => ({
+      ...d.data(),
+      id: String((d.data() as any)?.id || d.id),
+      workspaceId: Number((d.data() as any)?.workspaceId || wsId),
+    }));
+
+    const frozenTransactions = frozenTransactionsSnap.docs.map((d) => ({
       ...d.data(),
       id: String((d.data() as any)?.id || d.id),
       workspaceId: Number((d.data() as any)?.workspaceId || wsId),
@@ -6330,6 +6704,7 @@ export const firestoreApi = {
       savingsBoxes,
       savingsMovements,
       walletBankLimits,
+      frozenTransactions,
       auditLogs,
     };
 
@@ -6457,6 +6832,11 @@ export const firestoreApi = {
     // Backward-compatible: only sync walletBankLimits if the backup actually contains it
     if (Array.isArray(d.walletBankLimits)) {
       await syncCollectionSafe('walletBankLimits', d.walletBankLimits, 'id');
+    }
+
+    // Backward-compatible: only sync frozenTransactions if the backup actually contains it
+    if (Array.isArray(d.frozenTransactions)) {
+      await syncCollectionSafe('frozenTransactions', d.frozenTransactions, 'id');
     }
 
     // Never wipe existing audit logs; compute safe nextAuditLogId across existing + backup entries

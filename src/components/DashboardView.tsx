@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowDownLeft,
+  ArrowUp,
   ArrowUpRight,
   Banknote,
   Calendar,
@@ -10,16 +12,32 @@ import {
   ChevronLeft,
   Coins,
   Copy,
+  DatabaseBackup,
+  Eye,
+  EyeOff,
   Gauge,
   Landmark,
   Lock,
   MessageCircle,
   PiggyBank,
   Printer,
+  RotateCcw,
+  SlidersHorizontal,
   TrendingUp,
   Wallet,
+  X,
 } from 'lucide-react';
 import type { PrintableReportData } from '../lib/exportUtils.ts';
+import {
+  DASHBOARD_SECTIONS_DEFAULT,
+  dismissBackupReminderForDate,
+  getLastExternalBackupDownloadMs,
+  isBackupReminderDismissedForDate,
+  loadDashboardLayout,
+  saveDashboardLayout,
+  type DashboardLayoutPrefs,
+  type DashboardSectionId,
+} from '../lib/uiPreferences.ts';
 import {
   CHANNEL_LIMIT_RULES,
   computeDirectionLimitReport,
@@ -41,6 +59,8 @@ import {
   type WalletRecord,
 } from '../shared/types.ts';
 import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
+import { CopyButton } from './CopyButton.tsx';
+import { DashboardTrendChart } from './DashboardTrendChart.tsx';
 
 export type NavTarget =
   | { page: 'dashboard' }
@@ -51,6 +71,8 @@ export type NavTarget =
   | { page: 'savings' }
   | { page: 'wallets'; selectedWalletId?: number }
   | { page: 'wallets_banks' }
+  | { page: 'frozen_funds' }
+  | { page: 'frozen_stats' }
   | { page: 'limits'; direction?: 'send' | 'receive' }
   | { page: 'reconciliation' }
   | { page: 'reports' }
@@ -106,6 +128,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const currentMonthKey = todayCairo.slice(0, 7);
   const [closeDate, setCloseDate] = useState<string>(todayCairo);
   const [copiedSummary, setCopiedSummary] = useState(false);
+
+  const [dashLayout, setDashLayout] = useState<DashboardLayoutPrefs>(() => loadDashboardLayout(user.id));
+  const [showCustomizeModal, setShowCustomizeModal] = useState(false);
+  const [backupReminderDismissed, setBackupReminderDismissed] = useState(() =>
+    isBackupReminderDismissedForDate(user.workspaceId, todayCairo)
+  );
+
+  const updateDashLayout = (next: DashboardLayoutPrefs) => {
+    setDashLayout(next);
+    saveDashboardLayout(next, user.id);
+  };
+
+  const toggleSectionVisibility = (id: DashboardSectionId) => {
+    const isHidden = dashLayout.hidden.includes(id);
+    const nextHidden = isHidden
+      ? dashLayout.hidden.filter((x) => x !== id)
+      : [...dashLayout.hidden, id];
+    updateDashLayout({ ...dashLayout, hidden: nextHidden });
+  };
+
+  const moveSectionOrder = (id: DashboardSectionId, dir: -1 | 1) => {
+    const idx = dashLayout.order.indexOf(id);
+    if (idx === -1) return;
+    const targetIdx = idx + dir;
+    if (targetIdx < 0 || targetIdx >= dashLayout.order.length) return;
+    const nextOrder = [...dashLayout.order];
+    const tmp = nextOrder[idx];
+    nextOrder[idx] = nextOrder[targetIdx];
+    nextOrder[targetIdx] = tmp;
+    updateDashLayout({ ...dashLayout, order: nextOrder });
+  };
+
+  const isMainSuperAdmin = user.isSuperAdmin && user.accountScope === 'shared_main';
+  const lastExtBackupMs = isMainSuperAdmin ? getLastExternalBackupDownloadMs(user.workspaceId) : null;
+  const daysSinceExtBackup = lastExtBackupMs
+    ? Math.floor((Date.now() - lastExtBackupMs) / (1000 * 60 * 60 * 24))
+    : null;
+  const showWeeklyBackupReminder =
+    isMainSuperAdmin &&
+    !backupReminderDismissed &&
+    (lastExtBackupMs === null || (daysSinceExtBackup !== null && daysSinceExtBackup >= 7));
 
   const storageKey = `tahweelat_dash_expanded_${user.workspaceId}_${user.username}`;
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>(() => {
@@ -728,44 +791,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   if (canViewReconciliation && summary.pendingAdjustmentsCount > 0) pendingParts.push(`${summary.pendingAdjustmentsCount} تسوية`);
   const hasPending = pendingParts.length > 0;
 
-  return (
-    <div className="space-y-4">
-      {/* Quick Top Strip: Program Savings Boxes (ثريا & نبيل) */}
-      {canViewSavings && savingsStats.quickBoxes.length > 0 && (
-        <div className="grid grid-cols-2 gap-2.5">
-          {savingsStats.quickBoxes.map((box, idx) => {
-            const boxAppBalance = savingsStats.perBox.get(box.id)?.appBalance ?? 0;
-            const isFirst = idx === 0;
-            const colorClass = isFirst
-              ? 'bg-emerald-100 border-emerald-300 text-emerald-950 hover:bg-emerald-200/70'
-              : 'bg-indigo-100 border-indigo-300 text-indigo-950 hover:bg-indigo-200/70';
-            const valueColor = isFirst ? 'text-emerald-800' : 'text-indigo-800';
-            const iconColor = isFirst ? 'text-emerald-700' : 'text-indigo-700';
-            return (
-              <button
-                key={box.id}
-                type="button"
-                onClick={() => onNavigate({ page: 'savings' })}
-                className={`border rounded-xl px-3.5 py-2.5 text-right transition-colors cursor-pointer flex items-center justify-between gap-2 ${colorClass}`}
-              >
-                <div className="min-w-0">
-                  <div className="text-[11px] font-bold truncate opacity-90 flex items-center gap-1.5">
-                    <PiggyBank className={`w-3.5 h-3.5 shrink-0 ${iconColor}`} />
-                    <span className="truncate">{box.name}</span>
-                  </div>
-                  <div className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate ${valueColor}`}>
-                    {formatPiasters(boxAppBalance)}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Quick Top Strip: Daily & Monthly Profit Up To Now (after bank fees, before savings) */}
-      {showProfitsSection && (
-        <div className="grid grid-cols-2 gap-2.5">
+  const renderDashboardSection = (sectionId: DashboardSectionId): React.ReactNode => {
+    if (sectionId === 'daily_monthly_profit') {
+      if (!showProfitsSection) return null;
+      return (
+        <div key={sectionId} className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => onNavigate({ page: 'profits', tab: 'ledger' })}
@@ -776,7 +806,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span className="truncate">الربح اليومي</span>
             </div>
             <div
-              className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate ${
+              className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate privacy-mask ${
                 Number(summary.profitStats.todayIncomingExpectedPiasters ?? summary.profitStats.todayProfitPiasters) < 0
                   ? 'text-rose-700'
                   : 'text-teal-900'
@@ -805,7 +835,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span className="truncate">الربح الشهري</span>
             </div>
             <div
-              className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate ${
+              className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate privacy-mask ${
                 Number(summary.profitStats.monthProfitBeforeSavingsPiasters ?? summary.profitStats.monthProfitPiasters) < 0
                   ? 'text-rose-700'
                   : 'text-violet-900'
@@ -820,11 +850,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </button>
         </div>
-      )}
+      );
+    }
 
-      {/* Quick Top Strip: Used Wallet Numbers & Current Balances */}
-      {canViewLimits && walletNumberBalances.length > 0 && (
+    if (sectionId === 'wallet_numbers') {
+      if (!canViewLimits || walletNumberBalances.length === 0) return null;
+      return (
         <div
+          key={sectionId}
           className={`grid grid-cols-2 gap-2.5 ${
             walletNumberBalances.length === 1
               ? 'sm:grid-cols-1'
@@ -858,26 +891,143 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 ? 'text-sky-800'
                 : 'text-amber-800';
             return (
-              <button
+              <div
                 key={bal.key}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => onNavigate({ page: 'limits' })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onNavigate({ page: 'limits' });
+                  }
+                }}
                 className={`border rounded-xl px-3 py-2 text-right transition-colors cursor-pointer ${toneClass}`}
               >
                 <div className="flex items-center justify-between gap-1.5 min-w-0">
-                  <ChannelBrandIcon channel={bal.channel} size="sm" />
-                  <span dir="ltr" className="text-[11px] font-bold font-mono-num truncate">
-                    {bal.walletNumberDisplay}
-                  </span>
+                  <div className="flex items-center gap-1 min-w-0">
+                    <ChannelBrandIcon channel={bal.channel} size="sm" />
+                    <span dir="ltr" className="text-[11px] font-bold font-mono-num truncate">
+                      {bal.walletNumberDisplay}
+                    </span>
+                  </div>
+                  <CopyButton value={bal.walletNumberDisplay} title="نسخ الرقم" />
                 </div>
-                <div className={`text-sm sm:text-base font-bold font-mono-num mt-1 truncate ${amtClass}`}>
+                <div className={`text-sm sm:text-base font-bold font-mono-num mt-1 truncate privacy-mask ${amtClass}`}>
                   {formatPiasters(remaining)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (sectionId === 'trend_chart') {
+      return (
+        <DashboardTrendChart
+          key={sectionId}
+          incoming={incoming}
+          outgoing={outgoing}
+          canViewIncoming={canViewIncoming}
+          canViewOutgoing={canViewOutgoing}
+          showProfitsSection={showProfitsSection}
+        />
+      );
+    }
+
+    return null;
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Toolbar: Customize Dashboard */}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-slate-500">نظرة سريعة على الأرصدة والأرباح</span>
+        <button
+          type="button"
+          onClick={() => setShowCustomizeModal(true)}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer transition-colors"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <span>تخصيص اللوحة</span>
+        </button>
+      </div>
+
+      {/* Weekly External Backup Reminder (Main Super Admin only) */}
+      {showWeeklyBackupReminder && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/95 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm text-amber-950 min-w-0">
+            <DatabaseBackup className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              {lastExtBackupMs === null
+                ? 'تذكير حماية: يُفضّل تنزيل نسخة احتياطية خارجية (JSON) على جهازك مرة أسبوعياً.'
+                : `مرّ ${daysSinceExtBackup} يوم منذ آخر تنزيل لنسخة احتياطية خارجية — يُنصح بحفظ نسخة جديدة.`}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate({ page: 'settings' })}
+              className="px-3 py-1.5 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 rounded-lg cursor-pointer"
+            >
+              النسخ الاحتياطي
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                dismissBackupReminderForDate(user.workspaceId, todayCairo);
+                setBackupReminderDismissed(true);
+              }}
+              className="px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 rounded-lg cursor-pointer"
+            >
+              تذكير غداً
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Top Strip: Program Savings Boxes (ثريا & نبيل) */}
+      {canViewSavings && savingsStats.quickBoxes.length > 0 && (
+        <div className="grid grid-cols-2 gap-2.5">
+          {savingsStats.quickBoxes.map((box, idx) => {
+            const boxAppBalance = savingsStats.perBox.get(box.id)?.appBalance ?? 0;
+            const isFirst = idx === 0;
+            const colorClass = isFirst
+              ? 'bg-emerald-100 border-emerald-300 text-emerald-950 hover:bg-emerald-200/70'
+              : 'bg-indigo-100 border-indigo-300 text-indigo-950 hover:bg-indigo-200/70';
+            const valueColor = isFirst ? 'text-emerald-800' : 'text-indigo-800';
+            const iconColor = isFirst ? 'text-emerald-700' : 'text-indigo-700';
+            return (
+              <button
+                key={box.id}
+                type="button"
+                onClick={() => onNavigate({ page: 'savings' })}
+                className={`border rounded-xl px-3.5 py-2.5 text-right transition-colors cursor-pointer flex items-center justify-between gap-2 ${colorClass}`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold truncate opacity-90 flex items-center gap-1.5">
+                    <PiggyBank className={`w-3.5 h-3.5 shrink-0 ${iconColor}`} />
+                    <span className="truncate">{box.name}</span>
+                  </div>
+                  <div className={`text-base sm:text-lg font-bold font-mono-num mt-0.5 truncate privacy-mask ${valueColor}`}>
+                    {formatPiasters(boxAppBalance)}
+                  </div>
                 </div>
               </button>
             );
           })}
         </div>
       )}
+
+      {/* User-ordered Top Sections */}
+      {dashLayout.order
+        .filter(
+          (id) =>
+            !dashLayout.hidden.includes(id) &&
+            (id === 'daily_monthly_profit' || id === 'wallet_numbers' || id === 'trend_chart')
+        )
+        .map((id) => renderDashboardSection(id))}
 
       {summary.overCollectedWarning && showProfitsSection && (
         <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-4">
@@ -1006,7 +1156,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {/* Interactive Collapsible KPI Cards */}
-      {kpiCards.length > 0 && (
+      {kpiCards.length > 0 && !dashLayout.hidden.includes('kpi_grid') && (
         <div className="space-y-2.5">
           <div className="flex items-center justify-between gap-2 px-0.5">
             <span className="text-xs font-semibold text-slate-500">ملخص الإحصائيات</span>
@@ -1065,7 +1215,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       />
                     </div>
                   </div>
-                  <div className={`text-2xl font-bold font-mono-num tracking-tight ${card.accent}`}>
+                  <div className={`text-2xl font-bold font-mono-num tracking-tight privacy-mask ${card.accent}`}>
                     {card.value}
                   </div>
                   {isExpanded && (
@@ -1107,7 +1257,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {/* Daily Close Report Panel (Collapsible) */}
-      {(canViewIncoming || canViewOutgoing || canViewSavings) && (() => {
+      {(canViewIncoming || canViewOutgoing || canViewSavings) && !dashLayout.hidden.includes('daily_close') && (() => {
         const isCloseOpen = Boolean(expandedCards['panel-daily-close']);
         return (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1238,7 +1388,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       })()}
 
       {/* Savings Boxes Live Snapshot */}
-      {canViewSavings && (
+      {canViewSavings && !dashLayout.hidden.includes('savings_overview') && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4 border-b border-slate-200">
             <div className="flex items-center gap-2">
@@ -1555,8 +1705,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
+                      <CopyButton value={bal.walletNumberDisplay} title="نسخ الرقم" />
                       <div
-                        className={`text-lg font-bold font-mono-num ${
+                        className={`text-lg font-bold font-mono-num privacy-mask ${
                           remaining < 0 ? 'text-rose-700' : 'text-teal-700'
                         }`}
                       >
@@ -1828,6 +1979,116 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Dashboard Customization Modal */}
+      {showCustomizeModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowCustomizeModal(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-indigo-600" />
+                <h3 className="text-sm sm:text-base font-bold text-slate-900">تخصيص لوحة التحكم</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCustomizeModal(false)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-2">
+              <p className="text-xs text-slate-500 mb-2">
+                اختر الأقسام الظاهرة ورتّب الشرائط العلوية حسب تفضيلك (يُحفظ لحسابك فقط على هذا الجهاز ولا يغيّر أي أرصدة).
+              </p>
+              {dashLayout.order.map((id, idx) => {
+                const meta = DASHBOARD_SECTIONS_DEFAULT.find((s) => s.id === id);
+                if (!meta) return null;
+                const isHidden = dashLayout.hidden.includes(id);
+                const isReorderable =
+                  id === 'daily_monthly_profit' || id === 'wallet_numbers' || id === 'trend_chart';
+                return (
+                  <div
+                    key={id}
+                    className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border ${
+                      isHidden ? 'bg-slate-50 border-slate-200 opacity-70' : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <span className="text-xs sm:text-sm font-semibold text-slate-800 truncate">
+                      {meta.label}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isReorderable && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveSectionOrder(id, -1)}
+                            title="تحريك لأعلى"
+                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === dashLayout.order.length - 1}
+                            onClick={() => moveSectionOrder(id, 1)}
+                            title="تحريك لأسفل"
+                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => toggleSectionVisibility(id)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                          isHidden
+                            ? 'bg-white text-slate-600 border-slate-300'
+                            : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        }`}
+                      >
+                        {isHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        <span>{isHidden ? 'مخفي' : 'ظاهر'}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="px-4 py-3 border-t border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+              <button
+                type="button"
+                onClick={() =>
+                  updateDashLayout({
+                    order: DASHBOARD_SECTIONS_DEFAULT.map((s) => s.id),
+                    hidden: [],
+                  })
+                }
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>إعادة الافتراضي</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCustomizeModal(false)}
+                className="px-4 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+              >
+                تم
+              </button>
+            </div>
           </div>
         </div>
       )}

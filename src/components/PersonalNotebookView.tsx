@@ -17,7 +17,7 @@ import {
   Table2,
   Trash2,
 } from 'lucide-react';
-import type { PrintableReportData } from '../lib/exportUtils.ts';
+import { downloadJsonFile, type PrintableReportData } from '../lib/exportUtils.ts';
 import {
   MAX_NOTE_CONTENT,
   MAX_NOTE_TITLE,
@@ -452,26 +452,51 @@ export const PersonalNotebookView: React.FC<PersonalNotebookViewProps> = ({
             </div>
           </div>
 
-          {canManage && (
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {!previewMode && notes.length > 0 && (
               <button
                 type="button"
-                onClick={() => void handleCreateNew('text')}
-                className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
+                onClick={() => {
+                  const safeUser = (user?.username || 'user').replace(/[^a-zA-Z0-9_-]/g, '_');
+                  const dateKey = getCairoNow().cairoDate;
+                  downloadJsonFile(
+                    {
+                      format: 'tahweelat_personal_notebook_v1',
+                      exportedAtCairo: getCairoNow().cairoDisplay,
+                      ownerUsername: user?.username || '',
+                      notesCount: notes.length,
+                      notes,
+                    },
+                    `my_notebook_${safeUser}_${dateKey}.json`
+                  );
+                }}
+                className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
               >
-                <FileText className="w-4 h-4 text-sky-600" />
-                <span>ملف نصي جديد</span>
+                <Download className="w-4 h-4" />
+                <span>تصدير مفكرتي (JSON)</span>
               </button>
-              <button
-                type="button"
-                onClick={() => void handleCreateNew('table')}
-                className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Table2 className="w-4 h-4" />
-                <span>جدول مصروفات جديد</span>
-              </button>
-            </div>
-          )}
+            )}
+            {canManage && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleCreateNew('text')}
+                  className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <FileText className="w-4 h-4 text-sky-600" />
+                  <span>ملف نصي جديد</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCreateNew('table')}
+                  className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Table2 className="w-4 h-4" />
+                  <span>جدول مصروفات جديد</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {previewMode && (

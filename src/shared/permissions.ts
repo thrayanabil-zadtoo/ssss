@@ -7,6 +7,11 @@ export type PermissionKey =
   | 'view.profits'
   | 'view.wallets'
   | 'view.wallets_banks'
+  | 'view.frozen_funds'
+  | 'view.frozen_stats.usdt'
+  | 'view.frozen_stats.usd'
+  | 'view.frozen_stats.egp'
+  | 'view.frozen_stats.paypal_usd'
   | 'view.reconciliation'
   | 'view.reports'
   | 'view.magdy_statement'
@@ -28,6 +33,7 @@ export type PermissionKey =
   | 'fin.adjustment.approve'
   | 'fin.wallets.manage'
   | 'fin.wallets_banks.manage'
+  | 'fin.frozen_funds.manage'
   | 'fin.profits.view_totals'
   | 'admin.users.create'
   | 'admin.users.permissions'
@@ -51,6 +57,11 @@ export const PERMISSIONS: PermissionDef[] = [
   { key: 'view.profits', label: 'مشاهدة الأرباح وتفاصيلها', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.wallets', label: 'مشاهدة المحافظ والحسابات وأرصدتها', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.wallets_banks', label: 'مشاهدة قسم المحافظ والبنوك (الحد اليومي والشهري المتبقي)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
+  { key: 'view.frozen_funds', label: 'مشاهدة قسم الأموال المجمدة وPayPal وإحصائياته المنفصلة', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
+  { key: 'view.frozen_stats.usdt', label: 'إحصائيات الأموال المجمدة: المتوفر في USDT', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
+  { key: 'view.frozen_stats.usd', label: 'إحصائيات الأموال المجمدة: المتوفر في الدولار (USD)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
+  { key: 'view.frozen_stats.egp', label: 'إحصائيات الأموال المجمدة: المتوفر في الجنيه المصري (ج.م)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
+  { key: 'view.frozen_stats.paypal_usd', label: 'إحصائيات الأموال المجمدة: المتوفر في باي بال دولار (PayPal USD)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.reconciliation', label: 'مشاهدة المطابقة والتسويات', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.reports', label: 'مشاهدة التقارير والتصدير', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.magdy_statement', label: 'مشاهدة وتصدير بيان مجدي فقط (دون تعديل)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
@@ -76,6 +87,7 @@ export const PERMISSIONS: PermissionDef[] = [
   { key: 'fin.adjustment.approve', label: 'اعتماد التسويات والتصحيحات', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
   { key: 'fin.wallets.manage', label: 'إدارة المحافظ والحسابات وتعديل أرصدتها الافتتاحية', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
   { key: 'fin.wallets_banks.manage', label: 'إضافة وتعديل وحذف بطاقات المحافظ والبنوك (إنستاباي / USDT / المحافظ)', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
+  { key: 'fin.frozen_funds.manage', label: 'إضافة وتعديل وحذف عمليات وتحويلات الأموال المجمدة وPayPal', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
   { key: 'fin.profits.view_totals', label: 'الاطلاع على إجمالي الأرباح المحصلة وغير المحصلة', category: 'finance', categoryLabel: 'صلاحيات الإدارة المالية الحساسة', sensitive: true },
 
   // 4. صلاحيات الإدارة
@@ -87,6 +99,18 @@ export const PERMISSIONS: PermissionDef[] = [
 ];
 
 export const ALL_PERMISSION_KEYS: PermissionKey[] = PERMISSIONS.map((p) => p.key);
+
+export const FROZEN_STATS_PERMISSION_KEYS: PermissionKey[] = [
+  'view.frozen_stats.usdt',
+  'view.frozen_stats.egp',
+  'view.frozen_stats.paypal_usd',
+];
+
+export const FROZEN_STATS_PERMISSION_ITEMS: { key: PermissionKey; label: string; shortLabel: string }[] = [
+  { key: 'view.frozen_stats.usdt', label: 'المتوفر في USDT', shortLabel: 'USDT' },
+  { key: 'view.frozen_stats.egp', label: 'المتوفر في الجنيه المصري', shortLabel: 'الجنيه المصري' },
+  { key: 'view.frozen_stats.paypal_usd', label: 'المتوفر في باي بال دولار (PayPal)', shortLabel: 'باي بال دولار' },
+];
 
 export interface RoleTemplate {
   id: string;
@@ -203,6 +227,12 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       'fin.adjustment.approve',
       'fin.wallets.manage',
       'fin.wallets_banks.manage',
+      'view.frozen_funds',
+      'view.frozen_stats.usdt',
+      'view.frozen_stats.usd',
+      'view.frozen_stats.egp',
+      'view.frozen_stats.paypal_usd',
+      'fin.frozen_funds.manage',
       'fin.profits.view_totals',
     ],
   },
@@ -217,6 +247,8 @@ export type SectionId =
   | 'profits'
   | 'wallets'
   | 'wallets_banks'
+  | 'frozen_funds'
+  | 'frozen_stats'
   | 'reconciliation'
   | 'reports'
   | 'magdy_statement'
@@ -290,6 +322,26 @@ export const SECTION_ACCESS_CONFIG: SectionAccessDef[] = [
     supportsEdit: true,
     viewPerms: ['view.wallets_banks'],
     editPerms: ['fin.wallets_banks.manage'],
+  },
+  {
+    id: 'frozen_funds',
+    label: 'أموال مجمدة',
+    description: 'قسم مستقل تماماً للأموال المجمدة (وارد مع اقتطاع 2%، صادر، تحويل داخلي وتبديل عملات، ومدفوعات PayPal) منفصل عن جميع حسابات البرنامج',
+    supportsEdit: true,
+    viewPerms: ['view.frozen_funds'],
+    editPerms: ['fin.frozen_funds.manage'],
+  },
+  {
+    id: 'frozen_stats',
+    label: 'إحصائيات الأموال المجمدة (أرصدة متوفرة فقط)',
+    description: 'عرض الأرصدة المتوفرة فقط دون كشف الحساب أو نسبة الاقتطاع أو أي صلاحية تعديل (USDT / الجنيه المصري / باي بال دولار)',
+    supportsEdit: false,
+    viewPerms: [
+      'view.frozen_stats.usdt',
+      'view.frozen_stats.egp',
+      'view.frozen_stats.paypal_usd',
+    ],
+    editPerms: [],
   },
   {
     id: 'reconciliation',

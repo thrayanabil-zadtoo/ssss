@@ -226,11 +226,11 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
       <div className={`grid grid-cols-1 sm:grid-cols-2 ${canViewTotals ? 'lg:grid-cols-6' : 'lg:grid-cols-3'} gap-4`}>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">إجمالي الوارد المعتمد</div>
-          <div className="text-xl font-bold text-emerald-700 font-mono-num mt-1">{formatPiasters(summary.totalIncomingPiasters)}</div>
+          <div className="text-xl font-bold text-emerald-700 font-mono-num mt-1 privacy-mask">{formatPiasters(summary.totalIncomingPiasters)}</div>
         </div>
         <div className="bg-sky-50/60 border border-sky-200 rounded-xl p-4">
           <div className="text-xs font-medium text-sky-800">ربح متوقع (من الوارد)</div>
-          <div className="text-xl font-bold text-sky-700 font-mono-num mt-1">{formatPiasters(summary.grossProfitDuePiasters)}</div>
+          <div className="text-xl font-bold text-sky-700 font-mono-num mt-1 privacy-mask">{formatPiasters(summary.grossProfitDuePiasters)}</div>
           <div className="text-[11px] text-sky-700/80 mt-1">مستقل عن الخصومات والتوفير</div>
         </div>
         <button
@@ -241,7 +241,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
           }`}
         >
           <div className="text-xs text-slate-500">إجمالي الأرباح المستحقة (اضغط للتفاصيل)</div>
-          <div className="text-xl font-bold text-indigo-700 font-mono-num mt-1">{formatPiasters(summary.totalProfitDuePiasters)}</div>
+          <div className="text-xl font-bold text-indigo-700 font-mono-num mt-1 privacy-mask">{formatPiasters(summary.totalProfitDuePiasters)}</div>
           {canViewTotals && Number(summary.totalSavingsDeductedFromProfitPiasters || 0) !== 0 && (
             <div className="text-[11px] text-slate-500 mt-1 font-mono-num leading-relaxed">
               المتوقع {formatPiasters(summary.grossProfitDuePiasters)} · خصم توفير: -{formatPiasters(Number(summary.totalSavingsDeductedFromProfitPiasters || 0))}
@@ -261,7 +261,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                 <span>العمولات البنكية (اضغط للتفاصيل)</span>
                 <Landmark className="w-3.5 h-3.5 text-amber-600 shrink-0" />
               </div>
-              <div className="text-xl font-bold text-amber-700 font-mono-num mt-1">{formatPiasters(summary.totalBankFeesPiasters)}</div>
+              <div className="text-xl font-bold text-amber-700 font-mono-num mt-1 privacy-mask">{formatPiasters(summary.totalBankFeesPiasters)}</div>
               <div className="text-[11px] text-slate-500 mt-1">
                 تُخصم من الوارد الأساسي (لا تُخصم من الربح)
               </div>
@@ -274,11 +274,11 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
               }`}
             >
               <div className="text-xs text-slate-500">الربح المحصل فعلياً (اضغط للسجل)</div>
-              <div className="text-xl font-bold text-slate-900 font-mono-num mt-1">{formatPiasters(summary.totalProfitCollectedPiasters)}</div>
+              <div className="text-xl font-bold text-slate-900 font-mono-num mt-1 privacy-mask">{formatPiasters(summary.totalProfitCollectedPiasters)}</div>
             </button>
             <div className="bg-white border border-slate-200 rounded-xl p-4">
               <div className="text-xs text-slate-500">الربح غير المحصل</div>
-              <div className={`text-xl font-bold font-mono-num mt-1 ${summary.overCollectedWarning ? 'text-amber-700' : 'text-slate-900'}`}>
+              <div className={`text-xl font-bold font-mono-num mt-1 privacy-mask ${summary.overCollectedWarning ? 'text-amber-700' : 'text-slate-900'}`}>
                 {formatPiasters(summary.uncollectedProfitPiasters)}
               </div>
               <div className="text-[11px] text-slate-400 mt-1">بعد خصم التوفير</div>
@@ -291,7 +291,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-xs text-slate-500">أرباح اليوم</div>
-          <div className="text-base font-bold font-mono-num text-slate-900 mt-1">
+          <div className="text-base font-bold font-mono-num text-slate-900 mt-1 privacy-mask">
             {formatPiasters(
               Number(summary.profitStats.todayIncomingExpectedPiasters ?? summary.profitStats.todayProfitPiasters)
             )}
@@ -309,7 +309,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-xs text-slate-500">أرباح الشهر</div>
-          <div className="text-base font-bold font-mono-num text-slate-900 mt-1">{formatPiasters(summary.profitStats.monthProfitPiasters)}</div>
+          <div className="text-base font-bold font-mono-num text-slate-900 mt-1 privacy-mask">{formatPiasters(summary.profitStats.monthProfitPiasters)}</div>
           {Number(summary.profitStats.monthSavingsDeductedPiasters || 0) !== 0 && (
             <div className="text-[11px] text-slate-400 mt-0.5 font-mono-num leading-snug">
               قبل التوفير: {formatPiasters(Number(summary.profitStats.monthProfitBeforeSavingsPiasters ?? summary.profitStats.monthProfitPiasters))}
@@ -318,7 +318,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-xs text-slate-500">أرباح السنة</div>
-          <div className="text-base font-bold font-mono-num text-slate-900 mt-1">{formatPiasters(summary.profitStats.yearProfitPiasters)}</div>
+          <div className="text-base font-bold font-mono-num text-slate-900 mt-1 privacy-mask">{formatPiasters(summary.profitStats.yearProfitPiasters)}</div>
           {Number(summary.profitStats.yearSavingsDeductedPiasters || 0) !== 0 && (
             <div className="text-[11px] text-slate-400 mt-0.5 font-mono-num leading-snug">
               قبل التوفير: {formatPiasters(Number(summary.profitStats.yearProfitBeforeSavingsPiasters ?? summary.profitStats.yearProfitPiasters))}

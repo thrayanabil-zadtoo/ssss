@@ -657,7 +657,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
             <span className="text-xs font-medium text-slate-500">إجمالي توفير البرنامج</span>
             <PiggyBank className="w-4 h-4 text-emerald-600" />
           </div>
-          <div className="text-2xl font-bold font-mono-num text-emerald-700 mt-2">
+          <div className="text-2xl font-bold font-mono-num text-emerald-700 mt-2 privacy-mask">
             {formatPiasters(totals.totalAppBalance)}
           </div>
           <div className="mt-2 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
@@ -674,7 +674,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
             <span className="text-xs font-medium text-slate-500">مودَع البرنامج هذا الشهر</span>
             <TrendingUp className="w-4 h-4 text-indigo-600" />
           </div>
-          <div className="text-2xl font-bold font-mono-num text-indigo-700 mt-2">
+          <div className="text-2xl font-bold font-mono-num text-indigo-700 mt-2 privacy-mask">
             {formatPiasters(totals.totalMonthAppDeposits)}
           </div>
           {totals.totalMonthlyPlan > 0 ? (
@@ -700,7 +700,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
             <span className="text-xs font-medium text-slate-500">المخصوم للتوفير من الأرباح</span>
             <Sparkles className="w-4 h-4 text-amber-600" />
           </div>
-          <div className="text-2xl font-bold font-mono-num text-amber-700 mt-2">
+          <div className="text-2xl font-bold font-mono-num text-amber-700 mt-2 privacy-mask">
             {formatPiasters(totalDeductedDisplayed)}
           </div>
           <div className="text-[11px] text-slate-500 mt-2 font-mono-num">
@@ -715,7 +715,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
             <span className="text-xs font-medium text-slate-500">إجمالي الأهداف</span>
             <Target className="w-4 h-4 text-slate-700" />
           </div>
-          <div className="text-2xl font-bold font-mono-num text-slate-900 mt-2">
+          <div className="text-2xl font-bold font-mono-num text-slate-900 mt-2 privacy-mask">
             {totals.totalTargets > 0 ? formatPiasters(totals.totalTargets) : '—'}
           </div>
           {totals.totalTargets > 0 ? (
@@ -1540,7 +1540,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
           <div className="flex flex-wrap items-center gap-3">
             <div className="bg-white border border-teal-200 rounded-lg px-3.5 py-2 text-right">
               <div className="text-[10px] font-medium text-teal-700">إجمالي النقدي المنفصل</div>
-              <div className="text-lg font-bold font-mono-num text-teal-950">
+              <div className="text-lg font-bold font-mono-num text-teal-950 privacy-mask">
                 {formatPiasters(totals.totalCashBalance)}
               </div>
             </div>

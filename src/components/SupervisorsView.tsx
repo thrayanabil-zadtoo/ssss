@@ -20,6 +20,7 @@ import {
 import { api } from '../lib/api.ts';
 import { formatPiasters } from '../shared/money.ts';
 import {
+  FROZEN_STATS_PERMISSION_ITEMS,
   PERMISSIONS,
   ROLE_TEMPLATES,
   SECTION_ACCESS_CONFIG,
@@ -200,6 +201,35 @@ const SectionAccessMatrix: React.FC<SectionAccessMatrixProps> = ({
                     )}
                   </div>
                   <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">{section.description}</p>
+                  {section.id === 'frozen_stats' && (
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      {FROZEN_STATS_PERMISSION_ITEMS.map((item) => {
+                        const isItemAllowed = !allowedSet || allowedSet.has(item.key);
+                        const checked = perms.includes(item.key);
+                        return (
+                          <label
+                            key={item.key}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                              !isItemAllowed
+                                ? 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
+                                : checked
+                                ? 'border-cyan-300 bg-cyan-50 text-cyan-900 cursor-pointer'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={!isItemAllowed}
+                              onChange={() => handleTogglePerm(item.key)}
+                              className="w-3.5 h-3.5 accent-cyan-600 rounded"
+                            />
+                            <span>{item.shortLabel}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div

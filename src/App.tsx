@@ -7,6 +7,7 @@ import {
   CalendarDays,
   Coins,
   Eye,
+  EyeOff,
   FileSearch,
   FileText,
   Gauge,
@@ -16,6 +17,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  Moon,
   NotebookPen,
   Pencil,
   PiggyBank,
@@ -24,12 +26,16 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Snowflake,
+  Sun,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { AuditLogView, SettingsAndBackupView } from './components/AuditAndSettingsView.tsx';
 import { DashboardView, type NavTarget } from './components/DashboardView.tsx';
+import { FrozenFundsView } from './components/FrozenFundsView.tsx';
+import { FrozenStatsPanel } from './components/FrozenStatsPanel.tsx';
 import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
 import { IncomingView } from './components/IncomingView.tsx';
 import { InternalTransferModal } from './components/InternalTransferModal.tsx';
@@ -55,11 +61,20 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { api, setActiveWorkspaceId, setAuthToken } from './lib/api.ts';
 import { runDailyBackupIfDue } from './lib/autoDailyBackup.ts';
 import { auth, db } from './lib/firebase.ts';
+import {
+  applyPrivacyToDom,
+  applyThemeToDom,
+  loadPrivacyPref,
+  loadThemePref,
+  savePrivacyPref,
+  saveThemePref,
+  type AppTheme,
+} from './lib/uiPreferences.ts';
 import type { PrintableReportData } from './lib/exportUtils.ts';
 import { computeDirectionLimitReport } from './shared/limits.ts';
 import { formatPiasters, getCairoNow } from './shared/money.ts';
-import { ALL_PERMISSION_KEYS, type PermissionKey } from './shared/permissions.ts';
-import { userHasPermission } from './shared/permissions_client.ts';
+import { ALL_PERMISSION_KEYS, FROZEN_STATS_PERMISSION_KEYS, type PermissionKey } from './shared/permissions.ts';
+import { hasAnyFrozenStatsPermission, userHasPermission } from './shared/permissions_client.ts';
 import type {
   AppSettings,
   AuthUser,
@@ -117,6 +132,8 @@ const PAGE_ORDER: NavTarget['page'][] = [
   'savings',
   'wallets',
   'wallets_banks',
+  'frozen_funds',
+  'frozen_stats',
   'limits',
   'reconciliation',
   'reports',
@@ -128,10 +145,14 @@ const PAGE_ORDER: NavTarget['page'][] = [
 ];
 
 const VALID_PERM_SET = new Set<string>(ALL_PERMISSION_KEYS);
+const FROZEN_STATS_PERM_SET = new Set<string>(FROZEN_STATS_PERMISSION_KEYS);
 
 function isMagdyOnlyUser(u: AuthUser | null | undefined): boolean {
   if (!u || u.isSuperAdmin || u.isBranchOwner) return false;
-  return u.permissions.length > 0 && u.permissions.every((p) => p === 'view.magdy_statement');
+  if (!u.permissions.includes('view.magdy_statement')) return false;
+  return u.permissions.every(
+    (p) => p === 'view.magdy_statement' || FROZEN_STATS_PERM_SET.has(p)
+  );
 }
 
 function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
@@ -158,6 +179,10 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
       return userHasPermission(u, 'view.wallets');
     case 'wallets_banks':
       return userHasPermission(u, 'view.wallets_banks') || userHasPermission(u, 'fin.wallets_banks.manage');
+    case 'frozen_funds':
+      return userHasPermission(u, 'view.frozen_funds') || userHasPermission(u, 'fin.frozen_funds.manage');
+    case 'frozen_stats':
+      return !u.isSuperAdmin && hasAnyFrozenStatsPermission(u);
     case 'limits':
       return userHasPermission(u, 'view.incoming') || userHasPermission(u, 'view.outgoing');
     case 'reconciliation':
@@ -188,6 +213,13 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
 }
 
 function getDefaultNavForUser(u: AuthUser): NavTarget {
+  if (
+    !u.isSuperAdmin &&
+    !userHasPermission(u, 'view.dashboard') &&
+    userHasPermission(u, 'view.magdy_statement')
+  ) {
+    return { page: 'magdy_statement' };
+  }
   const firstVisible = PAGE_ORDER.find((page) => isPageVisibleForUser(u, page));
   return { page: firstVisible ?? 'dashboard' } as NavTarget;
 }
@@ -200,6 +232,32 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [nav, setNav] = useState<NavTarget>({ page: 'dashboard' });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [theme, setTheme] = useState<AppTheme>(() => loadThemePref(null));
+  const [privacyHidden, setPrivacyHidden] = useState<boolean>(() => loadPrivacyPref(null));
+
+  useEffect(() => {
+    const uidKey = user?.id ?? null;
+    const loadedTheme = loadThemePref(uidKey);
+    const loadedPrivacy = loadPrivacyPref(uidKey);
+    setTheme(loadedTheme);
+    setPrivacyHidden(loadedPrivacy);
+    applyThemeToDom(loadedTheme);
+    applyPrivacyToDom(loadedPrivacy);
+  }, [user?.id]);
+
+  const handleToggleTheme = () => {
+    const next: AppTheme = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    applyThemeToDom(next);
+    saveThemePref(next, user?.id ?? null);
+  };
+
+  const handleTogglePrivacy = () => {
+    const next = !privacyHidden;
+    setPrivacyHidden(next);
+    applyPrivacyToDom(next);
+    savePrivacyPref(next, user?.id ?? null);
+  };
 
   const [summary, setSummary] = useState<DashboardSummary>(EMPTY_SUMMARY);
   const [canViewProfitTotals, setCanViewProfitTotals] = useState(false);
@@ -787,6 +845,8 @@ export default function App() {
     { page: 'savings', label: 'صندوق التوفير', icon: PiggyBank, visible: isPageVisibleForUser(viewUser, 'savings') },
     { page: 'wallets', label: 'المحافظ والحسابات', icon: Wallet, visible: isPageVisibleForUser(viewUser, 'wallets') },
     { page: 'wallets_banks', label: 'المحافظ والبنوك', icon: Landmark, visible: isPageVisibleForUser(viewUser, 'wallets_banks') },
+    { page: 'frozen_funds', label: 'أموال مجمدة', icon: Snowflake, visible: isPageVisibleForUser(viewUser, 'frozen_funds') },
+    { page: 'frozen_stats', label: 'إحصائيات المجمدة', icon: Snowflake, visible: isPageVisibleForUser(viewUser, 'frozen_stats') },
     {
       page: 'limits',
       label: 'الحدود',
@@ -911,7 +971,31 @@ export default function App() {
             )}
           </nav>
 
-          <div className="p-4 border-t border-slate-200 space-y-3">
+          <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                className="px-2.5 py-2 text-[11px] font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                title={theme === 'dark' ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
+              >
+                {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+                <span>{theme === 'dark' ? 'نهاري' : 'ليلي'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleTogglePrivacy}
+                className={`px-2.5 py-2 text-[11px] font-semibold rounded-lg border flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  privacyHidden
+                    ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-500/40 dark:bg-indigo-950/60 dark:text-indigo-200'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+                title={privacyHidden ? 'إظهار المبالغ والأرقام' : 'إخفاء المبالغ والأرقام'}
+              >
+                {privacyHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                <span>{privacyHidden ? 'إظهار' : 'إخفاء'}</span>
+              </button>
+            </div>
             {!magdyOnly && (
               <button
                 type="button"
@@ -1016,7 +1100,29 @@ export default function App() {
                   </div>
                 )}
               </nav>
-              <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-slate-200 space-y-2.5 shrink-0">
+              <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleTheme}
+                    className="px-2.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+                    <span>{theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTogglePrivacy}
+                    className={`px-2.5 py-2 text-xs font-semibold rounded-lg border flex items-center justify-center gap-1.5 cursor-pointer ${
+                      privacyHidden
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-500/40 dark:bg-indigo-950/60 dark:text-indigo-200'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {privacyHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                    <span>{privacyHidden ? 'إظهار الأرقام' : 'إخفاء الأرقام'}</span>
+                  </button>
+                </div>
                 <button
                   onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
                   className={`w-full px-3 py-2 text-xs font-medium rounded-lg flex items-center justify-center gap-2 border ${
@@ -1081,7 +1187,29 @@ export default function App() {
               <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">{currentTitle}</h1>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleTogglePrivacy}
+                className={`p-2 text-xs font-medium rounded-lg border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                  privacyHidden
+                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-200 dark:border-indigo-500/40'
+                    : 'text-slate-600 bg-slate-100 hover:bg-slate-200 border-slate-200 dark:text-slate-300 dark:bg-slate-800 dark:border-slate-700'
+                }`}
+                title={privacyHidden ? 'إظهار الأرقام والمبالغ' : 'إخفاء الأرقام والمبالغ'}
+                aria-label={privacyHidden ? 'إظهار الأرقام والمبالغ' : 'إخفاء الأرقام والمبالغ'}
+              >
+                {privacyHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                className="p-2 text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-200 dark:text-slate-200 dark:bg-slate-800 dark:border-slate-700 rounded-lg flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                title={theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}
+                aria-label={theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}
+              >
+                {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+              </button>
               {!magdyOnly && (
                 <button
                   type="button"
@@ -1142,9 +1270,40 @@ export default function App() {
             </div>
           </header>
 
-          {(isPageVisibleForUser(viewUser, 'notebook') || isPageVisibleForUser(viewUser, 'wallets_banks')) && (
+          {(isPageVisibleForUser(viewUser, 'notebook') ||
+            isPageVisibleForUser(viewUser, 'wallets_banks') ||
+            isPageVisibleForUser(viewUser, 'frozen_funds') ||
+            isPageVisibleForUser(viewUser, 'frozen_stats')) && (
             <div className="bg-slate-50/90 border-b border-slate-200 px-4 sm:px-6 py-2 flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-semibold text-slate-600">تم تحديث:</span>
+              <span className="font-semibold text-slate-600">أقسام مستقلة:</span>
+              {isPageVisibleForUser(viewUser, 'frozen_funds') && (
+                <button
+                  type="button"
+                  onClick={() => navigateTo({ page: 'frozen_funds' })}
+                  className={`px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    nav.page === 'frozen_funds'
+                      ? 'bg-cyan-600 text-white border-cyan-600'
+                      : 'bg-white text-cyan-800 border-cyan-200 hover:bg-cyan-50'
+                  }`}
+                >
+                  <Snowflake className="w-3.5 h-3.5" />
+                  <span>قسم أموال مجمدة</span>
+                </button>
+              )}
+              {isPageVisibleForUser(viewUser, 'frozen_stats') && (
+                <button
+                  type="button"
+                  onClick={() => navigateTo({ page: 'frozen_stats' })}
+                  className={`px-2.5 py-1 rounded-lg border font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    nav.page === 'frozen_stats'
+                      ? 'bg-cyan-600 text-white border-cyan-600'
+                      : 'bg-white text-cyan-800 border-cyan-200 hover:bg-cyan-50'
+                  }`}
+                >
+                  <Snowflake className="w-3.5 h-3.5" />
+                  <span>إحصائيات المجمدة</span>
+                </button>
+              )}
               {isPageVisibleForUser(viewUser, 'notebook') && (
                 <button
                   type="button"
@@ -1176,7 +1335,7 @@ export default function App() {
             </div>
           )}
 
-          <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto space-y-5">
+          <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-6 max-w-[1440px] w-full mx-auto space-y-5">
             {/* Top Executive Header Bar */}
             {magdyOnly ? (
               <section
@@ -1265,7 +1424,7 @@ export default function App() {
                             : 'bg-amber-400/10 border-amber-300/30 text-emerald-300'
                         }`}
                       >
-                        {formatPiasters(summary.uncollectedProfitPiasters)}
+                        <span className="privacy-mask">{formatPiasters(summary.uncollectedProfitPiasters)}</span>
                       </button>
                     )}
 
@@ -1462,6 +1621,23 @@ export default function App() {
                   />
                 )}
 
+                {nav.page === 'frozen_funds' && (
+                  <FrozenFundsView
+                    key={`${viewUser.workspaceId}_${isPreviewing ? 'preview' : 'live'}`}
+                    user={viewUser}
+                    previewMode={isPreviewing}
+                    onPrintReport={handlePrintReport}
+                  />
+                )}
+
+                {nav.page === 'frozen_stats' && (
+                  <FrozenStatsPanel
+                    key={`fs_${viewUser.workspaceId}_${viewUser.id}_${isPreviewing ? 'preview' : 'live'}`}
+                    user={viewUser}
+                    standalone
+                  />
+                )}
+
                 {nav.page === 'limits' && (
                   <LimitsView
                     user={viewUser}
@@ -1564,6 +1740,63 @@ export default function App() {
             )}
           </main>
         </div>
+
+        {/* Fixed Mobile Bottom Navigation Bar (strictly permission-filtered) */}
+        {(() => {
+          const mobileShortcuts: {
+            page: NavTarget['page'];
+            label: string;
+            icon: React.ComponentType<{ className?: string }>;
+          }[] = [
+            { page: 'dashboard' as const, label: 'الرئيسية', icon: LayoutDashboard },
+            { page: 'incoming' as const, label: 'الوارد', icon: ArrowDownLeft },
+            { page: 'outgoing' as const, label: 'الصادر', icon: ArrowUpRight },
+            { page: 'frozen_funds' as const, label: 'المجمدة', icon: Snowflake },
+            { page: 'frozen_stats' as const, label: 'إحصائيات مجمدة', icon: Snowflake },
+            { page: 'wallets' as const, label: 'المحافظ', icon: Wallet },
+          ]
+            .filter((s) => isPageVisibleForUser(viewUser, s.page))
+            .slice(0, 5);
+          if (mobileShortcuts.length < 2) return null;
+          return (
+            <nav
+              aria-label="تنقل سريع"
+              className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)]"
+            >
+              <div
+                className={`grid items-center h-14 ${
+                  mobileShortcuts.length === 2
+                    ? 'grid-cols-2'
+                    : mobileShortcuts.length === 3
+                    ? 'grid-cols-3'
+                    : mobileShortcuts.length === 4
+                    ? 'grid-cols-4'
+                    : 'grid-cols-5'
+                }`}
+              >
+                {mobileShortcuts.map((item) => {
+                  const Icon = item.icon;
+                  const active = nav.page === item.page;
+                  return (
+                    <button
+                      key={item.page}
+                      type="button"
+                      onClick={() => navigateTo({ page: item.page } as NavTarget)}
+                      className={`h-full flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                        active
+                          ? 'text-indigo-700 dark:text-indigo-300 font-bold'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      <Icon className="w-[19px] h-[19px]" />
+                      <span className="text-[10px] leading-none whitespace-nowrap">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </nav>
+          );
+        })()}
       </div>
 
       {/* Transaction Modals */}

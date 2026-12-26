@@ -378,6 +378,38 @@
         "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
       },
       "required": ["id", "workspaceId", "name", "channel", "accountNumber", "unit", "dailyLimitPiasters", "monthlyLimitPiasters", "dailyRemainingPiasters", "monthlyRemainingPiasters", "trackingMode", "sortOrder", "updatedAtCairo", "createdAtCairo"]
+    },
+    "FrozenTransaction": {
+      "title": "FrozenTransaction",
+      "description": "Strictly isolated frozen-funds ledger entry (incoming with immediate 2% deduction, outgoing, internal cross-currency conversion transfer, and PayPal send/receive) never mixed with main accounting collections.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "integer" },
+        "txCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "kind": { "type": "string", "enum": ["incoming", "outgoing", "transfer"] },
+        "channel": { "type": "string", "enum": ["vodafone_cash", "orange_cash", "etisalat_cash", "instapay", "usdt", "paypal", "bank_account", "other"] },
+        "currency": { "type": "string", "enum": ["EGP", "USD", "USDT", "EUR"] },
+        "accountLabel": { "type": "string", "maxLength": 160 },
+        "partyName": { "type": "string", "maxLength": 160 },
+        "amountCents": { "type": "integer" },
+        "feePercentThousandths": { "type": "integer" },
+        "feeCents": { "type": "integer" },
+        "netAmountCents": { "type": "integer" },
+        "toChannel": { "type": ["string", "null"], "enum": ["vodafone_cash", "orange_cash", "etisalat_cash", "instapay", "usdt", "paypal", "bank_account", "other", null] },
+        "toCurrency": { "type": ["string", "null"], "enum": ["EGP", "USD", "USDT", "EUR", null] },
+        "toAccountLabel": { "type": "string", "maxLength": 160 },
+        "toAmountCents": { "type": ["integer", "null"] },
+        "exchangeRateText": { "type": "string", "maxLength": 120 },
+        "txDateCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "referenceNumber": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdByUserId": { "type": "integer" },
+        "createdByUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdAtMs": { "type": "integer" }
+      },
+      "required": ["id", "workspaceId", "txCode", "kind", "channel", "currency", "accountLabel", "partyName", "amountCents", "feePercentThousandths", "feeCents", "netAmountCents", "toChannel", "toCurrency", "toAccountLabel", "toAmountCents", "exchangeRateText", "txDateCairo", "referenceNumber", "notes", "createdByUserId", "createdByUsername", "createdAtCairo", "createdAtMs"]
     }
   },
   "firestore": {
@@ -412,6 +444,10 @@
     "/workspaces/{wsDocId}/walletBankLimits/{cardId}": {
       "schema": { "$ref": "#/entities/WalletBankLimit" },
       "description": "Workspace tracked daily and monthly remaining limit cards for wallets, InstaPay, USDT, and banks."
+    },
+    "/workspaces/{wsDocId}/frozenTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/FrozenTransaction" },
+      "description": "Strictly isolated frozen-funds transactions including incoming (2% fee), outgoing, internal cross-currency conversion transfers, and PayPal send/receive."
     },
     "/workspaces/{wsDocId}/recipients/{recipientDocId}": {
       "schema": { "$ref": "#/entities/Recipient" },

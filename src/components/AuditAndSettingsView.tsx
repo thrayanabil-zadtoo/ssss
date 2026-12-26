@@ -24,6 +24,7 @@ import {
   type StoredDailyBackupRecord,
 } from '../lib/autoDailyBackup.ts';
 import { downloadJsonFile } from '../lib/exportUtils.ts';
+import { recordExternalBackupDownload } from '../lib/uiPreferences.ts';
 import { formatPercentFromThousandths, getCairoNow, parsePercentToThousandths } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import type {
@@ -318,6 +319,7 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
     try {
       const res = await api.exportBackup();
       downloadJsonFile(res.backup, `tahweelat_backup_${res.backup.exportedAtCairo.replace(/[: ]/g, '-')}.json`);
+      recordExternalBackupDownload(effectiveWorkspaceId);
       setNotice('تم تصدير النسخة الاحتياطية الكاملة بنجاح مع رمز التحقق SHA-256');
     } catch (err: any) {
       setError(err.message);
@@ -414,6 +416,7 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
       storedDaily.backup,
       `tahweelat_daily_${storedDaily.cairoDate}_${storedDaily.exportedAtCairo.replace(/[: ]/g, '-')}.json`
     );
+    recordExternalBackupDownload(effectiveWorkspaceId);
     setNotice('تم تحميل النسخة الاحتياطية اليومية المحفوظة إلى جهازك.');
   };
 

@@ -1,9 +1,19 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   html {
     font-family: 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
     direction: rtl;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  html.dark body {
+    background-color: #020617;
+    color: #f1f5f9;
   }
 
   h1, h2, h3, .font-display {
@@ -20,6 +30,203 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  /* Privacy mode: softly blurs marked monetary amounts across screens without altering values */
+  html.privacy-hidden .privacy-mask {
+    filter: blur(7px);
+    user-select: none;
+    transition: filter 160ms ease;
+  }
+  .privacy-mask {
+    transition: filter 160ms ease;
+  }
+
+  /* Harmonious dark-mode neutral surfaces & form controls without inverting colored CTAs */
+  html.dark input,
+  html.dark select,
+  html.dark textarea {
+    background-color: #0f172a;
+    color: #f1f5f9;
+    border-color: #334155;
+  }
+  html.dark input::placeholder,
+  html.dark textarea::placeholder {
+    color: #64748b;
+  }
+  html.dark table thead {
+    background-color: #0f172a;
+    color: #cbd5e1;
+  }
+  html.dark table tbody tr {
+    border-color: #1e293b;
+  }
+  html.dark table tbody tr:hover {
+    background-color: rgba(30, 41, 59, 0.55);
+  }
+}
+
+/* Balanced dark theme surface adapters for existing light-slate utility surfaces */
+html.dark .bg-white {
+  background-color: #0f172a;
+}
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-50\/80,
+html.dark .bg-slate-50\/90,
+html.dark .bg-slate-50\/60,
+html.dark .bg-slate-50\/50 {
+  background-color: #0b1220;
+}
+html.dark .bg-slate-100,
+html.dark .bg-slate-100\/70,
+html.dark .bg-slate-100\/80 {
+  background-color: #1e293b;
+}
+html.dark .text-slate-900,
+html.dark .text-slate-800 {
+  color: #f1f5f9;
+}
+html.dark .text-slate-700 {
+  color: #cbd5e1;
+}
+html.dark .text-slate-600 {
+  color: #94a3b8;
+}
+html.dark .text-slate-500 {
+  color: #94a3b8;
+}
+html.dark .border-slate-100,
+html.dark .border-slate-200,
+html.dark .border-slate-200\/80,
+html.dark .border-slate-300 {
+  border-color: #1e293b;
+}
+html.dark .divide-slate-100 > :not(:first-child),
+html.dark .divide-slate-200 > :not(:first-child) {
+  border-color: #1e293b;
+}
+html.dark .hover\:bg-slate-50:hover,
+html.dark .hover\:bg-slate-50\/60:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-slate-200:hover {
+  background-color: #1e293b;
+}
+html.dark .bg-emerald-50,
+html.dark .bg-emerald-50\/50,
+html.dark .bg-emerald-50\/70 {
+  background-color: rgba(6, 78, 59, 0.32);
+}
+html.dark .bg-rose-50,
+html.dark .bg-rose-50\/50,
+html.dark .bg-rose-50\/70 {
+  background-color: rgba(136, 19, 55, 0.32);
+}
+html.dark .bg-indigo-50,
+html.dark .bg-indigo-50\/50,
+html.dark .bg-indigo-50\/70,
+html.dark .bg-indigo-50\/80 {
+  background-color: rgba(49, 46, 129, 0.32);
+}
+html.dark .bg-amber-50,
+html.dark .bg-amber-50\/60,
+html.dark .bg-amber-50\/70 {
+  background-color: rgba(120, 53, 15, 0.32);
+}
+html.dark .bg-sky-50,
+html.dark .bg-sky-50\/70 {
+  background-color: rgba(12, 74, 110, 0.34);
+}
+html.dark .bg-teal-100 {
+  background-color: rgba(17, 94, 89, 0.42);
+}
+html.dark .bg-violet-100 {
+  background-color: rgba(76, 29, 149, 0.42);
+}
+html.dark .bg-purple-50,
+html.dark .bg-purple-50\/70 {
+  background-color: rgba(88, 28, 135, 0.32);
+}
+html.dark .text-teal-950,
+html.dark .text-teal-900,
+html.dark .text-teal-800\/80 {
+  color: #99f6e4;
+}
+html.dark .text-violet-950,
+html.dark .text-violet-900,
+html.dark .text-violet-800\/80 {
+  color: #ddd6fe;
+}
+html.dark .text-emerald-950,
+html.dark .text-emerald-900,
+html.dark .text-emerald-800,
+html.dark .text-emerald-700 {
+  color: #6ee7b7;
+}
+html.dark .text-rose-950,
+html.dark .text-rose-900,
+html.dark .text-rose-800,
+html.dark .text-rose-700 {
+  color: #fda4af;
+}
+html.dark .text-indigo-950,
+html.dark .text-indigo-900,
+html.dark .text-indigo-800,
+html.dark .text-indigo-700 {
+  color: #c7d2fe;
+}
+html.dark .text-amber-950,
+html.dark .text-amber-900,
+html.dark .text-amber-800,
+html.dark .text-amber-700 {
+  color: #fcd34d;
+}
+html.dark .text-sky-950,
+html.dark .text-sky-900,
+html.dark .text-sky-800,
+html.dark .text-sky-700 {
+  color: #7dd3fc;
+}
+html.dark .text-purple-950,
+html.dark .text-purple-900,
+html.dark .text-purple-800,
+html.dark .text-purple-700 {
+  color: #d8b4fe;
+}
+html.dark .border-emerald-200,
+html.dark .border-emerald-300 {
+  border-color: rgba(16, 185, 129, 0.35);
+}
+html.dark .border-rose-200,
+html.dark .border-rose-300 {
+  border-color: rgba(244, 63, 94, 0.35);
+}
+html.dark .border-indigo-200,
+html.dark .border-indigo-300 {
+  border-color: rgba(99, 102, 241, 0.35);
+}
+html.dark .border-amber-200,
+html.dark .border-amber-300 {
+  border-color: rgba(245, 158, 11, 0.35);
+}
+html.dark .border-sky-200,
+html.dark .border-sky-300 {
+  border-color: rgba(14, 165, 233, 0.35);
+}
+html.dark .border-teal-300 {
+  border-color: rgba(20, 184, 166, 0.4);
+}
+html.dark .border-violet-300 {
+  border-color: rgba(139, 92, 246, 0.4);
+}
+html.dark .border-purple-200,
+html.dark .border-purple-200\/70,
+html.dark .border-purple-300 {
+  border-color: rgba(168, 85, 247, 0.35);
+}
+/* Ensure active dark slate buttons remain distinguishable in dark mode */
+html.dark .bg-slate-900.text-white {
+  background-color: #334155;
+  color: #ffffff;
 }
 
 @media print {
@@ -53,6 +260,9 @@
     color: #0f172a !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+  .privacy-mask {
+    filter: none !important;
   }
 }
 
@@ -106,4 +316,3 @@
 .animate-confetti-float {
   animation: savings-confetti-float 2400ms ease-out both;
 }
-

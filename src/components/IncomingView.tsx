@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Clock, Download, Plus, Printer, Search } from 'lucide-react';
+import { Clock, Download, Plus, Printer, Search, Share2 } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
 import { isInternalTransfer } from '../shared/internalTransfer.ts';
 import { isLimitChannel, resolveTxLimitWalletNumber } from '../shared/limits.ts';
@@ -14,6 +14,9 @@ import {
   type TransferChannel,
   type WalletRecord,
 } from '../shared/types.ts';
+import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
+import { QuickDateFilterBar } from './QuickDateFilterBar.tsx';
+import { ShareReceiptModal } from './ShareReceiptModal.tsx';
 import { IncomingDetailModal } from './TransactionModals.tsx';
 
 interface IncomingViewProps {
@@ -49,6 +52,7 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
   const [page, setPage] = useState(1);
   const [selectedTx, setSelectedTx] = useState<IncomingTransaction | null>(null);
   const [selectedTxMode, setSelectedTxMode] = useState<'view' | 'editLimitWallet'>('view');
+  const [receiptTx, setReceiptTx] = useState<IncomingTransaction | null>(null);
 
   const walletsById = useMemo(() => {
     const m = new Map<number, WalletRecord>();
@@ -162,15 +166,15 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">إجمالي الوارد (الفلتر الحالي)</div>
-          <div className="text-xl font-bold text-emerald-700 font-mono-num mt-1">{formatPiasters(filteredApprovedAmount)}</div>
+          <div className="text-xl font-bold text-emerald-700 font-mono-num mt-1 privacy-mask">{formatPiasters(filteredApprovedAmount)}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">إجمالي الوارد منذ بداية العمل</div>
-          <div className="text-xl font-bold text-slate-900 font-mono-num mt-1">{formatPiasters(totalAllTimeIncoming)}</div>
+          <div className="text-xl font-bold text-slate-900 font-mono-num mt-1 privacy-mask">{formatPiasters(totalAllTimeIncoming)}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">إجمالي أرباح الوارد (الفلتر الحالي)</div>
-          <div className="text-xl font-bold text-indigo-700 font-mono-num mt-1">{formatPiasters(filteredApprovedProfit)}</div>
+          <div className="text-xl font-bold text-indigo-700 font-mono-num mt-1 privacy-mask">{formatPiasters(filteredApprovedProfit)}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">عدد عمليات الاستلام</div>
@@ -273,7 +277,19 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5 pt-2 border-t border-slate-100">
+        <div className="pt-2 border-t border-slate-100">
+          <QuickDateFilterBar
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            onSelectRange={(from, to) => {
+              setDateFrom(from);
+              setDateTo(to);
+              setPage(1);
+            }}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
           <input
             type="date"
             value={dateFrom}
@@ -388,12 +404,13 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                 <th className="text-right font-medium px-3 py-3">عمولة البنك</th>
                 <th className="text-right font-medium px-3 py-3">الحالة</th>
                 <th className="text-right font-medium px-3 py-3">المسجل</th>
+                <th className="text-center font-medium px-2 py-3">إيصال</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {pagedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="px-4 py-12 text-center text-slate-500">
+                  <td colSpan={13} className="px-4 py-12 text-center text-slate-500">
                     لا توجد عمليات وارد مطابقة للبحث الحالي.
                   </td>
                 </tr>
@@ -430,11 +447,16 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                       <div>{t.senderName || '—'}</div>
                       {t.senderPhone && <div className="text-xs text-slate-500 font-mono-num">{t.senderPhone}</div>}
                     </td>
-                    <td className={`px-3 py-3 font-mono-num font-bold whitespace-nowrap ${t.amountPiasters < 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                    <td className={`px-3 py-3 font-mono-num font-bold whitespace-nowrap privacy-mask ${t.amountPiasters < 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
                       {formatPiasters(t.amountPiasters)}
                     </td>
                     <td className="px-3 py-3 text-xs text-slate-700">
-                      <div>{CHANNEL_LABELS[t.channel]}</div>
+                      <div className="flex items-center gap-1.5">
+                        {isLimitChannel(t.channel) && <ChannelBrandIcon channel={t.channel} size="xs" />}
+                        <span className={t.channel === 'vodafone_cash' ? 'font-semibold text-rose-700' : t.channel === 'instapay' ? 'font-semibold text-violet-700' : ''}>
+                          {CHANNEL_LABELS[t.channel]}
+                        </span>
+                      </div>
                       <div className="text-slate-500">{t.walletName}</div>
                       {resolvedWallet.source !== 'none' ? (
                         <div dir="ltr" className="text-[11px] text-slate-500 font-mono-num inline-block mt-0.5">
@@ -463,10 +485,10 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                         ? formatPiasters(t.profitFixedPiasters)
                         : '0'}
                     </td>
-                    <td className={`px-3 py-3 font-mono-num font-bold whitespace-nowrap ${t.profitPiasters < 0 ? 'text-amber-700' : 'text-indigo-700'}`}>
+                    <td className={`px-3 py-3 font-mono-num font-bold whitespace-nowrap privacy-mask ${t.profitPiasters < 0 ? 'text-amber-700' : 'text-indigo-700'}`}>
                       {formatPiasters(t.profitPiasters)}
                     </td>
-                    <td className="px-3 py-3 font-mono-num text-xs text-amber-700 whitespace-nowrap">
+                    <td className="px-3 py-3 font-mono-num text-xs text-amber-700 whitespace-nowrap privacy-mask">
                       {Number(t.bankFeePiasters || 0) !== 0 ? formatPiasters(Number(t.bankFeePiasters || 0)) : '—'}
                     </td>
                     <td className="px-3 py-3 text-xs whitespace-nowrap">
@@ -479,6 +501,20 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                       )}
                     </td>
                     <td className="px-3 py-3 text-xs text-slate-600">{t.createdByUsername}</td>
+                    <td className="px-2 py-3 text-center">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setReceiptTx(t);
+                        }}
+                        title="مشاركة إيصال العملية"
+                        aria-label={`مشاركة إيصال ${t.txCode}`}
+                        className="p-1.5 text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg cursor-pointer transition-colors"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
                   </tr>
                   );
                 })
@@ -489,11 +525,11 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                 <td colSpan={3} className="px-3 py-3 text-slate-800">
                   الإجمالي للنتائج الظاهرة ({filtered.length} عملية)
                 </td>
-                <td className="px-3 py-3 font-mono-num text-emerald-700">{formatPiasters(filteredApprovedAmount)}</td>
+                <td className="px-3 py-3 font-mono-num text-emerald-700 privacy-mask">{formatPiasters(filteredApprovedAmount)}</td>
                 <td colSpan={4} />
-                <td className="px-3 py-3 font-mono-num text-indigo-700">{formatPiasters(filteredApprovedProfit)}</td>
-                <td className="px-3 py-3 font-mono-num text-amber-700">{formatPiasters(filteredApprovedBankFees)}</td>
-                <td colSpan={2} />
+                <td className="px-3 py-3 font-mono-num text-indigo-700 privacy-mask">{formatPiasters(filteredApprovedProfit)}</td>
+                <td className="px-3 py-3 font-mono-num text-amber-700 privacy-mask">{formatPiasters(filteredApprovedBankFees)}</td>
+                <td colSpan={3} />
               </tr>
             </tfoot>
           </table>
@@ -538,6 +574,12 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
             setSelectedTxMode('view');
           }}
           onUpdated={onRefresh}
+        />
+      )}
+      {receiptTx && (
+        <ShareReceiptModal
+          payload={{ kind: 'incoming', tx: receiptTx }}
+          onClose={() => setReceiptTx(null)}
         />
       )}
     </div>

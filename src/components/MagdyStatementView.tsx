@@ -33,6 +33,8 @@ import {
   type WalletRecord,
 } from '../shared/types.ts';
 import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
+import { CopyButton } from './CopyButton.tsx';
+import { QuickDateFilterBar } from './QuickDateFilterBar.tsx';
 
 interface MagdyStatementViewProps {
   user: AuthUser;
@@ -829,6 +831,16 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
           })}
         </div>
 
+        {/* Quick Date Filters */}
+        <QuickDateFilterBar
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onSelectRange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+        />
+
         {/* Filters */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           <div className="relative lg:col-span-2">
@@ -923,7 +935,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                 </div>
                 <div className="text-left">
                   <div className="text-[11px] font-medium text-emerald-800">إجمالي الوارد</div>
-                  <div className="text-2xl sm:text-3xl font-extrabold font-mono-num text-emerald-900">
+                  <div className="text-2xl sm:text-3xl font-extrabold font-mono-num text-emerald-900 privacy-mask">
                     {formatPiasters(stats.totalIncomingPiasters)}
                   </div>
                 </div>
@@ -934,7 +946,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                   الربح من الوارد (3%)
                 </div>
                 <div
-                  className={`text-lg sm:text-xl font-extrabold font-mono-num ${
+                  className={`text-lg sm:text-xl font-extrabold font-mono-num privacy-mask ${
                     stats.profit3PercentPiasters < 0 ? 'text-amber-700' : 'text-emerald-900'
                   }`}
                 >
@@ -1010,14 +1022,18 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                             <span>{tx.txDateCairo}</span>
                             {(tx.limitWalletNumber || tx.walletName) && (
                               <span className="inline-flex items-center gap-1 text-slate-600">
-                                <Wallet className="w-3 h-3" />
+                                {(tx.channel === 'vodafone_cash' || tx.channel === 'instapay') ? (
+                                  <ChannelBrandIcon channel={tx.channel} size="xs" />
+                                ) : (
+                                  <Wallet className="w-3 h-3" />
+                                )}
                                 <span dir="ltr">{tx.limitWalletNumber || tx.walletName}</span>
                               </span>
                             )}
                           </div>
                         </div>
                         <div
-                          className={`font-mono-num font-extrabold text-sm shrink-0 ${
+                          className={`font-mono-num font-extrabold text-sm shrink-0 privacy-mask ${
                             tx.amountPiasters < 0 ? 'text-amber-700' : 'text-emerald-700'
                           }`}
                         >
@@ -1050,7 +1066,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                 </div>
                 <div className="text-left">
                   <div className="text-[11px] font-medium text-rose-800">إجمالي الصادر</div>
-                  <div className="text-2xl sm:text-3xl font-extrabold font-mono-num text-rose-900">
+                  <div className="text-2xl sm:text-3xl font-extrabold font-mono-num text-rose-900 privacy-mask">
                     {formatPiasters(stats.totalOutgoingPiasters)}
                   </div>
                 </div>
@@ -1169,14 +1185,18 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                               <span>{tx.txDateCairo}</span>
                               {(tx.limitWalletNumber || tx.walletName) && (
                                 <span className="inline-flex items-center gap-1 text-slate-600">
-                                  <Wallet className="w-3 h-3" />
+                                  {(tx.channel === 'vodafone_cash' || tx.channel === 'instapay') ? (
+                                    <ChannelBrandIcon channel={tx.channel} size="xs" />
+                                  ) : (
+                                    <Wallet className="w-3 h-3" />
+                                  )}
                                   <span dir="ltr">{tx.limitWalletNumber || tx.walletName}</span>
                                 </span>
                               )}
                             </div>
                           </div>
                           <div
-                            className={`font-mono-num font-extrabold text-sm shrink-0 ${
+                            className={`font-mono-num font-extrabold text-sm shrink-0 privacy-mask ${
                               tx.amountPiasters < 0 ? 'text-amber-700' : 'text-rose-700'
                             }`}
                           >
@@ -1204,7 +1224,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
               </div>
             </div>
             <div
-              className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
+              className={`text-2xl sm:text-3xl font-extrabold font-mono-num privacy-mask ${
                 stats.differencePiasters < 0 ? 'text-rose-300' : 'text-emerald-300'
               }`}
             >
@@ -1226,14 +1246,20 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                   </div>
                 </div>
               </div>
-              <div
-                className={`text-lg sm:text-2xl font-extrabold font-mono-num text-center pt-1 ${
-                  stats.vodafoneCash.availablePiasters < 0 ? 'text-rose-700' : 'text-red-800'
-                }`}
-              >
-                {formatPiasters(stats.vodafoneCash.availablePiasters)}
+              <div className="flex items-center justify-center gap-1.5 pt-1">
+                <div
+                  className={`text-lg sm:text-2xl font-extrabold font-mono-num text-center privacy-mask ${
+                    stats.vodafoneCash.availablePiasters < 0 ? 'text-rose-700' : 'text-red-800'
+                  }`}
+                >
+                  {formatPiasters(stats.vodafoneCash.availablePiasters)}
+                </div>
+                <CopyButton
+                  value={formatPiasters(stats.vodafoneCash.availablePiasters)}
+                  title="نسخ المتوفر فودافون كاش"
+                />
               </div>
-              <div className="pt-1.5 border-t border-red-200/70 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[10px] font-mono-num text-slate-600">
+              <div className="pt-1.5 border-t border-red-200/70 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[10px] font-mono-num text-slate-600 privacy-mask">
                 <span>وارد: {formatPiasters(stats.vodafoneCash.incomingPiasters)}</span>
                 <span>·</span>
                 <span>صادر: {formatPiasters(stats.vodafoneCash.outgoingPiasters)}</span>
@@ -1261,12 +1287,18 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                   </div>
                 </div>
               </div>
-              <div
-                className={`text-lg sm:text-2xl font-extrabold font-mono-num text-center pt-1 ${
-                  stats.instapay.availablePiasters < 0 ? 'text-rose-700' : 'text-purple-900'
-                }`}
-              >
-                {formatPiasters(stats.instapay.availablePiasters)}
+              <div className="flex items-center justify-center gap-1.5 pt-1">
+                <div
+                  className={`text-lg sm:text-2xl font-extrabold font-mono-num text-center privacy-mask ${
+                    stats.instapay.availablePiasters < 0 ? 'text-rose-700' : 'text-purple-900'
+                  }`}
+                >
+                  {formatPiasters(stats.instapay.availablePiasters)}
+                </div>
+                <CopyButton
+                  value={formatPiasters(stats.instapay.availablePiasters)}
+                  title="نسخ المتوفر إنستاباي"
+                />
               </div>
               <div className="pt-1.5 border-t border-purple-200/70 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[10px] font-mono-num text-slate-600">
                 <span>وارد: {formatPiasters(stats.instapay.incomingPiasters)}</span>
@@ -1303,12 +1335,19 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                   بعد خصم الربح (3%): {formatPiasters(stats.profit3PercentPiasters)} · وعمولات البنك: {formatPiasters(stats.totalBankFeesPiasters)}
                 </div>
               </div>
-              <div
-                className={`text-2xl sm:text-3xl font-extrabold font-mono-num ${
-                  stats.remainingAfterProfitPiasters < 0 ? 'text-rose-700' : 'text-indigo-900'
-                }`}
-              >
-                {formatPiasters(stats.remainingAfterProfitPiasters)}
+              <div className="flex items-center gap-2">
+                <div
+                  className={`text-2xl sm:text-3xl font-extrabold font-mono-num privacy-mask ${
+                    stats.remainingAfterProfitPiasters < 0 ? 'text-rose-700' : 'text-indigo-900'
+                  }`}
+                >
+                  {formatPiasters(stats.remainingAfterProfitPiasters)}
+                </div>
+                <CopyButton
+                  value={formatPiasters(stats.remainingAfterProfitPiasters)}
+                  title="نسخ المتبقي النهائي"
+                  size="sm"
+                />
               </div>
             </div>
             <div className="pt-2 border-t border-indigo-200/80 text-center space-y-1">
