@@ -838,6 +838,7 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                 value={referenceNumber}
                 onChange={setReferenceNumber}
                 options={referenceOptions}
+                preferredChannel={channel}
                 label="الرقم المرجعي (اختر محفظتك أو يدوي)"
               />
 
@@ -2037,6 +2038,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                 value={referenceNumber}
                 onChange={setReferenceNumber}
                 options={referenceOptions}
+                preferredChannel={channel}
                 label="الرقم المرجعي (اختر محفظتك أو يدوي)"
               />
 

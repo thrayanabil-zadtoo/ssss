@@ -117,7 +117,7 @@ async function readDocFromServerWithRetry<T = DocumentData>(
   let lastErr: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
-      return await getDocFromServer(ref);
+      return await getDoc(ref);
     } catch (err) {
       lastErr = err;
       if (i + 1 < attempts && isFirestoreUnavailableError(err)) {
@@ -1472,9 +1472,7 @@ async function fetchRawAdjustments(workspaceId: number): Promise<ReconciliationA
 async function fetchRawRecipients(workspaceId: number): Promise<any[]> {
   const path = `workspaces/${wsDocId(workspaceId)}/recipients`;
   try {
-    const q = query(collection(db, path), orderBy('id', 'desc'), limit(300));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data());
+    return await fetchAllDocsByIdDesc(path, 500);
   } catch (err) {
     throwWrapped(err, OperationType.LIST, path);
   }
@@ -6287,6 +6285,7 @@ export const firestoreApi = {
     }
     assertPerm(actor, ['admin.backups']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
+    const wsKey = wsDocId(wsId);
     const [
       settings,
       wallets,
@@ -6297,7 +6296,8 @@ export const firestoreApi = {
       reconciliationAdjustments,
       savingsBoxes,
       savingsMovements,
-      auditRes,
+      walletBankLimitsSnap,
+      auditLogs,
     ] = await Promise.all([
       fetchGlobalSettings(),
       fetchRawWallets(wsId),
@@ -6308,8 +6308,15 @@ export const firestoreApi = {
       fetchRawAdjustments(wsId),
       fetchRawSavingsBoxes(wsId),
       fetchRawSavingsMovements(wsId),
-      firestoreApi.listAuditLogs(wsId),
+      getDocs(collection(db, 'workspaces', wsKey, 'walletBankLimits')),
+      fetchAllDocsByIdDesc(`workspaces/${wsKey}/auditLogs`, 500, 40),
     ]);
+
+    const walletBankLimits = walletBankLimitsSnap.docs.map((d) => ({
+      ...d.data(),
+      id: String((d.data() as any)?.id || d.id),
+      workspaceId: Number((d.data() as any)?.workspaceId || wsId),
+    }));
 
     const data = {
       workspaceId: wsId,
@@ -6322,7 +6329,8 @@ export const firestoreApi = {
       reconciliationAdjustments,
       savingsBoxes,
       savingsMovements,
-      auditLogs: auditRes.logs,
+      walletBankLimits,
+      auditLogs,
     };
 
     const json = JSON.stringify(data);
@@ -6338,12 +6346,12 @@ export const firestoreApi = {
       username: actor.username,
       actionType: 'backup.export',
       targetType: 'system',
-      targetRef: wsDocId(wsId),
+      targetRef: wsKey,
     });
 
     return {
       backup: {
-        version: '2.0-firestore',
+        version: '2.1-firestore',
         exportedAtCairo: getCairoNow().cairoDisplay,
         checksumSha256: checksum,
         data,
@@ -6357,7 +6365,7 @@ export const firestoreApi = {
       throw new BusinessError('اختبار الاستعادة متاح للإدارة الرئيسية فقط', 403);
     }
     assertPerm(actor, ['admin.backups']);
-    if (!backup || typeof backup !== 'object' || !backup.data) {
+    if (!backup || typeof backup !== 'object' || !backup.data || typeof backup.data !== 'object') {
       throw new BusinessError('ملف النسخة الاحتياطية غير صالح');
     }
     const json = JSON.stringify(backup.data);
@@ -6367,7 +6375,11 @@ export const firestoreApi = {
       .join('');
     const checksumMatch = actualChecksum === backup.checksumSha256;
     const d = backup.data;
-    const counts = {
+    const structureValid =
+      Array.isArray(d.wallets) &&
+      Array.isArray(d.incomingTransactions) &&
+      Array.isArray(d.outgoingTransactions);
+    const counts: Record<string, number> = {
       wallets: Array.isArray(d.wallets) ? d.wallets.length : 0,
       recipients: Array.isArray(d.recipients) ? d.recipients.length : 0,
       incomingTransactions: Array.isArray(d.incomingTransactions) ? d.incomingTransactions.length : 0,
@@ -6376,8 +6388,9 @@ export const firestoreApi = {
       reconciliationAdjustments: Array.isArray(d.reconciliationAdjustments) ? d.reconciliationAdjustments.length : 0,
       savingsBoxes: Array.isArray(d.savingsBoxes) ? d.savingsBoxes.length : 0,
       savingsMovements: Array.isArray(d.savingsMovements) ? d.savingsMovements.length : 0,
+      ...(Array.isArray(d.walletBankLimits) ? { walletBankLimits: d.walletBankLimits.length } : {}),
     };
-    return { valid: checksumMatch, checksumMatch, counts };
+    return { valid: checksumMatch && structureValid, checksumMatch, counts };
   },
 
   async restoreBackup(
@@ -6393,54 +6406,68 @@ export const firestoreApi = {
     if (!check.checksumMatch) {
       throw new BusinessError('فشل التحقق من سلامة النسخة الاحتياطية (Checksum mismatch)');
     }
+    if (!check.valid) {
+      throw new BusinessError('هيكل ملف النسخة الاحتياطية ناقص أو غير صالح');
+    }
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const wsKey = wsDocId(wsId);
     const d = backup.data;
 
-    const subCols = [
-      'wallets',
-      'recipients',
-      'incomingTransactions',
-      'outgoingTransactions',
-      'profitCollections',
-      'savingsBoxes',
-      'savingsMovements',
-      'reconciliationAdjustments',
-      'auditLogs',
-    ] as const;
+    // Safe restore: write/overwrite every backup document FIRST in 400-doc chunks,
+    // and only delete orphaned documents AFTER all writes succeed.
+    // Never wipe auditLogs history (append-only protection).
+    const syncCollectionSafe = async (sub: string, items: any[], keyField = 'id') => {
+      const targetIds = new Set<string>();
+      const validItems = Array.isArray(items)
+        ? items.filter((item) => item && typeof item === 'object' && item[keyField] !== undefined && item[keyField] !== null && String(item[keyField]).trim() !== '')
+        : [];
 
-    // Clear existing docs in workspace subcollections
-    for (const sub of subCols) {
-      const snap = await getDocs(collection(db, 'workspaces', wsKey, sub));
-      if (!snap.empty) {
+      // 1) Write / overwrite all backup docs in chunks <= 400 (Firestore batch limit is 500)
+      for (let i = 0; i < validItems.length; i += 400) {
         const batch = writeBatch(db);
-        snap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+        for (const item of validItems.slice(i, i + 400)) {
+          const docId = String(item[keyField]);
+          targetIds.add(docId);
+          batch.set(doc(db, 'workspaces', wsKey, sub, docId), { ...item, workspaceId: wsId });
+        }
         await batch.commit();
       }
-    }
 
-    const writeCollectionDocs = async (sub: string, items: any[], keyField = 'id') => {
-      if (!Array.isArray(items) || items.length === 0) return;
-      for (let i = 0; i < items.length; i += 400) {
+      // 2) Delete only orphaned docs not present in backup, also in chunks <= 400
+      const existingSnap = await getDocs(collection(db, 'workspaces', wsKey, sub));
+      const orphans = existingSnap.docs.filter((docSnap) => !targetIds.has(docSnap.id));
+      for (let i = 0; i < orphans.length; i += 400) {
         const batch = writeBatch(db);
-        for (const item of items.slice(i, i + 400)) {
-          const docId = String(item[keyField]);
-          batch.set(doc(db, 'workspaces', wsKey, sub, docId), { ...item, workspaceId: wsId });
+        for (const orphanDoc of orphans.slice(i, i + 400)) {
+          batch.delete(orphanDoc.ref);
         }
         await batch.commit();
       }
     };
 
-    await writeCollectionDocs('wallets', d.wallets || []);
-    await writeCollectionDocs('recipients', d.recipients || []);
-    await writeCollectionDocs('incomingTransactions', d.incomingTransactions || []);
-    await writeCollectionDocs('outgoingTransactions', d.outgoingTransactions || []);
-    await writeCollectionDocs('profitCollections', d.profitCollections || []);
-    await writeCollectionDocs('savingsBoxes', d.savingsBoxes || []);
-    await writeCollectionDocs('savingsMovements', d.savingsMovements || []);
-    await writeCollectionDocs('reconciliationAdjustments', d.reconciliationAdjustments || []);
+    await syncCollectionSafe('wallets', d.wallets || []);
+    await syncCollectionSafe('recipients', d.recipients || []);
+    await syncCollectionSafe('incomingTransactions', d.incomingTransactions || []);
+    await syncCollectionSafe('outgoingTransactions', d.outgoingTransactions || []);
+    await syncCollectionSafe('profitCollections', d.profitCollections || []);
+    await syncCollectionSafe('savingsBoxes', d.savingsBoxes || []);
+    await syncCollectionSafe('savingsMovements', d.savingsMovements || []);
+    await syncCollectionSafe('reconciliationAdjustments', d.reconciliationAdjustments || []);
 
-    const maxId = (arr: any[]) => (Array.isArray(arr) ? arr.reduce((m, x) => Math.max(m, Number(x.id || 0)), 0) : 0);
+    // Backward-compatible: only sync walletBankLimits if the backup actually contains it
+    if (Array.isArray(d.walletBankLimits)) {
+      await syncCollectionSafe('walletBankLimits', d.walletBankLimits, 'id');
+    }
+
+    // Never wipe existing audit logs; compute safe nextAuditLogId across existing + backup entries
+    const maxId = (arr: any[]) => (Array.isArray(arr) ? arr.reduce((m, x) => Math.max(m, Number(x?.id || 0)), 0) : 0);
+    const existingAuditSnap = await getDocs(collection(db, 'workspaces', wsKey, 'auditLogs'));
+    const existingAuditMax = existingAuditSnap.docs.reduce(
+      (m, docSnap) => Math.max(m, Number((docSnap.data() as any)?.id || docSnap.id || 0)),
+      0
+    );
+    const nextAuditLogId = Math.max(existingAuditMax, maxId(d.auditLogs)) + 1;
+
     await updateDoc(doc(db, 'workspaces', wsKey), {
       nextWalletId: maxId(d.wallets) + 1,
       nextRecipientId: maxId(d.recipients) + 1,
@@ -6450,7 +6477,7 @@ export const firestoreApi = {
       nextSavingsBoxId: maxId(d.savingsBoxes) + 1,
       nextSavingsMovementId: maxId(d.savingsMovements) + 1,
       nextAdjustmentId: maxId(d.reconciliationAdjustments) + 1,
-      nextAuditLogId: 1,
+      nextAuditLogId,
     });
 
     if (d.settings) {

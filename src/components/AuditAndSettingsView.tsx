@@ -343,7 +343,13 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
     try {
       const res = await api.testRestoreBackup(backupFileData);
       setTestResult(res);
-      setNotice('نجح اختبار استعادة النسخة الاحتياطية وسلامة البيانات بنسبة 100% دون المساس بالبيانات الحالية');
+      if (res.valid && res.checksumMatch) {
+        setNotice('نجح اختبار استعادة النسخة الاحتياطية وسلامة البيانات والتوقيع SHA-256 دون المساس بالبيانات الحالية');
+      } else if (!res.checksumMatch) {
+        setError('تحذير: رمز التحقق SHA-256 غير مطابق! قد يكون الملف تالفاً أو تم تعديله.');
+      } else {
+        setError('هيكل ملف النسخة الاحتياطية ناقص أو غير صالح.');
+      }
     } catch (err: any) {
       setError(err.message);
     }
@@ -809,12 +815,26 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
             )}
 
             {testResult && (
-              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1.5">
+              <div
+                className={`p-4 rounded-xl border text-xs space-y-1.5 ${
+                  testResult.checksumMatch === false || !testResult.valid
+                    ? 'bg-rose-50 border-rose-300 text-rose-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                }`}
+              >
                 <div className="flex items-center gap-1.5 font-bold">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <CheckCircle2
+                    className={`w-4 h-4 ${
+                      testResult.checksumMatch === false || !testResult.valid
+                        ? 'text-rose-600'
+                        : 'text-emerald-600'
+                    }`}
+                  />
                   <span>
                     {testResult.checksumMatch === false
-                      ? 'النسخة مقروءة ولكن رمز التحقق SHA-256 غير مطابق'
+                      ? 'النسخة مقروءة ولكن رمز التحقق SHA-256 غير مطابق — لا تستعدها'
+                      : !testResult.valid
+                      ? 'هيكل النسخة غير مكتمل — لا تستعدها'
                       : 'النسخة الاحتياطية سليمة وجاهزة للاستعادة'}
                   </span>
                 </div>
@@ -827,6 +847,9 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
                   <div>التسويات: {testResult.counts.reconciliationAdjustments ?? 0}</div>
                   <div>صناديق التوفير: {testResult.counts.savingsBoxes ?? 0}</div>
                   <div>حركات التوفير: {testResult.counts.savingsMovements ?? 0}</div>
+                  {testResult.counts.walletBankLimits !== undefined && (
+                    <div>المحافظ والبنوك: {testResult.counts.walletBankLimits}</div>
+                  )}
                 </div>
               </div>
             )}

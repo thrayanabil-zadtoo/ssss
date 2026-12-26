@@ -95,26 +95,54 @@ interface ReferenceWalletSelectProps {
   value: string;
   onChange: (nextValue: string) => void;
   options: WalletReferenceOption[];
+  preferredChannel?: TransferChannel;
   label?: string;
   placeholder?: string;
 }
 
 const MANUAL_OPTION = '__manual__';
 
+function getReferenceOptionKey(opt: WalletReferenceOption): string {
+  return `${opt.channel}::${opt.normalized}::${opt.walletId ?? 'k'}`;
+}
+
 export const ReferenceWalletSelect: React.FC<ReferenceWalletSelectProps> = ({
   value,
   onChange,
   options,
+  preferredChannel,
   label = 'الرقم المرجعي (من محافظك أو يدوي)',
   placeholder = 'أدخل الرقم المرجعي يدوياً',
 }) => {
-  const matchesOption = useMemo(
-    () => Boolean(value) && options.some((o) => o.value === value),
-    [value, options]
-  );
-  const [manualMode, setManualMode] = useState<boolean>(() => Boolean(value) && !matchesOption);
+  const findBestMatch = (val: string) => {
+    if (!val) return undefined;
+    if (preferredChannel) {
+      const channelMatch = options.find((o) => o.value === val && o.channel === preferredChannel);
+      if (channelMatch) return channelMatch;
+    }
+    return options.find((o) => o.value === val);
+  };
 
-  const selectValue = manualMode ? MANUAL_OPTION : matchesOption ? value : '';
+  const [selectedKey, setSelectedKey] = useState<string>(() => {
+    const m = findBestMatch(value);
+    return m ? getReferenceOptionKey(m) : '';
+  });
+  const matchedOption = useMemo(() => {
+    if (!value) return undefined;
+    if (selectedKey) {
+      const byKey = options.find((o) => getReferenceOptionKey(o) === selectedKey && o.value === value);
+      if (byKey) return byKey;
+    }
+    return findBestMatch(value);
+  }, [value, selectedKey, options, preferredChannel]);
+
+  const [manualMode, setManualMode] = useState<boolean>(() => Boolean(value) && !matchedOption);
+
+  const selectValue = manualMode
+    ? MANUAL_OPTION
+    : matchedOption
+    ? getReferenceOptionKey(matchedOption)
+    : '';
 
   return (
     <div className="space-y-1.5">
@@ -122,23 +150,33 @@ export const ReferenceWalletSelect: React.FC<ReferenceWalletSelectProps> = ({
       <select
         value={selectValue}
         onChange={(e) => {
-          const picked = e.target.value;
-          if (picked === MANUAL_OPTION) {
+          const pickedKey = e.target.value;
+          if (pickedKey === MANUAL_OPTION) {
             setManualMode(true);
-            if (matchesOption) onChange('');
-          } else {
+            setSelectedKey('');
+            if (matchedOption) onChange('');
+          } else if (!pickedKey) {
             setManualMode(false);
-            onChange(picked);
+            setSelectedKey('');
+            onChange('');
+          } else {
+            const opt = options.find((o) => getReferenceOptionKey(o) === pickedKey);
+            setManualMode(false);
+            setSelectedKey(pickedKey);
+            onChange(opt ? opt.value : '');
           }
         }}
         className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
       >
         <option value="">-- بدون رقم مرجعي / اختر محفظة --</option>
-        {options.map((opt) => (
-          <option key={`${opt.channel}-${opt.normalized}-${opt.walletId ?? 'k'}`} value={opt.value}>
-            {opt.label} — {opt.sublabel}
-          </option>
-        ))}
+        {options.map((opt) => {
+          const optKey = getReferenceOptionKey(opt);
+          return (
+            <option key={optKey} value={optKey}>
+              {opt.label} — {opt.sublabel}
+            </option>
+          );
+        })}
         <option value={MANUAL_OPTION}>رقم مرجعي يدوي آخر...</option>
       </select>
       {manualMode && (
@@ -151,6 +189,9 @@ export const ReferenceWalletSelect: React.FC<ReferenceWalletSelectProps> = ({
           className="w-full px-3.5 py-2 text-sm font-mono-num text-right border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
         />
       )}
+      <p className="text-[11px] text-slate-500">
+        اختياري للتوثيق والبحث فقط — لا يؤثر على الأرصدة أو الأرباح أو حدود المحافظ.
+      </p>
     </div>
   );
 };
