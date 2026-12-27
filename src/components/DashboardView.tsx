@@ -68,6 +68,7 @@ export type NavTarget =
   | { page: 'outgoing'; statusFilter?: 'all' | 'approved' | 'pending' }
   | { page: 'profits'; tab?: 'ledger' | 'collections' | 'bank_fees' }
   | { page: 'monthly_profits' }
+  | { page: 'monthly_stats' }
   | { page: 'savings' }
   | { page: 'wallets'; selectedWalletId?: number }
   | { page: 'wallets_banks' }

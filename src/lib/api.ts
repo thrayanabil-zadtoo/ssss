@@ -176,6 +176,7 @@ export const api = {
     amountPiasters: number;
     bankFeePiasters?: number;
     txDateCairo?: string;
+    toTxDateCairo?: string;
     fromWalletId: number;
     fromChannel: TransferChannel;
     fromWalletNumber?: string;

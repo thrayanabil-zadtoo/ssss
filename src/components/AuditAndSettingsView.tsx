@@ -42,6 +42,7 @@ import type {
 } from '../shared/types.ts';
 import { AuditIntegrityPanel } from './AuditIntegrityPanel.tsx';
 import type { NavTarget } from './DashboardView.tsx';
+import { PaginationBar, usePagination } from './Pagination.tsx';
 
 export interface AuditLogViewProps {
   workspaceId?: number;
@@ -112,6 +113,8 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
     });
   }, [logs, search, outcomeFilter]);
 
+  const auditPaging = usePagination(filtered, 25);
+
   return (
     <div className="space-y-5">
       {user && summary && onRefresh && (
@@ -149,13 +152,23 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                auditPaging.resetPage();
+              }}
               placeholder="بحث في سجل التدقيق..."
               className="pr-9 pl-3 py-1.5 text-xs border border-slate-300 rounded-lg"
             />
             <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
           </div>
-          <select value={outcomeFilter} onChange={(e) => setOutcomeFilter(e.target.value as any)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white">
+          <select
+            value={outcomeFilter}
+            onChange={(e) => {
+              setOutcomeFilter(e.target.value as any);
+              auditPaging.resetPage();
+            }}
+            className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+          >
             <option value="all">جميع النتائج</option>
             <option value="success">ناجحة</option>
             <option value="denied">مرفوضة</option>
@@ -197,7 +210,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filtered.map((l) => (
+                auditPaging.pagedItems.map((l) => (
                   <tr key={l.id} className={l.outcome === 'denied' ? 'bg-rose-50/40' : 'hover:bg-slate-50'}>
                     <td className="px-3 py-2.5 font-mono-num text-slate-600 whitespace-nowrap">{l.createdAtCairo}</td>
                     <td className="px-3 py-2.5 font-semibold text-slate-900">{l.username}</td>
@@ -217,6 +230,14 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          currentPage={auditPaging.page}
+          totalItems={auditPaging.totalItems}
+          pageSize={auditPaging.pageSize}
+          onPageChange={auditPaging.setPage}
+          onPageSizeChange={auditPaging.setPageSize}
+          itemLabel="سجل"
+        />
       </div>
     </div>
   );

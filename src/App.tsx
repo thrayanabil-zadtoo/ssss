@@ -13,6 +13,7 @@ import {
   Gauge,
   History,
   Landmark,
+  Layers,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -43,6 +44,7 @@ import { LimitsView } from './components/LimitsView.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { MagdyStatementView } from './components/MagdyStatementView.tsx';
 import { MonthlyProfitsView } from './components/MonthlyProfitsView.tsx';
+import { MonthlyStatsView } from './components/MonthlyStatsView.tsx';
 import { OutgoingView } from './components/OutgoingView.tsx';
 import { PersonalNotebookView } from './components/PersonalNotebookView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
@@ -129,6 +131,7 @@ const PAGE_ORDER: NavTarget['page'][] = [
   'outgoing',
   'profits',
   'monthly_profits',
+  'monthly_stats',
   'savings',
   'wallets',
   'wallets_banks',
@@ -167,6 +170,8 @@ function isPageVisibleForUser(u: AuthUser, page: NavTarget['page']): boolean {
       return userHasPermission(u, 'view.profits');
     case 'monthly_profits':
       return userHasPermission(u, 'view.profits') && userHasPermission(u, 'fin.profits.view_totals');
+    case 'monthly_stats':
+      return userHasPermission(u, 'view.monthly_stats');
     case 'savings':
       return (
         u.isSuperAdmin ||
@@ -425,6 +430,7 @@ export default function App() {
 
       const canFetchDashboard = userHasPermission(activeUser, 'view.dashboard');
       const canFetchMagdy = userHasPermission(activeUser, 'view.magdy_statement');
+      const canFetchMonthlyStats = userHasPermission(activeUser, 'view.monthly_stats');
       const canFetchWallets =
         userHasPermission(activeUser, 'view.wallets') ||
         userHasPermission(activeUser, 'view.reconciliation') ||
@@ -434,15 +440,18 @@ export default function App() {
         userHasPermission(activeUser, 'op.outgoing.create') ||
         userHasPermission(activeUser, 'op.profit.collect') ||
         userHasPermission(activeUser, 'view.reports') ||
+        canFetchMonthlyStats ||
         canFetchMagdy;
       const canFetchIncoming =
         userHasPermission(activeUser, 'view.incoming') ||
         userHasPermission(activeUser, 'view.profits') ||
         userHasPermission(activeUser, 'view.reports') ||
+        canFetchMonthlyStats ||
         canFetchMagdy;
       const canFetchOutgoing =
         userHasPermission(activeUser, 'view.outgoing') ||
         userHasPermission(activeUser, 'view.reports') ||
+        canFetchMonthlyStats ||
         canFetchMagdy;
       const canFetchProfits =
         userHasPermission(activeUser, 'view.profits') ||
@@ -459,7 +468,8 @@ export default function App() {
         userHasPermission(activeUser, 'view.reconciliation') ||
         userHasPermission(activeUser, 'view.reports') ||
         userHasPermission(activeUser, 'fin.reversal.create') ||
-        userHasPermission(activeUser, 'fin.adjustment.approve');
+        userHasPermission(activeUser, 'fin.adjustment.approve') ||
+        canFetchMonthlyStats;
 
       if (canFetchDashboard) {
         tasks.push(
@@ -842,6 +852,7 @@ export default function App() {
       badgeTone: 'amber',
     },
     { page: 'monthly_profits', label: 'الأرباح الشهرية', icon: CalendarDays, visible: isPageVisibleForUser(viewUser, 'monthly_profits') },
+    { page: 'monthly_stats', label: 'الإحصائيات الشهرية', icon: Layers, visible: isPageVisibleForUser(viewUser, 'monthly_stats') },
     { page: 'savings', label: 'صندوق التوفير', icon: PiggyBank, visible: isPageVisibleForUser(viewUser, 'savings') },
     { page: 'wallets', label: 'المحافظ والحسابات', icon: Wallet, visible: isPageVisibleForUser(viewUser, 'wallets') },
     { page: 'wallets_banks', label: 'المحافظ والبنوك', icon: Landmark, visible: isPageVisibleForUser(viewUser, 'wallets_banks') },
@@ -1579,6 +1590,22 @@ export default function App() {
                     savingsMovements={savingsMovements}
                     wallets={wallets}
                     canViewTotals={effectiveCanViewProfitTotals}
+                    onPrintReport={handlePrintReport}
+                  />
+                )}
+
+                {nav.page === 'monthly_stats' && (
+                  <MonthlyStatsView
+                    incoming={incoming}
+                    outgoing={outgoing}
+                    wallets={wallets}
+                    adjustments={adjustments}
+                    canInternalTransfer={!isPreviewing && canInternalTransfer}
+                    onOpenInternalTransfer={
+                      !isPreviewing && canInternalTransfer
+                        ? () => setShowInternalTransfer(true)
+                        : undefined
+                    }
                     onPrintReport={handlePrintReport}
                   />
                 )}

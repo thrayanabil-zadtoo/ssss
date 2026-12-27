@@ -81,6 +81,8 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
   const [amountStr, setAmountStr] = useState('');
   const [bankFeeStr, setBankFeeStr] = useState('0');
   const [txDateCairo, setTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
+  const [isRolloverMode, setIsRolloverMode] = useState(false);
+  const [toTxDateCairo, setToTxDateCairo] = useState(() => getCairoNow().cairoDisplay);
   const [notes, setNotes] = useState('');
   const [idempotencyKey] = useState(() => `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
@@ -234,13 +236,16 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
         amountPiasters,
         bankFeePiasters,
         txDateCairo: txDateCairo.trim() || getCairoNow().cairoDisplay,
+        toTxDateCairo: isRolloverMode
+          ? (toTxDateCairo.trim() || txDateCairo.trim() || getCairoNow().cairoDisplay)
+          : undefined,
         fromWalletId: fromWallet.id,
         fromChannel,
         fromWalletNumber: fromNumber.trim(),
         toWalletId: toWallet.id,
         toChannel,
         toWalletNumber: toNumber.trim(),
-        notes: notes.trim(),
+        notes: notes.trim() || (isRolloverMode ? 'ترحيل رصيد بين الخزن والشهور' : ''),
       });
       onTransferred();
       onClose();
@@ -537,10 +542,62 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
             </div>
           </div>
 
+          {/* Optional Cross-Month / Year Rollover Helper */}
+          <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-indigo-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isRolloverMode}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setIsRolloverMode(checked);
+                    if (checked) {
+                      const srcYearMatch = (fromWallet?.name || '').match(/\b(20\d{2})\b/);
+                      const dstYearMatch = (toWallet?.name || '').match(/\b(20\d{2})\b/);
+                      if (srcYearMatch && dstYearMatch && Number(dstYearMatch[1]) === Number(srcYearMatch[1]) + 1) {
+                        setTxDateCairo(`${srcYearMatch[1]}-12-31 23:59`);
+                        setToTxDateCairo(`${dstYearMatch[1]}-01-01 00:01`);
+                        setBankFeeStr('0');
+                        if (!notes.trim()) {
+                          setNotes(`مرحل من شهر 12 (${srcYearMatch[1]}) إلى شهر 1 (${dstYearMatch[1]})`);
+                        }
+                      } else {
+                        setToTxDateCairo(txDateCairo);
+                      }
+                    }
+                  }}
+                  className="w-4 h-4 accent-indigo-600 rounded"
+                />
+                <span>ترحيل بين شهرين / سنتين (مثلاً: من شهر 12 إلى شهر 1 — دون أي عمولة 3%)</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const baseYr = Number((fromWallet?.name || '').match(/\b(20\d{2})\b/)?.[1]) || Number(getCairoNow().cairoDate.slice(0, 4)) || 2026;
+                  const nextYr = baseYr + 1;
+                  setIsRolloverMode(true);
+                  setTxDateCairo(`${baseYr}-12-31 23:59`);
+                  setToTxDateCairo(`${nextYr}-01-01 00:01`);
+                  setBankFeeStr('0');
+                  setNotes(`مرحل من شهر 12 (${baseYr}) إلى شهر 1 (${nextYr})`);
+                }}
+                className="px-2.5 py-1 text-[11px] font-bold text-indigo-700 bg-white border border-indigo-200 hover:bg-indigo-50 rounded-lg cursor-pointer"
+              >
+                ضبط سريع: شهر 12 ← شهر 1
+              </button>
+            </div>
+            {isRolloverMode && (
+              <p className="text-[11px] text-indigo-800 leading-relaxed">
+                يُخصم المبلغ من الخزنة/الشهر المصدر ويُضاف إلى الخزنة/الشهر المستلم كـ <strong>«مرحل»</strong> دون احتساب وارد جديد ودون أي اقتطاع 3% أو رسوم إضافية.
+              </p>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                التاريخ والوقت (توقيت القاهرة)
+                {isRolloverMode ? 'تاريخ الخصم من المصدر (الشهر المُرَحَّل منه)' : 'التاريخ والوقت (توقيت القاهرة)'}
               </label>
               <input
                 type="text"
@@ -550,17 +607,44 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
                 className="w-full px-3 py-2 text-xs font-mono-num border border-slate-300 rounded-lg"
               />
             </div>
+            {isRolloverMode ? (
+              <div>
+                <label className="block text-xs font-medium text-indigo-800 mb-1">
+                  تاريخ الوصول للمستلم (الشهر المُرَحَّل إليه)
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={toTxDateCairo}
+                  onChange={(e) => setToTxDateCairo(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono-num border border-indigo-300 bg-indigo-50/40 rounded-lg"
+                />
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">ملاحظات (اختياري)</label>
+                <input
+                  type="text"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="مثال: تعزيز رصيد فودافون كاش"
+                  className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+            )}
+          </div>
+          {isRolloverMode && (
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">ملاحظات (اختياري)</label>
               <input
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="مثال: تعزيز رصيد فودافون كاش"
+                placeholder="مثال: مرحل من خزنة 2026 إلى خزنة 2027"
                 className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg"
               />
             </div>
-          </div>
+          )}
 
           {/* Live Impact Preview */}
           {fromWallet && toWallet && amountPiasters > 0 && !sameEndpoint && (

@@ -21,6 +21,7 @@ import {
   type ProfitMethod,
   type WalletRecord,
 } from '../shared/types.ts';
+import { PaginationBar, usePagination } from './Pagination.tsx';
 import { IncomingDetailModal, OutgoingDetailModal } from './TransactionModals.tsx';
 
 interface ProfitsViewProps {
@@ -120,6 +121,11 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
     () => (onlyWithBankFee ? approvedOutgoing.filter((t) => Number(t.bankFeePiasters || 0) !== 0) : approvedOutgoing),
     [approvedOutgoing, onlyWithBankFee]
   );
+
+  const ledgerPaging = usePagination(filteredIncoming, 25);
+  const bankInPaging = usePagination(bankFeeRows, 25);
+  const bankOutPaging = usePagination(outgoingBankFeeRows, 25);
+  const collectionsPaging = usePagination(collections, 25);
 
   const bankFeeRowsTotals = useMemo(
     () =>
@@ -521,7 +527,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    filteredIncoming.map((t) => (
+                    ledgerPaging.pagedItems.map((t) => (
                       <tr key={t.id} onClick={() => setSelectedTx(t)} className="hover:bg-slate-50 cursor-pointer transition-colors">
                         <td className="px-3 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">{t.txCode}</td>
                         <td className="px-3 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{t.txDateCairo}</td>
@@ -556,6 +562,14 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                 </tfoot>
               </table>
             </div>
+            <PaginationBar
+              currentPage={ledgerPaging.page}
+              totalItems={ledgerPaging.totalItems}
+              pageSize={ledgerPaging.pageSize}
+              onPageChange={ledgerPaging.setPage}
+              onPageSizeChange={ledgerPaging.setPageSize}
+              itemLabel="عملية ربح"
+            />
           </div>
         </div>
       ) : activeTab === 'bank_fees' && canViewTotals ? (
@@ -630,7 +644,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    bankFeeRows.map((t) => {
+                    bankInPaging.pagedItems.map((t) => {
                       const fee = Number(t.bankFeePiasters || 0);
                       const after = t.profitPiasters - fee;
                       return (
@@ -671,6 +685,14 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                 </tfoot>
               </table>
             </div>
+            <PaginationBar
+              currentPage={bankInPaging.page}
+              totalItems={bankInPaging.totalItems}
+              pageSize={bankInPaging.pageSize}
+              onPageChange={bankInPaging.setPage}
+              onPageSizeChange={bankInPaging.setPageSize}
+              itemLabel="عملية وارد"
+            />
           </div>
 
           <div className="bg-white border border-amber-200 rounded-xl overflow-hidden">
@@ -704,7 +726,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    outgoingBankFeeRows.map((t) => {
+                    bankOutPaging.pagedItems.map((t) => {
                       const fee = Number(t.bankFeePiasters || 0);
                       const mainDeducted = t.amountPiasters + fee;
                       const editable = canEditOutgoingRow(t);
@@ -768,6 +790,14 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                 </tfoot>
               </table>
             </div>
+            <PaginationBar
+              currentPage={bankOutPaging.page}
+              totalItems={bankOutPaging.totalItems}
+              pageSize={bankOutPaging.pageSize}
+              onPageChange={bankOutPaging.setPage}
+              onPageSizeChange={bankOutPaging.setPageSize}
+              itemLabel="تحويل صادر"
+            />
           </div>
         </div>
       ) : (
@@ -799,7 +829,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  collections.map((c) => (
+                  collectionsPaging.pagedItems.map((c) => (
                     <tr key={c.id} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-mono-num font-semibold text-slate-900 whitespace-nowrap">{c.collectionCode}</td>
                       <td className="px-4 py-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{c.collectedAtCairo}</td>
@@ -841,6 +871,14 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            currentPage={collectionsPaging.page}
+            totalItems={collectionsPaging.totalItems}
+            pageSize={collectionsPaging.pageSize}
+            onPageChange={collectionsPaging.setPage}
+            onPageSizeChange={collectionsPaging.setPageSize}
+            itemLabel="سند تحصيل"
+          />
         </div>
       )}
 

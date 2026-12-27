@@ -14,6 +14,7 @@ export type PermissionKey =
   | 'view.frozen_stats.paypal_usd'
   | 'view.reconciliation'
   | 'view.reports'
+  | 'view.monthly_stats'
   | 'view.magdy_statement'
   | 'view.notebook'
   | 'view.audit'
@@ -64,6 +65,7 @@ export const PERMISSIONS: PermissionDef[] = [
   { key: 'view.frozen_stats.paypal_usd', label: 'إحصائيات الأموال المجمدة: المتوفر في باي بال دولار (PayPal USD)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.reconciliation', label: 'مشاهدة المطابقة والتسويات', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.reports', label: 'مشاهدة التقارير والتصدير', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
+  { key: 'view.monthly_stats', label: 'مشاهدة صفحة الإحصائيات الشهرية (دون عرض الأرباح)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.magdy_statement', label: 'مشاهدة وتصدير بيان مجدي فقط (دون تعديل)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.notebook', label: 'مشاهدة مفكرتي الخاصة (معزولة وفارغة للمشرف)', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
   { key: 'view.audit', label: 'مشاهدة سجل التدقيق', category: 'view', categoryLabel: 'صلاحيات الاطلاع' },
@@ -208,6 +210,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       'view.wallets_banks',
       'view.reconciliation',
       'view.reports',
+      'view.monthly_stats',
       'view.magdy_statement',
       'view.notebook',
       'op.notebook.manage',
@@ -251,6 +254,7 @@ export type SectionId =
   | 'frozen_stats'
   | 'reconciliation'
   | 'reports'
+  | 'monthly_stats'
   | 'magdy_statement'
   | 'notebook'
   | 'audit';
@@ -357,6 +361,14 @@ export const SECTION_ACCESS_CONFIG: SectionAccessDef[] = [
     description: 'عرض وطباعة وتصدير التقارير إلى Excel وPDF',
     supportsEdit: false,
     viewPerms: ['view.reports'],
+    editPerms: [],
+  },
+  {
+    id: 'monthly_stats',
+    label: 'الإحصائيات الشهرية',
+    description: 'مربعات شهرية تشمل الترحيل التلقائي والوارد والصادر والعمولات والمستحق للإرسال دون عرض الأرباح الشهرية (للمشاهدة فقط)',
+    supportsEdit: false,
+    viewPerms: ['view.monthly_stats'],
     editPerms: [],
   },
   {

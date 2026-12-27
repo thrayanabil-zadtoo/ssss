@@ -15,6 +15,7 @@ import {
   type WalletRecord,
 } from '../shared/types.ts';
 import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
+import { PaginationBar } from './Pagination.tsx';
 import { QuickDateFilterBar } from './QuickDateFilterBar.tsx';
 import { ShareReceiptModal } from './ShareReceiptModal.tsx';
 import { IncomingDetailModal } from './TransactionModals.tsx';
@@ -29,7 +30,7 @@ interface IncomingViewProps {
   onPrintReport: (report: PrintableReportData) => void;
 }
 
-const PAGE_SIZE = 25;
+const DEFAULT_PAGE_SIZE = 25;
 
 export const IncomingView: React.FC<IncomingViewProps> = ({
   user,
@@ -50,6 +51,7 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
   const [minAmountStr, setMinAmountStr] = useState('');
   const [maxAmountStr, setMaxAmountStr] = useState('');
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [selectedTx, setSelectedTx] = useState<IncomingTransaction | null>(null);
   const [selectedTxMode, setSelectedTxMode] = useState<'view' | 'editLimitWallet'>('view');
   const [receiptTx, setReceiptTx] = useState<IncomingTransaction | null>(null);
@@ -111,9 +113,9 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
     [filtered]
   );
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
-  const pagedRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const pagedRows = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const canCreate = userHasPermission(user, 'op.incoming.create');
   const canEditApproved = userHasPermission(user, 'op.incoming.approve') || userHasPermission(user, 'fin.tx.correct');
@@ -536,29 +538,17 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
         </div>
 
         {/* Pagination */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200 text-xs text-slate-600">
-            <span>
-              صفحة {safePage} من {totalPages}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                disabled={safePage <= 1}
-                onClick={() => setPage(safePage - 1)}
-                className="px-3 py-1 border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
-              >
-                السابق
-              </button>
-              <button
-                disabled={safePage >= totalPages}
-                onClick={() => setPage(safePage + 1)}
-                className="px-3 py-1 border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
-              >
-                التالي
-              </button>
-            </div>
-          </div>
-        )}
+        <PaginationBar
+          currentPage={safePage}
+          totalItems={filtered.length}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setPage(1);
+          }}
+          itemLabel="عملية وارد"
+        />
       </div>
 
       {selectedTx && (

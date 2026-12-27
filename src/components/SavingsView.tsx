@@ -34,6 +34,7 @@ import {
   parsePercentToThousandths,
 } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
+import { PaginationBar, usePagination } from './Pagination.tsx';
 import {
   SAVINGS_AUTO_MODE_LABELS,
   SAVINGS_AUTO_SCHEDULE_LABELS,
@@ -525,6 +526,8 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
       return true;
     });
   }, [movements, filterBoxId, filterType, filterSource, filterDeduct, searchQuery]);
+
+  const movementsPaging = usePagination(filteredMovements, 25);
 
   const handleToggleLock = async (box: SavingsBox) => {
     setActionError(null);
@@ -1736,7 +1739,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredMovements.map((m) => {
+                movementsPaging.pagedItems.map((m) => {
                   const kindLabel = MOVEMENT_KIND_LABELS[m.entryKind || 'normal'];
                   return (
                     <tr
@@ -1850,7 +1853,7 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
               لا توجد حركات توفير مطابقة للفلتر الحالي.
             </div>
           ) : (
-            filteredMovements.map((m) => (
+            movementsPaging.pagedItems.map((m) => (
               <div key={m.id} className="p-4 space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -1930,6 +1933,14 @@ export const SavingsView: React.FC<SavingsViewProps> = ({
             ))
           )}
         </div>
+        <PaginationBar
+          currentPage={movementsPaging.page}
+          totalItems={movementsPaging.totalItems}
+          pageSize={movementsPaging.pageSize}
+          onPageChange={movementsPaging.setPage}
+          onPageSizeChange={movementsPaging.setPageSize}
+          itemLabel="حركة توفير"
+        />
       </div>
 
       {/* Modals */}

@@ -4,6 +4,7 @@ import { api } from '../lib/api.ts';
 import { formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import type { AppSettings, AuthUser, ReconciliationAdjustment, WalletRecord } from '../shared/types.ts';
+import { PaginationBar, usePagination } from './Pagination.tsx';
 
 interface ReconciliationViewProps {
   user: AuthUser;
@@ -25,6 +26,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const adjPaging = usePagination(adjustments, 20);
 
   const canCreateAdj = userHasPermission(user, 'fin.reversal.create');
   const canApproveAdj = userHasPermission(user, 'fin.adjustment.approve');
@@ -200,7 +202,7 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                adjustments.map((a) => (
+                adjPaging.pagedItems.map((a) => (
                   <tr key={a.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3 font-mono-num font-semibold text-slate-900">{a.adjustmentCode}</td>
                     <td className="px-4 py-3 font-mono-num text-xs text-slate-600">{a.createdAtCairo}</td>
@@ -232,6 +234,14 @@ export const ReconciliationView: React.FC<ReconciliationViewProps> = ({
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          currentPage={adjPaging.page}
+          totalItems={adjPaging.totalItems}
+          pageSize={adjPaging.pageSize}
+          onPageChange={adjPaging.setPage}
+          onPageSizeChange={adjPaging.setPageSize}
+          itemLabel="قيد تسوية"
+        />
       </div>
     </div>
   );

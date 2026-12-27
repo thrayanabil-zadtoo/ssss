@@ -35,6 +35,7 @@ import {
 import { isLimitChannel } from '../shared/limits.ts';
 import { formatPercentFromThousandths, getCairoNow, parsePercentToThousandths } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
+import { PaginationBar, usePagination } from './Pagination.tsx';
 import {
   FROZEN_CHANNEL_DEFAULT_CURRENCY,
   FROZEN_CHANNEL_LABELS,
@@ -288,6 +289,8 @@ export const FrozenFundsView: React.FC<FrozenFundsViewProps> = ({
       return true;
     });
   }, [transactions, activeTab, channelFilter, currencyFilter, dateFrom, dateTo, searchQuery]);
+
+  const txPaging = usePagination(filteredTransactions, 25);
 
   const openCreate = (kind: FrozenTxKind, presetChannel?: FrozenChannel) => {
     setFormError(null);
@@ -1086,7 +1089,8 @@ export const FrozenFundsView: React.FC<FrozenFundsViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                <div className="overflow-x-auto">
                 <table className="w-full text-xs text-right">
                   <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                     <tr>
@@ -1102,7 +1106,7 @@ export const FrozenFundsView: React.FC<FrozenFundsViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {filteredTransactions.map((tx) => (
+                    {txPaging.pagedItems.map((tx) => (
                       <tr
                         key={tx.id}
                         className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 align-top"
@@ -1283,10 +1287,19 @@ export const FrozenFundsView: React.FC<FrozenFundsViewProps> = ({
                   </tbody>
                 </table>
               </div>
-            )}
-          </div>
-        </>
-      )}
+              <PaginationBar
+                currentPage={txPaging.page}
+                totalItems={txPaging.totalItems}
+                pageSize={txPaging.pageSize}
+                onPageChange={txPaging.setPage}
+                onPageSizeChange={txPaging.setPageSize}
+                itemLabel="عملية مجمدة"
+              />
+            </>
+          )}
+        </div>
+      </>
+    )}
 
       {/* Add / Edit Modal (Incoming 2%, Outgoing, Internal Transfer / Currency Conversion) */}
       {modal.open && (

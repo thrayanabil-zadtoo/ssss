@@ -84,6 +84,7 @@ service cloud.firestore {
         'view.wallets',
         'view.reconciliation',
         'view.reports',
+        'view.monthly_stats',
         'fin.profits.view_totals',
         'fin.reversal.create',
         'fin.adjustment.approve',

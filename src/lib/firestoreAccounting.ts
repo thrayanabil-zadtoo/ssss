@@ -2102,7 +2102,7 @@ export const firestoreApi = {
 
   async listIncoming(requestedWsId: number | null): Promise<{ transactions: IncomingTransaction[] }> {
     const actor = await getCurrentActorDoc();
-    assertPerm(actor, ['view.incoming', 'view.profits', 'view.reports', 'view.magdy_statement']);
+    assertPerm(actor, ['view.incoming', 'view.profits', 'view.reports', 'view.monthly_stats', 'view.magdy_statement']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const rows = await fetchRawIncoming(wsId);
     rows.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
@@ -2891,7 +2891,7 @@ export const firestoreApi = {
 
   async listOutgoing(requestedWsId: number | null): Promise<{ transactions: OutgoingTransaction[] }> {
     const actor = await getCurrentActorDoc();
-    assertPerm(actor, ['view.outgoing', 'view.reports', 'view.magdy_statement']);
+    assertPerm(actor, ['view.outgoing', 'view.reports', 'view.monthly_stats', 'view.magdy_statement']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const rows = await fetchRawOutgoing(wsId);
     rows.sort((a, b) => (b.txDateCairo !== a.txDateCairo ? b.txDateCairo.localeCompare(a.txDateCairo) : b.id - a.id));
@@ -3409,6 +3409,7 @@ export const firestoreApi = {
       amountPiasters: number;
       bankFeePiasters?: number;
       txDateCairo?: string;
+      toTxDateCairo?: string;
       fromWalletId: number;
       fromChannel: TransferChannel;
       fromWalletNumber?: string;
@@ -3484,6 +3485,7 @@ export const firestoreApi = {
         const summaryBefore = computeSummaryFromData(wallets, inc, out, adj, cols, savMovs);
         const nowCairo = getCairoNow().cairoDisplay;
         const txDateCairo = ((body.txDateCairo || '').trim() || nowCairo).slice(0, 32);
+        const toTxDateCairo = ((body.toTxDateCairo || '').trim() || txDateCairo).slice(0, 32);
         const userNotes = (body.notes || '').trim();
 
         const fromEffectiveNumber = fromNumber || (fromWallet.accountIdentifier || '').trim();
@@ -3563,7 +3565,7 @@ export const firestoreApi = {
               reversalReason: null,
               hasReversal: false,
               amountPiasters: body.amountPiasters,
-              txDateCairo,
+              txDateCairo: toTxDateCairo,
               channel: body.toChannel,
               senderName: `تحويل داخلي من ${fromLabel}`.slice(0, 120),
               senderPhone: fromEffectiveNumber.slice(0, 64),
@@ -4808,6 +4810,7 @@ export const firestoreApi = {
       'op.outgoing.create',
       'op.profit.collect',
       'view.reports',
+      'view.monthly_stats',
       'view.magdy_statement',
     ]);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
@@ -4823,6 +4826,7 @@ export const firestoreApi = {
           'op.outgoing.create',
           'op.profit.collect',
           'view.reports',
+          'view.monthly_stats',
         ].includes(p)
       );
     if (!hasBalanceAccess) {
@@ -5745,7 +5749,7 @@ export const firestoreApi = {
 
   async listAdjustments(requestedWsId: number | null): Promise<{ adjustments: ReconciliationAdjustment[] }> {
     const actor = await getCurrentActorDoc();
-    assertPerm(actor, ['view.wallets', 'view.reconciliation', 'view.reports', 'fin.reversal.create', 'fin.adjustment.approve']);
+    assertPerm(actor, ['view.wallets', 'view.reconciliation', 'view.reports', 'view.monthly_stats', 'fin.reversal.create', 'fin.adjustment.approve']);
     const wsId = resolveWorkspaceId(actor, requestedWsId);
     const rows = await fetchRawAdjustments(wsId);
     rows.sort((a, b) => b.id - a.id);

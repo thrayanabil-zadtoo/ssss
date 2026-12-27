@@ -34,6 +34,7 @@ import {
 } from '../shared/types.ts';
 import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
 import { CopyButton } from './CopyButton.tsx';
+import { PaginationBar, usePagination } from './Pagination.tsx';
 import { QuickDateFilterBar } from './QuickDateFilterBar.tsx';
 
 interface MagdyStatementViewProps {
@@ -260,6 +261,9 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     }
     return items.sort((a, b) => (b.sortDate !== a.sortDate ? b.sortDate.localeCompare(a.sortDate) : b.sortId - a.sortId));
   }, [filteredOutgoing, manualLinkGroups]);
+
+  const magdyInPaging = usePagination(filteredIncoming, 15);
+  const magdyOutPaging = usePagination(outgoingDropdownItems, 15);
 
   const stats = useMemo(() => {
     const walletsById = new Map<number, WalletRecord>();
@@ -994,11 +998,11 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
             </div>
 
             {incomingExpanded && (
-              <div className="bg-white border-t border-emerald-200 divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
+              <div className="bg-white border-t border-emerald-200 divide-y divide-slate-100">
                 {filteredIncoming.length === 0 ? (
                   <div className="py-8 text-center text-xs text-slate-500">لا توجد عمليات وارد مطابقة حالياً</div>
                 ) : (
-                  filteredIncoming.map((tx) => {
+                  magdyInPaging.pagedItems.map((tx) => {
                     const isRev = tx.entryKind === 'reversal';
                     const isXfer = isInternalTransfer(tx);
                     return (
@@ -1043,6 +1047,15 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                     );
                   })
                 )}
+                <PaginationBar
+                  currentPage={magdyInPaging.page}
+                  totalItems={magdyInPaging.totalItems}
+                  pageSize={magdyInPaging.pageSize}
+                  onPageChange={magdyInPaging.setPage}
+                  onPageSizeChange={magdyInPaging.setPageSize}
+                  itemLabel="عملية وارد"
+                  compact
+                />
               </div>
             )}
           </div>
@@ -1116,11 +1129,11 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
             </div>
 
             {outgoingExpanded && (
-              <div className="bg-white border-t border-rose-200 divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
+              <div className="bg-white border-t border-rose-200 divide-y divide-slate-100">
                 {outgoingDropdownItems.length === 0 ? (
                   <div className="py-8 text-center text-xs text-slate-500">لا توجد عمليات صادر مطابقة حالياً</div>
                 ) : (
-                  outgoingDropdownItems.map((item) => {
+                  magdyOutPaging.pagedItems.map((item) => {
                     if (item.kind === 'group') {
                       const g = item.group;
                       return (
@@ -1207,6 +1220,15 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                     );
                   })
                 )}
+                <PaginationBar
+                  currentPage={magdyOutPaging.page}
+                  totalItems={magdyOutPaging.totalItems}
+                  pageSize={magdyOutPaging.pageSize}
+                  onPageChange={magdyOutPaging.setPage}
+                  onPageSizeChange={magdyOutPaging.setPageSize}
+                  itemLabel="بند صادر"
+                  compact
+                />
               </div>
             )}
           </div>
