@@ -139,3 +139,55 @@ export function getCairoNow(): {
     cairoTime,
   };
 }
+
+export interface MonthlyDailyAverageResult {
+  dailyAveragePiasters: number;
+  divisorDays: number;
+  daysInMonth: number;
+  isFinal: boolean;
+  isFuture: boolean;
+}
+
+/**
+ * Computes average daily profit for a calendar month (YYYY-MM) using Cairo date (YYYY-MM-DD).
+ * - Past (ended) months divide by full daysInMonth and lock permanently (isFinal = true).
+ * - Current ongoing month divides by elapsed days so far (today's day of month) and updates daily.
+ * - Future months return 0 (isFuture = true).
+ */
+export function computeMonthlyDailyAverage(
+  monthTotalPiasters: number,
+  monthKey: string,
+  cairoTodayDate: string
+): MonthlyDailyAverageResult {
+  const [yStr, mStr] = (monthKey || '').split('-');
+  const year = Number(yStr);
+  const month = Number(mStr); // 1..12
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    return { dailyAveragePiasters: 0, divisorDays: 0, daysInMonth: 0, isFinal: false, isFuture: false };
+  }
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const currentMonthKey = (cairoTodayDate || '').slice(0, 7);
+  const todayDay = Number((cairoTodayDate || '').slice(8, 10)) || 1;
+
+  if (monthKey > currentMonthKey) {
+    return { dailyAveragePiasters: 0, divisorDays: 0, daysInMonth, isFinal: false, isFuture: true };
+  }
+  if (monthKey < currentMonthKey) {
+    return {
+      dailyAveragePiasters: Math.round(monthTotalPiasters / daysInMonth),
+      divisorDays: daysInMonth,
+      daysInMonth,
+      isFinal: true,
+      isFuture: false,
+    };
+  }
+  const elapsed = Math.min(Math.max(1, todayDay), daysInMonth);
+  return {
+    dailyAveragePiasters: Math.round(monthTotalPiasters / elapsed),
+    divisorDays: elapsed,
+    daysInMonth,
+    isFinal: false,
+    isFuture: false,
+  };
+}
+

@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   FileSearch,
+  Fingerprint,
   History,
   KeyRound,
   LogIn,
@@ -15,6 +16,14 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import {
+  clearBiometricRegistration,
+  getBiometricRegistration,
+  isBiometricSupported,
+  isPlatformAuthenticatorAvailable,
+  registerBiometricForUser,
+  type BiometricRegistration,
+} from '../lib/biometricAuth.ts';
 import type { AuthUser, LoginLogEntry, LoginLogRoleCategory } from '../shared/types.ts';
 
 function parseClientInfo(raw: string): string {
@@ -71,9 +80,15 @@ interface ProfileEditModalProps {
   user: AuthUser;
   onClose: () => void;
   onUpdated: (user: AuthUser) => void;
+  onBiometricChanged?: () => void;
 }
 
-export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({ user, onClose, onUpdated }) => {
+export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({
+  user,
+  onClose,
+  onUpdated,
+  onBiometricChanged,
+}) => {
   const [fullName, setFullName] = useState(user.fullName || '');
   const [savingName, setSavingName] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
@@ -90,7 +105,28 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({ user, onClos
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
 
-  const isBusy = savingName || savingPassword;
+  const [bioSupported] = useState<boolean>(() => isBiometricSupported());
+  const [bioAvailable, setBioAvailable] = useState<boolean>(false);
+  const [bioChecked, setBioChecked] = useState<boolean>(false);
+  const [bioReg, setBioReg] = useState<BiometricRegistration | null>(() => getBiometricRegistration());
+  const [bioBusy, setBioBusy] = useState(false);
+  const [bioError, setBioError] = useState<string | null>(null);
+  const [bioSuccess, setBioSuccess] = useState<string | null>(null);
+
+  const isBusy = savingName || savingPassword || bioBusy;
+  const bioEnabledForMe = Boolean(bioReg && bioReg.userId === user.id);
+
+  useEffect(() => {
+    let active = true;
+    isPlatformAuthenticatorAvailable().then((avail) => {
+      if (!active) return;
+      setBioAvailable(avail);
+      setBioChecked(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -180,6 +216,41 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({ user, onClos
       }
       return next;
     });
+  };
+
+  const handleEnableBiometric = async () => {
+    setBioError(null);
+    setBioSuccess(null);
+    setBioBusy(true);
+    try {
+      const res = await registerBiometricForUser({
+        id: user.id,
+        username: user.username,
+        fullName: user.fullName || user.username,
+      });
+      if (res.ok) {
+        setBioReg(res.registration);
+        setBioSuccess(
+          bioEnabledForMe
+            ? 'تم تحديث البصمة على هذا الجهاز بنجاح.'
+            : 'تم تفعيل الدخول والقفل بالبصمة على هذا الجهاز بنجاح.'
+        );
+        onBiometricChanged?.();
+      } else {
+        setBioError(res.error);
+      }
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleDisableBiometric = () => {
+    setBioError(null);
+    setBioSuccess(null);
+    clearBiometricRegistration();
+    setBioReg(null);
+    setBioSuccess('تم إلغاء تفعيل البصمة على هذا الجهاز.');
+    onBiometricChanged?.();
   };
 
   return (
@@ -407,6 +478,83 @@ export const ProfileEditModal: React.FC<ProfileEditModalProps> = ({ user, onClos
                   </button>
                 </div>
               </form>
+            )}
+          </div>
+
+          {/* Section 3: Device Biometric Unlock (Fingerprint / Face ID) */}
+          <div className="pt-4 border-t border-slate-200 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    bioEnabledForMe
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  <Fingerprint className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-slate-900">الدخول والقفل بالبصمة (هذا الجهاز)</div>
+                  <div className="text-xs text-slate-500">
+                    {bioEnabledForMe
+                      ? 'مفعّل — يُطلب التحقق بالبصمة عند فتح التطبيق أو قفله'
+                      : 'اختياري — افتح حسابك بسرعة بالبصمة دون حفظ كلمة المرور'}
+                  </div>
+                </div>
+              </div>
+              {bioEnabledForMe && (
+                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md shrink-0">
+                  مفعّل
+                </span>
+              )}
+            </div>
+
+            {bioError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 leading-relaxed">
+                {bioError}
+              </div>
+            )}
+
+            {bioSuccess && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{bioSuccess}</span>
+              </div>
+            )}
+
+            {!bioSupported || (bioChecked && !bioAvailable) ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                هذا المتصفح أو الجهاز لا يتيح مستشعر البصمة حالياً. افتح التطبيق مباشرة عبر HTTPS على هاتف يدعم البصمة أو قفل الوجه لتفعيل الميزة.
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleEnableBiometric()}
+                  className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Fingerprint className="w-4 h-4 text-amber-300" />
+                  <span>
+                    {bioBusy
+                      ? 'جارٍ التحقق...'
+                      : bioEnabledForMe
+                      ? 'إعادة تسجيل البصمة'
+                      : 'تفعيل البصمة لهذا الجهاز'}
+                  </span>
+                </button>
+                {bioEnabledForMe && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={handleDisableBiometric}
+                    className="px-4 py-2 text-xs sm:text-sm font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    إلغاء التفعيل
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>

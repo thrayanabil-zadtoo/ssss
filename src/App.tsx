@@ -10,6 +10,7 @@ import {
   EyeOff,
   FileSearch,
   FileText,
+  Fingerprint,
   Gauge,
   History,
   Landmark,
@@ -62,6 +63,12 @@ import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { api, setActiveWorkspaceId, setAuthToken } from './lib/api.ts';
 import { runDailyBackupIfDue } from './lib/autoDailyBackup.ts';
+import {
+  getBiometricRegistration,
+  setManualBiometricLock,
+  setTabBiometricUnlocked,
+  shouldRequireBiometricUnlock,
+} from './lib/biometricAuth.ts';
 import { auth, db } from './lib/firebase.ts';
 import {
   applyPrivacyToDom,
@@ -235,6 +242,8 @@ export default function App() {
   const [authRetryTick, setAuthRetryTick] = useState(0);
   const [fbUid, setFbUid] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [biometricLocked, setBiometricLocked] = useState(false);
+  const [bioVersion, setBioVersion] = useState(0);
   const [nav, setNav] = useState<NavTarget>({ page: 'dashboard' });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<AppTheme>(() => loadThemePref(null));
@@ -307,6 +316,7 @@ export default function App() {
         setAuthToken(null);
         setFbUid(null);
         setUser(null);
+        setBiometricLocked(false);
         setAuthChecking(false);
         return;
       }
@@ -320,6 +330,7 @@ export default function App() {
         if (!active) return;
         setFbUid(fbUser.uid);
         setUser(res.user);
+        setBiometricLocked(!res.user.mustChangePassword && shouldRequireBiometricUnlock(res.user.id));
         setNav(getDefaultNavForUser(res.user));
       } catch (err: any) {
         if (!active) return;
@@ -342,6 +353,7 @@ export default function App() {
           setAuthToken(null);
           setFbUid(null);
           setUser(null);
+          setBiometricLocked(false);
         }
       } finally {
         if (active) setAuthChecking(false);
@@ -362,6 +374,8 @@ export default function App() {
       (snap) => {
         if (!snap.exists()) {
           void signOut(auth).catch(() => {});
+          setTabBiometricUnlocked(false);
+          setBiometricLocked(false);
           setActiveWorkspaceId(null);
           setInspectedBranch(null);
           setPreviewSupervisor(null);
@@ -374,6 +388,8 @@ export default function App() {
         const isActive = Boolean(d.isActive);
         if (!isActive) {
           void signOut(auth).catch(() => {});
+          setTabBiometricUnlocked(false);
+          setBiometricLocked(false);
           setActiveWorkspaceId(null);
           setInspectedBranch(null);
           setPreviewSupervisor(null);
@@ -567,16 +583,17 @@ export default function App() {
   }, [viewUser, isPreviewing, nav.page]);
 
   useEffect(() => {
-    if (viewUser && (isPreviewing || !viewUser.mustChangePassword)) {
+    if (!biometricLocked && viewUser && (isPreviewing || !viewUser.mustChangePassword)) {
       loadWorkspaceData(viewUser, isPreviewing);
     }
-  }, [viewUser, isPreviewing, loadWorkspaceData]);
+  }, [biometricLocked, viewUser, isPreviewing, loadWorkspaceData]);
 
   // Automatic rolling daily backup: runs once per Cairo day (at 12:00 AM Cairo rollover or on open)
   // and deletes/replaces the previous day's stored backup automatically.
   const activeWsIdForBackup = inspectedBranch ? inspectedBranch.workspaceId : user?.workspaceId ?? null;
   const canRunAutoDailyBackup = Boolean(
     user &&
+      !biometricLocked &&
       !isPreviewing &&
       !user.mustChangePassword &&
       user.accountScope === 'shared_main' &&
@@ -611,7 +628,7 @@ export default function App() {
   // Detect newly completed monthly or overall savings goals across the app
   const activeWsIdForSavings = inspectedBranch ? inspectedBranch.workspaceId : user?.workspaceId ?? null;
   useEffect(() => {
-    if (!user || isPreviewing || user.mustChangePassword || loadingData || activeWsIdForSavings === null) return;
+    if (!user || biometricLocked || isPreviewing || user.mustChangePassword || loadingData || activeWsIdForSavings === null) return;
     if (savingsBoxes.length === 0) return;
     const currentMonthKey = getCairoNow().cairoDate.slice(0, 7);
     const newlyAchieved = detectNewSavingsCelebrations(
@@ -638,6 +655,9 @@ export default function App() {
     setInspectedBranch(null);
     setPreviewSupervisor(null);
     setFbUid(auth.currentUser?.uid ?? null);
+    setTabBiometricUnlocked(true);
+    setBiometricLocked(false);
+    setBioVersion((n) => n + 1);
     setUser(loggedUser);
     if (!loggedUser.mustChangePassword) {
       setNav(getDefaultNavForUser(loggedUser));
@@ -694,12 +714,36 @@ export default function App() {
     setNav({ page: returnPage } as NavTarget);
   };
 
+  const handleLockWithBiometric = () => {
+    setShowNewIncoming(false);
+    setShowNewOutgoing(false);
+    setShowInternalTransfer(false);
+    setShowCollectProfit(false);
+    setShowProfileModal(false);
+    setShowLoginLogsModal(false);
+    setShowGlobalSearch(false);
+    setMobileMenuOpen(false);
+    setManualBiometricLock(true);
+    setWallets([]);
+    setIncoming([]);
+    setOutgoing([]);
+    setCollections([]);
+    setRecipients([]);
+    setAdjustments([]);
+    setSavingsBoxes([]);
+    setSavingsMovements([]);
+    setSummary(EMPTY_SUMMARY);
+    setBiometricLocked(true);
+  };
+
   const handleLogout = async () => {
     try {
       await api.logout();
     } catch {
       // ignore
     }
+    setTabBiometricUnlocked(false);
+    setBiometricLocked(false);
     setShowProfileModal(false);
     setShowLoginLogsModal(false);
     setActiveWorkspaceId(null);
@@ -716,6 +760,7 @@ export default function App() {
     setAdjustments([]);
     setSavingsBoxes([]);
     setSavingsMovements([]);
+    setSummary(EMPTY_SUMMARY);
   };
 
   const handlePrintReport = (report: PrintableReportData) => {
@@ -725,7 +770,25 @@ export default function App() {
     }, 150);
   };
 
-  const todayCairoStr = getCairoNow().cairoDate;
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const todayCairoStr = useMemo(() => getCairoNow().cairoDate, [nowTick]);
+  const todayCairoWeekday = useMemo(() => {
+    const [y, m, d] = todayCairoStr.split('-').map(Number);
+    if (!y || !m || !d) return '';
+    try {
+      return new Intl.DateTimeFormat('ar-EG', {
+        weekday: 'long',
+        timeZone: 'Africa/Cairo',
+      }).format(new Date(Date.UTC(y, m - 1, d, 12, 0, 0)));
+    } catch {
+      return '';
+    }
+  }, [todayCairoStr]);
   const limitAlertsBadge = useMemo(() => {
     if (!viewUser || !isPageVisibleForUser(viewUser, 'limits')) return { count: 0, hasExceeded: false };
     const canMagdy = userHasPermission(viewUser, 'view.magdy_statement');
@@ -814,8 +877,19 @@ export default function App() {
     );
   }
 
-  if (!user || !viewUser || user.mustChangePassword) {
-    return <LoginScreen onAuthenticated={handleAuthenticated} mustChangeUser={user?.mustChangePassword ? user : null} />;
+  if (!user || !viewUser || user.mustChangePassword || biometricLocked) {
+    return (
+      <LoginScreen
+        onAuthenticated={handleAuthenticated}
+        mustChangeUser={user?.mustChangePassword ? user : null}
+        biometricLockedUser={biometricLocked && user && !user.mustChangePassword ? user : null}
+        onBiometricUnlocked={() => {
+          setBiometricLocked(false);
+          setBioVersion((n) => n + 1);
+        }}
+        onLogoutLocked={() => void handleLogout()}
+      />
+    );
   }
 
   const navItems: {
@@ -894,6 +968,9 @@ export default function App() {
   const currentTitle = currentPageAllowed ? navItems.find((n) => n.page === nav.page)?.label || 'تحويلات' : 'تحويلات';
 
   const magdyOnly = isMagdyOnlyUser(viewUser);
+  const bioEnabledForUser = Boolean(
+    bioVersion >= 0 && !isPreviewing && getBiometricRegistration()?.userId === user.id
+  );
   const canAddIncoming = userHasPermission(viewUser, 'op.incoming.create');
   const canAddOutgoing = userHasPermission(viewUser, 'op.outgoing.create');
   const canInternalTransfer = canAddIncoming && canAddOutgoing;
@@ -1357,23 +1434,44 @@ export default function App() {
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-l from-transparent via-amber-400/75 to-transparent"
                 />
-                <div className="relative flex items-center justify-between gap-4">
-                  <h2 className="font-display text-2xl sm:text-3xl font-black text-white leading-tight">
-                    بيان مجدي
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
-                    title={isPreviewing ? 'إنهاء المعاينة والعودة لحسابك' : 'تسجيل الخروج'}
-                    aria-label={isPreviewing ? 'إنهاء المعاينة' : 'تسجيل الخروج'}
-                    className={`min-w-[44px] min-h-[44px] p-2.5 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${
-                      isPreviewing
-                        ? 'text-amber-200 hover:text-amber-950 bg-amber-400/20 hover:bg-amber-400 border border-amber-300/40 focus-visible:ring-amber-300'
-                        : 'text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-600 border border-rose-400/30 hover:border-rose-500 focus-visible:ring-rose-400'
-                    }`}
-                  >
-                    {isPreviewing ? <X className="w-[18px] h-[18px]" /> : <LogOut className="w-[18px] h-[18px]" />}
-                  </button>
+                <div className="relative flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <h2 className="font-display text-2xl sm:text-3xl font-black text-white leading-tight">
+                      بيان مجدي
+                    </h2>
+                    <div className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-amber-200/95">
+                      <CalendarDays className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span>{todayCairoWeekday}</span>
+                      <span className="text-slate-500">·</span>
+                      <span className="font-mono-num text-slate-200" dir="ltr">{todayCairoStr}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {bioEnabledForUser && (
+                      <button
+                        type="button"
+                        onClick={handleLockWithBiometric}
+                        title="قفل التطبيق بالبصمة"
+                        aria-label="قفل التطبيق بالبصمة"
+                        className="min-w-[44px] min-h-[44px] p-2.5 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer text-amber-200 hover:text-amber-950 bg-amber-400/15 hover:bg-amber-400 border border-amber-300/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                      >
+                        <Fingerprint className="w-[18px] h-[18px]" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
+                      title={isPreviewing ? 'إنهاء المعاينة والعودة لحسابك' : 'تسجيل الخروج'}
+                      aria-label={isPreviewing ? 'إنهاء المعاينة' : 'تسجيل الخروج'}
+                      className={`min-w-[44px] min-h-[44px] p-2.5 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${
+                        isPreviewing
+                          ? 'text-amber-200 hover:text-amber-950 bg-amber-400/20 hover:bg-amber-400 border border-amber-300/40 focus-visible:ring-amber-300'
+                          : 'text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-600 border border-rose-400/30 hover:border-rose-500 focus-visible:ring-rose-400'
+                      }`}
+                    >
+                      {isPreviewing ? <X className="w-[18px] h-[18px]" /> : <LogOut className="w-[18px] h-[18px]" />}
+                    </button>
+                  </div>
                 </div>
               </section>
             ) : (
@@ -1415,6 +1513,12 @@ export default function App() {
                       <div className="text-[11px] sm:text-xs text-slate-400 group-hover:text-slate-300 transition-colors mt-0.5 truncate">
                         <span className="font-mono-num">@{viewUser.username}</span> · اضغط لتعديل الاسم وكلمة المرور
                       </div>
+                      <div className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-amber-200/95 mt-1">
+                        <CalendarDays className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        <span>{todayCairoWeekday}</span>
+                        <span className="text-slate-500">·</span>
+                        <span className="font-mono-num text-slate-200" dir="ltr">{todayCairoStr}</span>
+                      </div>
                     </div>
                   </button>
 
@@ -1455,6 +1559,17 @@ export default function App() {
                       <History className="w-4 h-4 text-amber-300 shrink-0" />
                       <span>سجلات الدخول</span>
                     </button>
+                    {bioEnabledForUser && (
+                      <button
+                        type="button"
+                        onClick={handleLockWithBiometric}
+                        title="قفل التطبيق بالبصمة"
+                        aria-label="قفل التطبيق بالبصمة"
+                        className="min-w-[44px] min-h-[44px] p-2.5 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer text-amber-200 hover:text-amber-950 bg-amber-400/15 hover:bg-amber-400 border border-amber-300/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                      >
+                        <Fingerprint className="w-[18px] h-[18px]" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
@@ -1880,6 +1995,7 @@ export default function App() {
           user={user}
           onClose={() => setShowProfileModal(false)}
           onUpdated={(updated) => setUser(updated)}
+          onBiometricChanged={() => setBioVersion((n) => n + 1)}
         />
       )}
 

@@ -3,8 +3,10 @@ import { AlertTriangle, Coins, Download, Landmark, Pencil, Plus, Printer, Trash2
 import { api } from '../lib/api.ts';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
 import {
+  computeMonthlyDailyAverage,
   formatPercentFromThousandths,
   formatPiasters,
+  getCairoNow,
   parseEgpToPiasters,
   parsePercentToThousandths,
 } from '../shared/money.ts';
@@ -104,6 +106,27 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
     () => filteredIncoming.reduce((acc, t) => acc + t.profitPiasters, 0),
     [filteredIncoming]
   );
+
+  const [cairoDateTick, setCairoDateTick] = useState(() => getCairoNow().cairoDate);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const next = getCairoNow().cairoDate;
+      setCairoDateTick((prev) => (prev === next ? prev : next));
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const currentMonthDailyAvg = useMemo(() => {
+    const monthGross = Number(
+      summary.profitStats.monthProfitBeforeSavingsPiasters ?? summary.profitStats.monthProfitPiasters
+    );
+    const monthKey = cairoDateTick.slice(0, 7);
+    return computeMonthlyDailyAverage(monthGross, monthKey, cairoDateTick);
+  }, [
+    summary.profitStats.monthProfitBeforeSavingsPiasters,
+    summary.profitStats.monthProfitPiasters,
+    cairoDateTick,
+  ]);
 
   const bankFeeNonZeroCount = useMemo(
     () =>
@@ -294,7 +317,7 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
       </div>
 
       {/* Period & Method Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-xs text-slate-500">أرباح اليوم</div>
           <div className="text-base font-bold font-mono-num text-slate-900 mt-1 privacy-mask">
@@ -321,6 +344,17 @@ export const ProfitsView: React.FC<ProfitsViewProps> = ({
               قبل التوفير: {formatPiasters(Number(summary.profitStats.monthProfitBeforeSavingsPiasters ?? summary.profitStats.monthProfitPiasters))}
             </div>
           )}
+        </div>
+        <div className="bg-white border border-indigo-200 rounded-xl p-3.5">
+          <div className="text-xs text-indigo-700 font-medium">متوسط الربح اليومي</div>
+          <div className="text-base font-bold font-mono-num text-indigo-700 mt-1 privacy-mask">
+            {formatPiasters(currentMonthDailyAvg.dailyAveragePiasters)}
+          </div>
+          <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+            {currentMonthDailyAvg.isFinal
+              ? `ثابت (${currentMonthDailyAvg.daysInMonth} يوم)`
+              : `اليوم ${currentMonthDailyAvg.divisorDays} من ${currentMonthDailyAvg.daysInMonth} · يثبت بنهاية الشهر`}
+          </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
           <div className="text-xs text-slate-500">أرباح السنة</div>

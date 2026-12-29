@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PrintableReportData } from '../lib/exportUtils.ts';
-import { formatPiasters, getCairoNow } from '../shared/money.ts';
+import { computeMonthlyDailyAverage, formatPiasters, getCairoNow } from '../shared/money.ts';
 import {
   type IncomingTransaction,
   type OutgoingTransaction,
@@ -571,6 +571,34 @@ export const MonthlyProfitsView: React.FC<MonthlyProfitsViewProps> = ({
                         {formatPiasters(m.remainingUncollectedPiasters)}
                       </span>
                     </div>
+                    {(() => {
+                      const avg = computeMonthlyDailyAverage(
+                        m.profitAfterBankFeesPiasters,
+                        m.monthKey,
+                        cairoToday
+                      );
+                      if (avg.isFuture) return null;
+                      return (
+                        <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-slate-100">
+                          <span className="text-indigo-700 truncate">
+                            {avg.isFinal
+                              ? `متوسط/يوم (ثابت)`
+                              : `متوسط/يوم (${avg.divisorDays}/${avg.daysInMonth})`}
+                          </span>
+                          <span
+                            className={`font-mono-num font-bold truncate ${
+                              avg.dailyAveragePiasters > 0
+                                ? 'text-indigo-700'
+                                : avg.dailyAveragePiasters < 0
+                                ? 'text-rose-700'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {formatPiasters(avg.dailyAveragePiasters)}
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </button>
 
@@ -735,6 +763,30 @@ export const MonthlyProfitsView: React.FC<MonthlyProfitsViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              {(() => {
+                const avg = computeMonthlyDailyAverage(
+                  activeDetailMonth.profitAfterBankFeesPiasters,
+                  activeDetailMonth.monthKey,
+                  cairoToday
+                );
+                if (avg.isFuture) return null;
+                return (
+                  <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-indigo-950">متوسط الربح اليومي لهذا الشهر</div>
+                      <div className="text-[11px] text-indigo-700 mt-0.5">
+                        {avg.isFinal
+                          ? `متوسط ثابت بعد انتهاء الشهر (مقسوم على ${avg.daysInMonth} يوم)`
+                          : `يتحدث يومياً مع مرور الأيام — اليوم ${avg.divisorDays} من ${avg.daysInMonth} (يثبت بعد نهاية الشهر)`}
+                      </div>
+                    </div>
+                    <div className="font-mono-num font-extrabold text-base text-indigo-700 privacy-mask">
+                      {formatPiasters(avg.dailyAveragePiasters)} / يوم
+                    </div>
+                  </div>
+                );
+              })()}
 
               {activeDetailMonth.outgoingBalanceBankFeesPiasters > 0 && (
                 <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-slate-600">
