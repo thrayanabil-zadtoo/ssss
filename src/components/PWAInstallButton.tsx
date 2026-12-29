@@ -84,8 +84,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ className = 
               </div>
 
               {isInstalled && (
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 leading-relaxed">
-                  أنت تستخدم الآن النسخة المثبّتة من تطبيق <strong>اموال</strong>. لتثبيته على جهاز آخر اتبع الخطوات التالية:
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 leading-relaxed space-y-1.5">
+                  <div>
+                    أنت تستخدم الآن النسخة المثبّتة من تطبيق <strong>اموال</strong>. لتثبيته على جهاز آخر اتبع الخطوات التالية:
+                  </div>
+                  <div className="text-emerald-800 font-semibold">
+                    يمكنك أيضاً تفعيل إشعارات التطبيق مباشرة من زر <strong>تفعيل الإشعارات</strong> أسفل هذا الزر في القائمة.
+                  </div>
                 </div>
               )}
 

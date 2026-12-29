@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -49,6 +49,7 @@ import { MonthlyProfitsView } from './components/MonthlyProfitsView.tsx';
 import { MonthlyStatsView } from './components/MonthlyStatsView.tsx';
 import { OutgoingView } from './components/OutgoingView.tsx';
 import { PersonalNotebookView } from './components/PersonalNotebookView.tsx';
+import { NotificationSettingsButton, PostInstallNotificationsBanner } from './components/AppNotificationsUI.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ProfitsView } from './components/ProfitsView.tsx';
 import { ReconciliationView } from './components/ReconciliationView.tsx';
@@ -63,6 +64,7 @@ import { WalletsView } from './components/WalletsView.tsx';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { api, setActiveWorkspaceId, setAuthToken } from './lib/api.ts';
+import { showAppNotification } from './lib/appNotifications.ts';
 import { runDailyBackupIfDue } from './lib/autoDailyBackup.ts';
 import { canUseMainChat } from './lib/firestoreChat.ts';
 import { auth, db } from './lib/firebase.ts';
@@ -612,6 +614,41 @@ export default function App() {
     };
   }, [canRunAutoDailyBackup, activeWsIdForBackup]);
 
+  // Notify via system/PWA notification when new pending operations appear after initial load
+  const prevPendingRef = useRef<{ wsId: number; inCount: number; outCount: number } | null>(null);
+  useEffect(() => {
+    if (!user || !viewUser || isPreviewing || loadingData) return;
+    const wsId = viewUser.workspaceId;
+    const inCount = summary.pendingIncomingCount;
+    const outCount = summary.pendingOutgoingCount;
+    const prev = prevPendingRef.current;
+
+    if (!prev || prev.wsId !== wsId) {
+      prevPendingRef.current = { wsId, inCount, outCount };
+      return;
+    }
+
+    const incDelta = inCount - prev.inCount;
+    const outDelta = outCount - prev.outCount;
+    prevPendingRef.current = { wsId, inCount, outCount };
+
+    if (incDelta > 0 && (userHasPermission(viewUser, 'view.incoming') || userHasPermission(viewUser, 'op.incoming.approve'))) {
+      void showAppNotification({
+        title: 'وارد جديد في الانتظار — اموال',
+        body: `يوجد الآن ${inCount} عملية وارد بانتظار المراجعة والاعتماد.`,
+        tag: 'amwal-pending-incoming',
+        url: '/',
+      });
+    } else if (outDelta > 0 && (userHasPermission(viewUser, 'view.outgoing') || userHasPermission(viewUser, 'op.outgoing.approve'))) {
+      void showAppNotification({
+        title: 'صادر جديد في الانتظار — اموال',
+        body: `يوجد الآن ${outCount} عملية صادر بانتظار المراجعة والاعتماد.`,
+        tag: 'amwal-pending-outgoing',
+        url: '/',
+      });
+    }
+  }, [user, viewUser, isPreviewing, loadingData, summary.pendingIncomingCount, summary.pendingOutgoingCount]);
+
   // Detect newly completed monthly or overall savings goals across the app
   const activeWsIdForSavings = inspectedBranch ? inspectedBranch.workspaceId : user?.workspaceId ?? null;
   useEffect(() => {
@@ -952,8 +989,9 @@ export default function App() {
             </div>
           </div>
 
-          <div className="px-3 pt-3 pb-1 shrink-0">
+          <div className="px-3 pt-3 pb-1 shrink-0 space-y-2">
             <PWAInstallButton />
+            <NotificationSettingsButton />
           </div>
 
           <nav className="flex-1 min-h-0 p-3 space-y-1 overflow-y-auto">
@@ -1083,8 +1121,9 @@ export default function App() {
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <div className="px-3 pt-3 pb-2 border-b border-slate-100 shrink-0">
+              <div className="px-3 pt-3 pb-2 border-b border-slate-100 shrink-0 space-y-2">
                 <PWAInstallButton />
+                <NotificationSettingsButton />
               </div>
               <nav className="flex-1 min-h-0 p-3 space-y-1 overflow-y-auto">
                 {visibleNavItems.map((item) => {
@@ -1370,6 +1409,7 @@ export default function App() {
           )}
 
           <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-6 max-w-[1440px] w-full mx-auto space-y-5">
+            {!isPreviewing && <PostInstallNotificationsBanner />}
             {/* Top Executive Header Bar */}
             {magdyOnly ? (
               <section

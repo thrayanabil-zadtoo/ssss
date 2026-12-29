@@ -19,6 +19,7 @@ export default defineConfig(() => {
           'amwal-icon-192.png',
           'amwal-icon-512.png',
           'amwal-icon-maskable-512.png',
+          'sw-notifications.js',
         ],
         manifest: {
           id: '/',
@@ -60,6 +61,7 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
+          importScripts: ['/sw-notifications.js'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

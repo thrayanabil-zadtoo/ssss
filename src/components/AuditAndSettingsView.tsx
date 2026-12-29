@@ -40,6 +40,7 @@ import type {
   SavingsMovement,
   WalletRecord,
 } from '../shared/types.ts';
+import { NotificationSettingsCard } from './AppNotificationsUI.tsx';
 import { AuditIntegrityPanel } from './AuditIntegrityPanel.tsx';
 import type { NavTarget } from './DashboardView.tsx';
 import { PaginationBar, usePagination } from './Pagination.tsx';
@@ -516,6 +517,8 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
     <div className="space-y-6">
       {error && <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
       {notice && <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">{notice}</div>}
+
+      <NotificationSettingsCard />
 
       {canEditSettings && (
         <form onSubmit={handleSaveSettings} className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">

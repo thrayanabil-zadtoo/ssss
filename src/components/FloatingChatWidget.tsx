@@ -24,6 +24,11 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import {
+  emitNotificationsChanged,
+  showAppNotification,
+  subscribeToAppNotificationsState,
+} from '../lib/appNotifications.ts';
 import { auth } from '../lib/firebase.ts';
 import {
   CHAT_MAX_TEXT_LENGTH,
@@ -203,8 +208,20 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user }) 
     [recentMessages.length, threadDays.length, threads.length, open, threadMode]
   );
 
+  useEffect(() => {
+    return subscribeToAppNotificationsState(() => {
+      setSoundEnabled(isChatSoundEnabled());
+    });
+  }, []);
+
   const showAlertBanner = useCallback((alert: ToastAlert) => {
     playChatBellChime();
+    void showAppNotification({
+      title: `رسالة جديدة من ${alert.senderName}`,
+      body: alert.preview || 'رسالة جديدة في الدردشة الداخلية',
+      tag: `amwal-chat-${alert.threadUid}`,
+      url: '/',
+    });
     setPulseBadge(true);
     if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
     pulseTimerRef.current = window.setTimeout(() => setPulseBadge(false), 3500);
@@ -972,6 +989,7 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user }) 
     const next = !soundEnabled;
     setSoundEnabled(next);
     setChatSoundEnabled(next);
+    emitNotificationsChanged();
     if (next) {
       setTimeout(() => playChatBellChime(), 40);
     }
