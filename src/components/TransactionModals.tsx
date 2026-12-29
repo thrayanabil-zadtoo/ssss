@@ -3445,15 +3445,45 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
         <div className="p-6 space-y-5 text-sm">
           {error && <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs sm:text-sm break-words overflow-hidden">{error}</div>}
 
-          {tx.status === 'pending' && (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
-              <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <strong>عملية وارد في الانتظار</strong> — لا تؤثر على الأرصدة أو الأرباح إلا بعد الاعتماد.
-                عند اعتمادها سيتم التعامل معها بوقت الانتظار المسجّل (<span className="font-mono-num font-semibold">{tx.txDateCairo}</span>) وليس بوقت الاعتماد الجديد.
+          {tx.status === 'pending' && (() => {
+            const currentYear = getCairoNow().cairoDate.slice(0, 4);
+            const txYear = String(tx.txDateCairo || '').slice(0, 4);
+            const isYear2026OrOlder = /^\d{4}$/.test(txYear) && txYear <= '2026';
+            const willRollToNewYear = /^\d{4}$/.test(txYear) && txYear < currentYear;
+            return (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-2">
+                <div className="flex items-start gap-2">
+                  <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>عملية وارد في الانتظار</strong> — لا تؤثر على الأرصدة أو الأرباح إلا بعد الاعتماد.{' '}
+                    {willRollToNewYear ? (
+                      <>
+                        لأنها مسجّلة في عام <span className="font-mono-num font-bold">{txYear}</span> وتُعتمد الآن في عام{' '}
+                        <span className="font-mono-num font-bold">{currentYear}</span>، فستدخل تلقائياً في{' '}
+                        <strong>خزنة وإحصائيات عام {currentYear}</strong> مع خصم العمولات بشكل طبيعي، مع الاحتفاظ بوقت الإنشاء الأصلي (
+                        <span className="font-mono-num font-semibold">{tx.txDateCairo}</span>) في الملاحظات وسجل التدقيق.
+                      </>
+                    ) : (
+                      <>
+                        عند اعتمادها داخل نفس السنة سيتم التعامل معها بوقت الانتظار المسجّل (
+                        <span className="font-mono-num font-semibold">{tx.txDateCairo}</span>) وليس بوقت الاعتماد الجديد.
+                      </>
+                    )}
+                  </div>
+                </div>
+                {isYear2026OrOlder && !willRollToNewYear && (
+                  <div className="flex items-start gap-2 pt-2 border-t border-amber-200/80 text-amber-950">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>تنبيه عام 2027:</strong> إذا دخل عام 2027 وهذه العملية ما زالت في الانتظار ثم تم اعتمادها،
+                      فستدخل تلقائياً في <strong>خزنة عام 2027</strong> مع خصم العمولات بشكل طبيعي وتُدرج في{' '}
+                      <strong>إحصائيات عام 2027</strong>.
+                    </span>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 border border-slate-200 rounded-xl p-4 bg-slate-50/70">
             <div>

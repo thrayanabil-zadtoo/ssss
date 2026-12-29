@@ -488,6 +488,102 @@ export function subscribeToThreadDays(
   );
 }
 
+/**
+ * Super Admin helper: fetches the daily archive index across the provided
+ * shared_main thread targets (with legacy fallback derivation for threads
+ * that only have pre-upgrade messages). Requires no composite index or
+ * collectionGroup rule.
+ */
+export async function fetchAllThreadDaysForAdmin(
+  targets: ChatThreadTarget[],
+  todayCairo: string
+): Promise<ChatDayArchive[]> {
+  if (targets.length === 0) return [];
+  const results = await Promise.all(
+    targets.slice(0, 60).map(async (target): Promise<ChatDayArchive[]> => {
+      try {
+        const daySnap = await getDocs(
+          query(collection(db, getThreadDaysPath(target.threadUid)), limit(CHAT_DAYS_QUERY_LIMIT))
+        );
+        const daysByKey = new Map<string, ChatDayArchive>();
+        for (const d of daySnap.docs) {
+          const item = docToChatDay(d.id, d.data() as Record<string, unknown>);
+          daysByKey.set(item.dayKey, {
+            ...item,
+            threadUid: target.threadUid,
+            supervisorUserId: target.supervisorUserId || item.supervisorUserId,
+            supervisorUsername: target.supervisorUsername || item.supervisorUsername,
+            supervisorName: target.supervisorName || item.supervisorName,
+          });
+        }
+
+        // Also check recent messages once so any pre-upgrade legacy days appear in the Super Admin archive
+        if (daysByKey.size === 0) {
+          const msgSnap = await getDocs(
+            query(
+              collection(db, getThreadMessagesPath(target.threadUid)),
+              orderBy('createdAtMs', 'desc'),
+              limit(80)
+            )
+          );
+          const legacyByDay = new Map<string, ChatMessage[]>();
+          for (const d of msgSnap.docs) {
+            const msg = docToChatMessage(target.threadUid, d.id, d.data() as Record<string, unknown>);
+            const dk = getMessageDayKey(msg);
+            if (!dk || daysByKey.has(dk)) continue;
+            const list = legacyByDay.get(dk);
+            if (list) list.push(msg);
+            else legacyByDay.set(dk, [msg]);
+          }
+          for (const [dk, msgs] of legacyByDay.entries()) {
+            msgs.sort((a, b) => a.createdAtMs - b.createdAtMs);
+            const lastMsg = msgs[msgs.length - 1];
+            const preview = lastMsg.text
+              ? lastMsg.text.replace(/\s+/g, ' ').slice(0, 150)
+              : '📷 صورة مرفقة';
+            const adminRead = msgs.every(
+              (m) => m.senderIsSuperAdmin || Object.keys(m.seenBy).some((uid) => uid !== m.senderUid)
+            );
+            daysByKey.set(dk, {
+              dayKey: dk,
+              referenceCode:
+                lastMsg.referenceCode || formatDayReferenceCode(dk, target.supervisorUserId),
+              threadUid: target.threadUid,
+              workspaceId: 1,
+              supervisorUserId: target.supervisorUserId,
+              supervisorUsername: target.supervisorUsername,
+              supervisorName: target.supervisorName,
+              status: dk < todayCairo ? 'archived' : 'active',
+              messageCount: msgs.length,
+              lastMessageText: preview,
+              lastSenderUid: lastMsg.senderUid,
+              lastSenderIsSuperAdmin: lastMsg.senderIsSuperAdmin,
+              lastMessageAtCairo: lastMsg.createdAtCairo,
+              lastMessageAtMs: lastMsg.createdAtMs,
+              lastAdminReadMs: adminRead ? lastMsg.createdAtMs : 0,
+              lastSupervisorReadMs: 0,
+              createdAtCairo: msgs[0].createdAtCairo,
+              isLegacyDerived: true,
+            });
+          }
+        }
+
+        return Array.from(daysByKey.values());
+      } catch {
+        return [];
+      }
+    })
+  );
+
+  return results
+    .flat()
+    .sort((a, b) => {
+      const dateCmp = b.dayKey.localeCompare(a.dayKey);
+      if (dateCmp !== 0) return dateCmp;
+      return b.lastMessageAtMs - a.lastMessageAtMs;
+    });
+}
+
 export function subscribeToThreadMessages(
   threadUid: string,
   onMessages: (messages: ChatMessage[]) => void,

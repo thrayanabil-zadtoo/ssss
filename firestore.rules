@@ -444,6 +444,17 @@ service cloud.firestore {
         && d.updatedAtMs is int && d.updatedAtMs >= 0;
     }
 
+    function isValidSeenNotice(d, uid, noticeId) {
+      return d.keys().hasAll(['id', 'ownerUid', 'seenAtCairo', 'seenAtMs'])
+        && d.keys().hasOnly(['id', 'ownerUid', 'seenAtCairo', 'seenAtMs'])
+        && isValidId(d.id)
+        && d.id == noticeId
+        && isValidId(d.ownerUid)
+        && d.ownerUid == uid
+        && d.seenAtCairo is string && d.seenAtCairo.size() >= 1 && d.seenAtCairo.size() <= 32
+        && d.seenAtMs is int && d.seenAtMs >= 0;
+    }
+
     function isValidWalletBankLimit(d, cardId) {
       return d.keys().hasAll([
           'id', 'workspaceId', 'name', 'channel', 'accountNumber', 'unit',
@@ -821,6 +832,25 @@ service cloud.firestore {
           && uid == request.auth.uid
           && hasPerm('op.notebook.manage')
           && existing().ownerUid == request.auth.uid;
+      }
+
+      // Per-user persistent record of dismissed one-time system notices (e.g. 2027 vault rollover popup)
+      match /seenNotices/{noticeId} {
+        allow get: if isValidId(uid)
+          && isValidId(noticeId)
+          && isActiveUser()
+          && (uid == request.auth.uid || isSuperAdmin());
+        allow list: if isActiveUser()
+          && (uid == request.auth.uid || isSuperAdmin());
+        allow create: if isValidId(uid)
+          && isValidId(noticeId)
+          && isActiveUser()
+          && uid == request.auth.uid
+          && isValidSeenNotice(incoming(), uid, noticeId);
+        allow update: if false;
+        allow delete: if isValidId(uid)
+          && isValidId(noticeId)
+          && isSuperAdmin();
       }
     }
 

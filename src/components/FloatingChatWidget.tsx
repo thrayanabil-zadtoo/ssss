@@ -29,6 +29,7 @@ import {
   CHAT_MAX_TEXT_LENGTH,
   compressChatImage,
   deleteChatMessage,
+  fetchAllThreadDaysForAdmin,
   fetchArchivedDayMessages,
   formatArabicDayLabel,
   formatDayReferenceCode,
@@ -123,6 +124,11 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user }) 
   const [directoryUsers, setDirectoryUsers] = useState<AuthUser[]>([]);
   const [directoryLoading, setDirectoryLoading] = useState(false);
   const [inboxSearch, setInboxSearch] = useState('');
+  const [adminInboxTab, setAdminInboxTab] = useState<'supervisors' | 'archive'>('supervisors');
+  const [globalArchiveDays, setGlobalArchiveDays] = useState<ChatDayArchive[]>([]);
+  const [globalArchiveLoading, setGlobalArchiveLoading] = useState(false);
+  const [globalArchiveSearch, setGlobalArchiveSearch] = useState('');
+  const [openedFromGlobalArchive, setOpenedFromGlobalArchive] = useState(false);
   const [activeThreadTarget, setActiveThreadTarget] = useState<ChatThreadTarget | null>(null);
 
   // Sub-supervisor single thread metadata
@@ -627,6 +633,72 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user }) 
     });
   }, [isSuperAdmin, directoryUsers, threads, inboxSearch]);
 
+  // All known thread targets (active directory + existing threads) for global Super Admin archive fetch
+  const allAdminTargets = useMemo<ChatThreadTarget[]>(() => {
+    if (!isSuperAdmin) return [];
+    const byUid = new Map<string, ChatThreadTarget>();
+    for (const u of directoryUsers) {
+      if (!u.uid) continue;
+      byUid.set(u.uid, {
+        threadUid: u.uid,
+        supervisorUserId: u.id,
+        supervisorUsername: u.username,
+        supervisorName: u.fullName || u.username,
+      });
+    }
+    for (const t of threads) {
+      if (!byUid.has(t.threadUid)) {
+        byUid.set(t.threadUid, {
+          threadUid: t.threadUid,
+          supervisorUserId: t.supervisorUserId,
+          supervisorUsername: t.supervisorUsername,
+          supervisorName: t.supervisorName || t.supervisorUsername,
+        });
+      }
+    }
+    return Array.from(byUid.values());
+  }, [isSuperAdmin, directoryUsers, threads]);
+
+  // Load global daily archive across all shared_main sub-supervisors when Super Admin opens the archive tab
+  useEffect(() => {
+    if (!isSuperAdmin || !open || activeThreadTarget || adminInboxTab !== 'archive') return;
+    if (allAdminTargets.length === 0) {
+      setGlobalArchiveDays([]);
+      return;
+    }
+    let cancelled = false;
+    setGlobalArchiveLoading(true);
+    void fetchAllThreadDaysForAdmin(allAdminTargets, todayCairo)
+      .then((days) => {
+        if (!cancelled) setGlobalArchiveDays(days);
+      })
+      .finally(() => {
+        if (!cancelled) setGlobalArchiveLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSuperAdmin, open, activeThreadTarget, adminInboxTab, allAdminTargets, todayCairo]);
+
+  const filteredGlobalArchiveDays = useMemo(() => {
+    const q = globalArchiveSearch.trim().toLowerCase();
+    if (!q) return globalArchiveDays;
+    return globalArchiveDays.filter(
+      (d) =>
+        d.supervisorName.toLowerCase().includes(q) ||
+        d.supervisorUsername.toLowerCase().includes(q) ||
+        d.dayKey.toLowerCase().includes(q) ||
+        d.referenceCode.toLowerCase().includes(q) ||
+        formatArabicDayLabel(d.dayKey, todayCairo).toLowerCase().includes(q) ||
+        d.lastMessageText.toLowerCase().includes(q)
+    );
+  }, [globalArchiveDays, globalArchiveSearch, todayCairo]);
+
+  const globalArchivedCount = useMemo(
+    () => globalArchiveDays.filter((d) => isDayArchived(d, todayCairo)).length,
+    [globalArchiveDays, todayCairo]
+  );
+
   // Unread messages & badge counts
   const unreadMessagesInView = useMemo(() => {
     if (!myUid || !activeThreadUid || threadMode === 'archive') return [];
@@ -803,14 +875,38 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user }) 
     setPendingImage(null);
     setArchiveSearch('');
     setSelectedArchiveDayKey('');
+    setOpenedFromGlobalArchive(false);
     setThreadMode('today');
     setActiveThreadTarget(target);
+  };
+
+  const handleOpenGlobalArchiveDay = (day: ChatDayArchive) => {
+    setError(null);
+    setDraft('');
+    setPendingImage(null);
+    setInfoPopover(null);
+    setConfirmDeleteId(null);
+    setOpenedFromGlobalArchive(true);
+    setActiveThreadTarget({
+      threadUid: day.threadUid,
+      supervisorUserId: day.supervisorUserId,
+      supervisorUsername: day.supervisorUsername,
+      supervisorName: day.supervisorName || day.supervisorUsername,
+    });
+    if (day.dayKey === todayCairo) {
+      setSelectedArchiveDayKey('');
+      setThreadMode('today');
+    } else {
+      setSelectedArchiveDayKey(day.dayKey);
+      setThreadMode('archive_day');
+    }
   };
 
   const handleOpenArchiveDay = (dayKey: string) => {
     setError(null);
     setInfoPopover(null);
     setConfirmDeleteId(null);
+    setOpenedFromGlobalArchive(false);
     setSelectedArchiveDayKey(dayKey);
     setThreadMode(dayKey === todayCairo ? 'today' : 'archive_day');
   };
@@ -819,6 +915,14 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user }) 
     setError(null);
     setConfirmDeleteId(null);
     setInfoPopover(null);
+    if (openedFromGlobalArchive && isSuperAdmin) {
+      setActiveThreadTarget(null);
+      setSelectedArchiveDayKey('');
+      setThreadMode('today');
+      setOpenedFromGlobalArchive(false);
+      setAdminInboxTab('archive');
+      return;
+    }
     if (threadMode === 'archive_day') {
       setSelectedArchiveDayKey('');
       setThreadMode('archive');
@@ -1187,24 +1291,187 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user }) 
             </span>
           </div>
 
-          {/* SUPER ADMIN: Conversations Inbox View */}
+          {/* SUPER ADMIN: Conversations Inbox View + Global Days Archive */}
           {showAdminInbox ? (
             <div className="flex-1 flex flex-col min-h-0 bg-slate-50 dark:bg-slate-950/60">
-              <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={inboxSearch}
-                    onChange={(e) => setInboxSearch(e.target.value)}
-                    placeholder="ابحث بالمشرف أو التاريخ أو رقم المرجع..."
-                    className="w-full pr-9 pl-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
-                  />
-                </div>
+              {/* Top-level Tabs for Super Admin: Supervisors | Days Archive */}
+              <div className="px-3 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setAdminInboxTab('supervisors');
+                  }}
+                  className={`py-1.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    adminInboxTab === 'supervisors'
+                      ? 'bg-slate-900 text-amber-300 dark:bg-amber-400 dark:text-slate-950'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>المشرفون</span>
+                  {totalUnreadBadge > 0 && (
+                    <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded-full leading-none bg-rose-500 text-white">
+                      {totalUnreadBadge}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setAdminInboxTab('archive');
+                  }}
+                  className={`py-1.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    adminInboxTab === 'archive'
+                      ? 'bg-slate-900 text-amber-300 dark:bg-amber-400 dark:text-slate-950'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>أرشيف الأيام</span>
+                  {globalArchivedCount > 0 && (
+                    <span
+                      className={`text-[10px] font-mono-num px-1.5 py-0.5 rounded-full leading-none ${
+                        adminInboxTab === 'archive'
+                          ? 'bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-950'
+                          : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {globalArchivedCount}
+                    </span>
+                  )}
+                </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto divide-y divide-slate-200/80 dark:divide-slate-800">
-                {threadsLoading && inboxItems.length === 0 ? (
+              {adminInboxTab === 'archive' ? (
+                <>
+                  <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={globalArchiveSearch}
+                        onChange={(e) => setGlobalArchiveSearch(e.target.value)}
+                        placeholder="ابحث بالمشرف أو التاريخ أو رقم المرجع..."
+                        className="w-full pr-9 pl-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                    {globalArchiveLoading && globalArchiveDays.length === 0 ? (
+                      <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                        <span>جارٍ تحميل أرشيف الأيام لجميع المشرفين...</span>
+                      </div>
+                    ) : filteredGlobalArchiveDays.length === 0 ? (
+                      <div className="h-full flex flex-col items-center justify-center text-center px-6 space-y-2">
+                        <div className="w-12 h-12 rounded-2xl bg-slate-200/70 dark:bg-slate-800 text-slate-500 flex items-center justify-center">
+                          <Archive className="w-6 h-6" />
+                        </div>
+                        <div className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                          {globalArchiveSearch.trim()
+                            ? 'لا توجد نتائج مطابقة'
+                            : 'لا توجد محادثات مؤرشفة بعد'}
+                        </div>
+                        <p className="text-xs text-slate-500 leading-relaxed">
+                          بمجرد تبادل أي رسائل مع أحد المشرفين التابعين، يُسجَّل اليوم هنا بمرجعه اليومي المستقل ويُؤرشف تلقائياً.
+                        </p>
+                      </div>
+                    ) : (
+                      filteredGlobalArchiveDays.map((day) => {
+                        const archived = isDayArchived(day, todayCairo);
+                        const unread = isDayUnreadForRole(day, true);
+                        const isToday = day.dayKey === todayCairo;
+                        const lastByMe = day.lastSenderUid === myUid;
+                        return (
+                          <button
+                            key={`${day.threadUid}_${day.dayKey}`}
+                            type="button"
+                            onClick={() => handleOpenGlobalArchiveDay(day)}
+                            className={`w-full p-3 rounded-xl border text-right transition-colors cursor-pointer space-y-1.5 ${
+                              unread
+                                ? 'bg-rose-50/70 border-rose-200 hover:bg-rose-50 dark:bg-rose-950/30 dark:border-rose-800'
+                                : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50/80 dark:bg-slate-900 dark:border-slate-800 dark:hover:bg-slate-800/70'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-xs font-extrabold text-slate-900 dark:text-slate-100 truncate">
+                                    {day.supervisorName}
+                                  </span>
+                                  <span className="text-[10px] font-mono-num text-slate-400">
+                                    @{day.supervisorUsername}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 truncate mt-0.5">
+                                  {formatArabicDayLabel(day.dayKey, todayCairo)}
+                                </div>
+                                <div className="mt-1 flex items-center flex-wrap gap-1.5">
+                                  <span
+                                    dir="ltr"
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono-num font-semibold text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700"
+                                  >
+                                    {day.referenceCode}
+                                  </span>
+                                  <span className="text-[10px] font-mono-num text-slate-400">
+                                    {day.dayKey}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    isToday && !archived
+                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {isToday && !archived ? 'نشطة اليوم' : 'مؤرشفة'}
+                                </span>
+                                {unread && (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-bold">
+                                    غير مقروء
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                              <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                                {lastByMe && <span className="text-slate-400">أنت: </span>}
+                                {day.lastMessageText || '—'}
+                              </p>
+                              <span className="text-[10px] font-semibold text-slate-500 shrink-0 whitespace-nowrap">
+                                {formatMsgCountLabel(day.messageCount)}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={inboxSearch}
+                        onChange={(e) => setInboxSearch(e.target.value)}
+                        placeholder="ابحث بالمشرف أو التاريخ أو رقم المرجع..."
+                        className="w-full pr-9 pl-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto divide-y divide-slate-200/80 dark:divide-slate-800">
+                    {threadsLoading && inboxItems.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
                     <Loader2 className="w-5 h-5 animate-spin" />
                     <span>جارٍ تحميل قائمة المشرفين...</span>
@@ -1334,7 +1601,9 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user }) 
                     );
                   })
                 )}
-              </div>
+                  </div>
+                </>
+              )}
 
               {error && (
                 <div className="px-3.5 py-2 bg-rose-50 dark:bg-rose-950/70 border-t border-rose-200 dark:border-rose-800 flex items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-200 shrink-0">
@@ -1511,8 +1780,11 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user }) 
                         {formatArabicDayLabel(displayedDayKey, todayCairo)}
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                        <span className="text-[10px] font-mono-num font-semibold text-slate-600 dark:text-slate-300">
-                          المرجع: {displayedRefCode}
+                        <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
+                          <span>المرجع:</span>
+                          <span dir="ltr" className="font-mono-num whitespace-nowrap">
+                            {displayedRefCode}
+                          </span>
                         </span>
                         <button
                           type="button"
@@ -1603,11 +1875,25 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user }) 
                             : 'لا توجد رسائل اليوم بعد'}
                         </div>
                         <p className="text-xs text-slate-500 leading-relaxed">
-                          {threadMode === 'archive_day'
-                            ? 'هذا السجل اليومي فارغ أو تم مسح رسائله.'
-                            : isSuperAdmin
-                            ? `بإرسال أول رسالة سيتم فتح محادثة اليوم برقم مرجع (${displayedRefCode}) مع ${activeThreadTarget?.supervisorName || 'المشرف'}.`
-                            : `بإرسال أول رسالة سيتم فتح محادثة اليوم برقم مرجع (${displayedRefCode}) بشكل خاص مع المدير العام.`}
+                          {threadMode === 'archive_day' ? (
+                            'هذا السجل اليومي فارغ أو تم مسح رسائله.'
+                          ) : isSuperAdmin ? (
+                            <>
+                              بإرسال أول رسالة سيتم فتح محادثة اليوم برقم مرجع{' '}
+                              <span dir="ltr" className="inline-block font-mono-num font-semibold whitespace-nowrap">
+                                ({displayedRefCode})
+                              </span>{' '}
+                              مع {activeThreadTarget?.supervisorName || 'المشرف'}.
+                            </>
+                          ) : (
+                            <>
+                              بإرسال أول رسالة سيتم فتح محادثة اليوم برقم مرجع{' '}
+                              <span dir="ltr" className="inline-block font-mono-num font-semibold whitespace-nowrap">
+                                ({displayedRefCode})
+                              </span>{' '}
+                              بشكل خاص مع المدير العام.
+                            </>
+                          )}
                         </p>
                       </div>
                     ) : (

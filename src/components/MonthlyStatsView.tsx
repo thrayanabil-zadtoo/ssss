@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   BarChart3,
   CalendarDays,
+  Eye,
   FileSpreadsheet,
   Layers,
   Printer,
@@ -32,6 +33,7 @@ interface MonthlyStatsViewProps {
   adjustments?: ReconciliationAdjustment[];
   canInternalTransfer?: boolean;
   onOpenInternalTransfer?: () => void;
+  onPreviewRollover2027?: () => void;
   onPrintReport: (data: PrintableReportData) => void;
 }
 
@@ -175,6 +177,7 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
   adjustments = [],
   canInternalTransfer = false,
   onOpenInternalTransfer,
+  onPreviewRollover2027,
   onPrintReport,
 }) => {
   const cairoToday = getCairoNow().cairoDate;
@@ -674,6 +677,16 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onPreviewRollover2027 && (
+              <button
+                type="button"
+                onClick={onPreviewRollover2027}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg cursor-pointer transition-colors"
+              >
+                <Eye className="w-4 h-4 text-amber-700" />
+                <span>معاينة تنبيه 2027</span>
+              </button>
+            )}
             {canInternalTransfer && onOpenInternalTransfer && (
               <button
                 type="button"

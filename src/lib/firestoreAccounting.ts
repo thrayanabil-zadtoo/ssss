@@ -2423,12 +2423,32 @@ export const firestoreApi = {
     const cumIncAfter = cumIncBefore + existing.amountPiasters;
     const cumProfBefore = summaryBefore.totalProfitDuePiasters;
     const cumProfAfter = cumProfBefore + existing.profitPiasters;
-    const nowCairo = getCairoNow().cairoDisplay;
+    const nowInfo = getCairoNow();
+    const nowCairo = nowInfo.cairoDisplay;
+    const approveYear = nowInfo.cairoDate.slice(0, 4);
+    const origTxDateCairo = String(existing.txDateCairo || '');
+    const origYear = origTxDateCairo.slice(0, 4);
+    const isPriorYearRollover =
+      /^\d{4}$/.test(origYear) && /^\d{4}$/.test(approveYear) && origYear < approveYear;
+
+    const effectiveTxDateCairo = isPriorYearRollover ? nowCairo : origTxDateCairo;
+    let effectiveNotes = String(existing.notes || '');
+    if (isPriorYearRollover) {
+      const rolloverTag = `[مُرحَّل من انتظار ${origTxDateCairo} إلى خزنة ${approveYear}]`;
+      if (!effectiveNotes.includes(rolloverTag)) {
+        const joined = effectiveNotes.trim()
+          ? `${effectiveNotes.trim()}\n${rolloverTag}`
+          : rolloverTag;
+        effectiveNotes = joined.slice(0, 1000);
+      }
+    }
 
     const updated: IncomingTransaction & { workspaceId: number } = {
       ...(existing as any),
       workspaceId: wsId,
       status: 'approved',
+      txDateCairo: effectiveTxDateCairo,
+      notes: effectiveNotes,
       walletBalanceBeforePiasters: walletBefore,
       walletBalanceAfterPiasters: walletAfter,
       cumulativeIncomingBeforePiasters: cumIncBefore,
@@ -2449,8 +2469,18 @@ export const firestoreApi = {
         actionType: 'incoming.approve',
         targetType: 'incoming_transaction',
         targetRef: existing.txCode,
-        before: { status: 'pending' },
-        after: { status: 'approved', walletBalanceAfterPiasters: walletAfter },
+        before: { status: 'pending', ...(isPriorYearRollover ? { txDateCairo: origTxDateCairo } : {}) },
+        after: {
+          status: 'approved',
+          walletBalanceAfterPiasters: walletAfter,
+          ...(isPriorYearRollover
+            ? {
+                originalTxDateCairo: origTxDateCairo,
+                txDateCairo: effectiveTxDateCairo,
+                rolledToYear: approveYear,
+              }
+            : {}),
+        },
       });
       await applyAutoSavingsForApprovedIncoming(actor, wsId, updated);
       return { transaction: updated };

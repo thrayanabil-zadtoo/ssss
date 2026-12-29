@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Clock, Download, Plus, Printer, Search, Share2 } from 'lucide-react';
+import { AlertTriangle, Clock, Download, Plus, Printer, Search, Share2 } from 'lucide-react';
 import { exportToExcel, type PrintableReportData } from '../lib/exportUtils.ts';
 import { isInternalTransfer } from '../shared/internalTransfer.ts';
 import { isLimitChannel, resolveTxLimitWalletNumber } from '../shared/limits.ts';
-import { formatPercentFromThousandths, formatPiasters, parseEgpToPiasters } from '../shared/money.ts';
+import { formatPercentFromThousandths, formatPiasters, getCairoNow, parseEgpToPiasters } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
 import {
   CHANNEL_LABELS,
@@ -72,8 +72,20 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
     [transactions]
   );
 
+  const currentCairoYear = getCairoNow().cairoDate.slice(0, 4);
+
   const pendingCount = useMemo(
     () => transactions.filter((t) => t.status === 'pending').length,
+    [transactions]
+  );
+
+  const pending2026Count = useMemo(
+    () =>
+      transactions.filter((t) => {
+        if (t.status !== 'pending') return false;
+        const yr = String(t.txDateCairo || '').slice(0, 4);
+        return /^\d{4}$/.test(yr) && yr <= '2026';
+      }).length,
     [transactions]
   );
 
@@ -186,35 +198,50 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
 
       {/* Pending Incoming Quick Banner */}
       {pendingCount > 0 && (
-        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs sm:text-sm text-amber-900">
-            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>
-              يوجد <strong className="font-mono-num">{pendingCount}</strong> عملية وارد <strong>في الانتظار</strong> (يمكنك التعديل أو الحذف أو الاعتماد — وسيُعتمد وقت الانتظار الأصلي).
-            </span>
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs sm:text-sm text-amber-900">
+              <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                يوجد <strong className="font-mono-num">{pendingCount}</strong> عملية وارد <strong>في الانتظار</strong> (يمكنك التعديل أو الحذف أو الاعتماد — وسيُعتمد وقت الانتظار الأصلي داخل نفس السنة).
+              </span>
+            </div>
+            {statusFilter === 'pending' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('approved');
+                  setPage(1);
+                }}
+                className="px-3.5 py-1.5 text-xs font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg cursor-pointer"
+              >
+                العودة للمعتمدة
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('pending');
+                  setPage(1);
+                }}
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer"
+              >
+                عرض الانتظار ({pendingCount})
+              </button>
+            )}
           </div>
-          {statusFilter === 'pending' ? (
-            <button
-              type="button"
-              onClick={() => {
-                setStatusFilter('approved');
-                setPage(1);
-              }}
-              className="px-3.5 py-1.5 text-xs font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg cursor-pointer"
-            >
-              العودة للمعتمدة
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setStatusFilter('pending');
-                setPage(1);
-              }}
-              className="px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer"
-            >
-              عرض الانتظار ({pendingCount})
-            </button>
+
+          {pending2026Count > 0 && (
+            <div className="flex items-start gap-2 rounded-lg bg-white/80 border border-amber-300/90 px-3 py-2 text-xs text-amber-950 leading-relaxed">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>
+                <strong>تنبيه ترحيل 2026 ← 2027:</strong>{' '}
+                يوجد <strong className="font-mono-num">{pending2026Count}</strong> عملية وارد في الانتظار مسجّلة في عام 2026.
+                {currentCairoYear >= '2027'
+                  ? ` عند اعتمادها الآن في عام ${currentCairoYear} ستدخل تلقائياً في خزنة عام ${currentCairoYear} مع خصم العمولات بشكل طبيعي، وتُدرج في إحصائيات عام ${currentCairoYear}.`
+                  : ' إذا دخل عام 2027 وهي ما زالت في الانتظار ثم تم اعتمادها، فستدخل تلقائياً في خزنة عام 2027 مع خصم العمولات بشكل طبيعي، وتُدرج في إحصائيات عام 2027.'}
+              </span>
+            </div>
           )}
         </div>
       )}
@@ -499,7 +526,14 @@ export const IncomingView: React.FC<IncomingViewProps> = ({
                       ) : t.status === 'approved' ? (
                         <span className="text-emerald-700 font-medium">{t.hasReversal ? 'معتمدة (معكوسة)' : 'معتمدة'}</span>
                       ) : (
-                        <span className="text-amber-700 font-medium">معلقة</span>
+                        <div className="inline-flex flex-col items-start gap-0.5">
+                          <span className="text-amber-700 font-medium">معلقة</span>
+                          {String(t.txDateCairo || '').slice(0, 4) <= '2026' && /^\d{4}$/.test(String(t.txDateCairo || '').slice(0, 4)) && (
+                            <span className="text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 rounded px-1.5 py-0.5">
+                              انتظار {String(t.txDateCairo || '').slice(0, 4)}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="px-3 py-3 text-xs text-slate-600">{t.createdByUsername}</td>

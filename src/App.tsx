@@ -36,6 +36,7 @@ import {
 import { AuditLogView, SettingsAndBackupView } from './components/AuditAndSettingsView.tsx';
 import { DashboardView, type NavTarget } from './components/DashboardView.tsx';
 import { FloatingChatWidget } from './components/FloatingChatWidget.tsx';
+import { YearRollover2027Notice } from './components/YearRollover2027Notice.tsx';
 import { FrozenFundsView } from './components/FrozenFundsView.tsx';
 import { FrozenStatsPanel } from './components/FrozenStatsPanel.tsx';
 import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
@@ -287,6 +288,7 @@ export default function App() {
   const [showNewIncoming, setShowNewIncoming] = useState(false);
   const [showNewOutgoing, setShowNewOutgoing] = useState(false);
   const [showInternalTransfer, setShowInternalTransfer] = useState(false);
+  const [previewRollover2027, setPreviewRollover2027] = useState(false);
   const [showCollectProfit, setShowCollectProfit] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showLoginLogsModal, setShowLoginLogsModal] = useState(false);
@@ -1641,6 +1643,11 @@ export default function App() {
                         ? () => setShowInternalTransfer(true)
                         : undefined
                     }
+                    onPreviewRollover2027={
+                      !isPreviewing && user.isSuperAdmin
+                        ? () => setPreviewRollover2027(true)
+                        : undefined
+                    }
                     onPrintReport={handlePrintReport}
                   />
                 )}
@@ -2164,6 +2171,13 @@ export default function App() {
       )}
 
       {!isPreviewing && canUseMainChat(user) && <FloatingChatWidget user={user} />}
+      {!isPreviewing && (
+        <YearRollover2027Notice
+          user={user}
+          forcePreview={previewRollover2027}
+          onClosePreview={() => setPreviewRollover2027(false)}
+        />
+      )}
 
       <SavingsCelebrationOverlay
         event={celebrationQueue[0] ?? null}
