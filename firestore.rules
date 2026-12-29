@@ -61,6 +61,22 @@ service cloud.firestore {
       );
     }
 
+    function isMainSubSupervisor() {
+      return isActiveUser()
+        && currentUser().isSuperAdmin == false
+        && currentUser().accountScope == 'shared_main'
+        && currentUser().workspaceId == 1;
+    }
+
+    function canAccessChatThread(wsDocId, threadUid) {
+      return wsDocId == 'ws_1'
+        && isValidId(threadUid)
+        && (
+          isSuperAdmin()
+          || (isMainSubSupervisor() && threadUid == request.auth.uid)
+        );
+    }
+
     function isWorkspaceOwner(wsDocId) {
       return isActiveUser()
         && isValidId(wsDocId)
@@ -510,6 +526,119 @@ service cloud.firestore {
         && d.notes is string && d.notes.size() <= 1000
         && d.createdByUserId is int && d.createdByUserId >= 1
         && d.createdByUsername is string && d.createdByUsername.size() >= 1 && d.createdByUsername.size() <= 64
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && d.createdAtMs is int && d.createdAtMs >= 0;
+    }
+
+    function validChatImageData(val) {
+      return val == null || (
+        val is string
+        && val.size() >= 30
+        && val.size() <= 550000
+        && (
+          val[0:22] == 'data:image/png;base64,'
+          || val[0:23] == 'data:image/jpeg;base64,'
+          || val[0:22] == 'data:image/jpg;base64,'
+          || val[0:23] == 'data:image/webp;base64,'
+        )
+      );
+    }
+
+    function isValidChatThread(d, threadUid) {
+      return d.keys().hasAll([
+          'threadUid', 'workspaceId', 'supervisorUserId', 'supervisorUsername',
+          'supervisorName', 'lastMessageText', 'lastSenderUid', 'lastSenderIsSuperAdmin',
+          'lastMessageAtCairo', 'lastMessageAtMs', 'lastAdminReadMs', 'lastSupervisorReadMs'
+        ])
+        && d.keys().hasOnly([
+          'threadUid', 'workspaceId', 'supervisorUserId', 'supervisorUsername',
+          'supervisorName', 'lastMessageText', 'lastSenderUid', 'lastSenderIsSuperAdmin',
+          'lastMessageAtCairo', 'lastMessageAtMs', 'lastAdminReadMs', 'lastSupervisorReadMs'
+        ])
+        && isValidId(d.threadUid)
+        && d.threadUid == threadUid
+        && d.workspaceId == 1
+        && d.supervisorUserId is int && d.supervisorUserId >= 1
+        && d.supervisorUsername is string && d.supervisorUsername.size() >= 1 && d.supervisorUsername.size() <= 64
+        && d.supervisorName is string && d.supervisorName.size() >= 1 && d.supervisorName.size() <= 120
+        && d.lastMessageText is string && d.lastMessageText.size() <= 160
+        && d.lastSenderUid is string && d.lastSenderUid.size() <= 128
+        && d.lastSenderIsSuperAdmin is bool
+        && d.lastMessageAtCairo is string && d.lastMessageAtCairo.size() <= 32
+        && d.lastMessageAtMs is int && d.lastMessageAtMs >= 0
+        && d.lastAdminReadMs is int && d.lastAdminReadMs >= 0
+        && d.lastSupervisorReadMs is int && d.lastSupervisorReadMs >= 0;
+    }
+
+    function isValidDayKey(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidChatDay(d, threadUid, dayKey) {
+      return d.keys().hasAll([
+          'dayKey', 'referenceCode', 'threadUid', 'workspaceId', 'supervisorUserId',
+          'supervisorUsername', 'supervisorName', 'status', 'messageCount',
+          'lastMessageText', 'lastSenderUid', 'lastSenderIsSuperAdmin',
+          'lastMessageAtCairo', 'lastMessageAtMs', 'lastAdminReadMs',
+          'lastSupervisorReadMs', 'createdAtCairo'
+        ])
+        && d.keys().hasOnly([
+          'dayKey', 'referenceCode', 'threadUid', 'workspaceId', 'supervisorUserId',
+          'supervisorUsername', 'supervisorName', 'status', 'messageCount',
+          'lastMessageText', 'lastSenderUid', 'lastSenderIsSuperAdmin',
+          'lastMessageAtCairo', 'lastMessageAtMs', 'lastAdminReadMs',
+          'lastSupervisorReadMs', 'createdAtCairo'
+        ])
+        && isValidDayKey(d.dayKey)
+        && d.dayKey == dayKey
+        && d.referenceCode is string && d.referenceCode.size() >= 1 && d.referenceCode.size() <= 40
+        && isValidId(d.threadUid)
+        && d.threadUid == threadUid
+        && d.workspaceId == 1
+        && d.supervisorUserId is int && d.supervisorUserId >= 1
+        && d.supervisorUsername is string && d.supervisorUsername.size() >= 1 && d.supervisorUsername.size() <= 64
+        && d.supervisorName is string && d.supervisorName.size() >= 1 && d.supervisorName.size() <= 120
+        && d.status in ['active', 'archived']
+        && d.messageCount is int && d.messageCount >= 0
+        && d.lastMessageText is string && d.lastMessageText.size() <= 160
+        && d.lastSenderUid is string && d.lastSenderUid.size() <= 128
+        && d.lastSenderIsSuperAdmin is bool
+        && d.lastMessageAtCairo is string && d.lastMessageAtCairo.size() <= 32
+        && d.lastMessageAtMs is int && d.lastMessageAtMs >= 0
+        && d.lastAdminReadMs is int && d.lastAdminReadMs >= 0
+        && d.lastSupervisorReadMs is int && d.lastSupervisorReadMs >= 0
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32;
+    }
+
+    function isValidChatMessage(d, threadUid, msgId) {
+      return d.keys().hasAll([
+          'id', 'workspaceId', 'threadUid', 'senderUid', 'senderUserId', 'senderUsername',
+          'senderName', 'senderIsSuperAdmin', 'text', 'imageData',
+          'likedBy', 'seenBy', 'seenAt', 'createdAtCairo', 'createdAtMs'
+        ])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'threadUid', 'dayKey', 'referenceCode', 'senderUid', 'senderUserId', 'senderUsername',
+          'senderName', 'senderIsSuperAdmin', 'text', 'imageData',
+          'likedBy', 'seenBy', 'seenAt', 'createdAtCairo', 'createdAtMs'
+        ])
+        && isValidId(d.id)
+        && d.id == msgId
+        && d.workspaceId == 1
+        && isValidId(d.threadUid)
+        && d.threadUid == threadUid
+        && (!('dayKey' in d) || isValidDayKey(d.dayKey))
+        && (!('referenceCode' in d) || (d.referenceCode is string && d.referenceCode.size() >= 1 && d.referenceCode.size() <= 40))
+        && isValidId(d.senderUid)
+        && d.senderUserId is int && d.senderUserId >= 1
+        && d.senderUsername is string && d.senderUsername.size() >= 1 && d.senderUsername.size() <= 64
+        && d.senderName is string && d.senderName.size() >= 1 && d.senderName.size() <= 120
+        && d.senderIsSuperAdmin is bool
+        && d.text is string && d.text.size() <= 2000
+        && validChatImageData(d.imageData)
+        && (d.text.size() > 0 || d.imageData != null)
+        && d.likedBy is map && d.likedBy.size() <= 10
+        && d.seenBy is map && d.seenBy.size() <= 10
+        && d.seenAt is map && d.seenAt.size() <= 10
         && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
         && d.createdAtMs is int && d.createdAtMs >= 0;
     }
@@ -1106,6 +1235,155 @@ service cloud.firestore {
           && incoming().username == currentUser().username;
         allow update: if false;
         allow delete: if isValidId(logDocId) && isSuperAdmin();
+      }
+
+      // Private 1-to-1 support threads strictly between Super Admin and each shared_main sub-supervisor
+      // Sub-supervisors can NEVER read, list, or message any other sub-supervisor's thread.
+      match /chatThreads/{threadUid} {
+        allow get: if canAccessChatThread(wsDocId, threadUid);
+        allow list: if wsDocId == 'ws_1' && (
+          isSuperAdmin()
+          || (isMainSubSupervisor() && existing().threadUid == request.auth.uid)
+        );
+        allow create: if canAccessChatThread(wsDocId, threadUid)
+          && isValidChatThread(incoming(), threadUid)
+          && (
+            (isMainSubSupervisor() && incoming().supervisorUserId == currentUser().numericId && incoming().supervisorUsername == currentUser().username)
+            || isSuperAdmin()
+          );
+        allow update: if canAccessChatThread(wsDocId, threadUid)
+          && isValidChatThread(incoming(), threadUid)
+          && incoming().threadUid == existing().threadUid
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().supervisorUserId == existing().supervisorUserId
+          && incoming().supervisorUsername == existing().supervisorUsername
+          && (
+            (
+              isSuperAdmin()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'supervisorName', 'lastMessageText', 'lastSenderUid', 'lastSenderIsSuperAdmin',
+                'lastMessageAtCairo', 'lastMessageAtMs', 'lastAdminReadMs'
+              ])
+            )
+            || (
+              isMainSubSupervisor()
+              && threadUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'supervisorName', 'lastMessageText', 'lastSenderUid', 'lastSenderIsSuperAdmin',
+                'lastMessageAtCairo', 'lastMessageAtMs', 'lastSupervisorReadMs'
+              ])
+            )
+          );
+        allow delete: if wsDocId == 'ws_1' && isValidId(threadUid) && isSuperAdmin();
+
+        // Daily conversation reference & archive index (one doc per Cairo day with messages)
+        match /days/{dayKey} {
+          allow get: if isValidDayKey(dayKey) && canAccessChatThread(wsDocId, threadUid);
+          allow list: if canAccessChatThread(wsDocId, threadUid);
+          allow create: if isValidDayKey(dayKey)
+            && canAccessChatThread(wsDocId, threadUid)
+            && isValidChatDay(incoming(), threadUid, dayKey)
+            && (
+              (isMainSubSupervisor() && incoming().supervisorUserId == currentUser().numericId && incoming().supervisorUsername == currentUser().username)
+              || isSuperAdmin()
+            );
+          allow update: if isValidDayKey(dayKey)
+            && canAccessChatThread(wsDocId, threadUid)
+            && isValidChatDay(incoming(), threadUid, dayKey)
+            && incoming().dayKey == existing().dayKey
+            && incoming().referenceCode == existing().referenceCode
+            && incoming().threadUid == existing().threadUid
+            && incoming().workspaceId == existing().workspaceId
+            && incoming().supervisorUserId == existing().supervisorUserId
+            && incoming().supervisorUsername == existing().supervisorUsername
+            && incoming().createdAtCairo == existing().createdAtCairo
+            && (
+              (
+                isSuperAdmin()
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'supervisorName', 'status', 'messageCount', 'lastMessageText',
+                  'lastSenderUid', 'lastSenderIsSuperAdmin', 'lastMessageAtCairo',
+                  'lastMessageAtMs', 'lastAdminReadMs'
+                ])
+              )
+              || (
+                isMainSubSupervisor()
+                && threadUid == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'supervisorName', 'messageCount', 'lastMessageText',
+                  'lastSenderUid', 'lastSenderIsSuperAdmin', 'lastMessageAtCairo',
+                  'lastMessageAtMs', 'lastSupervisorReadMs'
+                ])
+              )
+            );
+          allow delete: if isValidDayKey(dayKey) && wsDocId == 'ws_1' && isValidId(threadUid) && isSuperAdmin();
+        }
+
+        match /messages/{messageId} {
+          allow get: if isValidId(messageId)
+            && canAccessChatThread(wsDocId, threadUid)
+            && existing().threadUid == threadUid;
+          allow list: if canAccessChatThread(wsDocId, threadUid);
+          allow create: if isValidId(messageId)
+            && canAccessChatThread(wsDocId, threadUid)
+            && isValidChatMessage(incoming(), threadUid, messageId)
+            && incoming().senderUid == request.auth.uid
+            && incoming().senderUserId == currentUser().numericId
+            && incoming().senderUsername == currentUser().username
+            && incoming().senderIsSuperAdmin == currentUser().isSuperAdmin
+            && incoming().likedBy.size() == 0
+            && incoming().seenBy.keys().hasOnly([request.auth.uid])
+            && incoming().seenAt.keys().hasOnly([request.auth.uid]);
+          allow update: if isValidId(messageId)
+            && canAccessChatThread(wsDocId, threadUid)
+            && isValidChatMessage(incoming(), threadUid, messageId)
+            && incoming().id == existing().id
+            && incoming().workspaceId == existing().workspaceId
+            && incoming().threadUid == existing().threadUid
+            && incoming().senderUid == existing().senderUid
+            && incoming().senderUserId == existing().senderUserId
+            && incoming().senderUsername == existing().senderUsername
+            && incoming().senderName == existing().senderName
+            && incoming().senderIsSuperAdmin == existing().senderIsSuperAdmin
+            && incoming().text == existing().text
+            && incoming().imageData == existing().imageData
+            && incoming().createdAtCairo == existing().createdAtCairo
+            && incoming().createdAtMs == existing().createdAtMs
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likedBy', 'seenBy', 'seenAt'])
+            && (
+              !('likedBy' in incoming().diff(existing()).affectedKeys())
+              || (
+                incoming().likedBy.diff(existing().likedBy).affectedKeys().hasOnly([request.auth.uid])
+                && (
+                  !(request.auth.uid in incoming().likedBy)
+                  || (incoming().likedBy[request.auth.uid] is string && incoming().likedBy[request.auth.uid].size() >= 1 && incoming().likedBy[request.auth.uid].size() <= 120)
+                )
+              )
+            )
+            && (
+              !('seenBy' in incoming().diff(existing()).affectedKeys())
+              || (
+                incoming().seenBy.diff(existing().seenBy).affectedKeys().hasOnly([request.auth.uid])
+                && (
+                  !(request.auth.uid in incoming().seenBy)
+                  || (incoming().seenBy[request.auth.uid] is string && incoming().seenBy[request.auth.uid].size() >= 1 && incoming().seenBy[request.auth.uid].size() <= 120)
+                )
+              )
+            )
+            && (
+              !('seenAt' in incoming().diff(existing()).affectedKeys())
+              || (
+                incoming().seenAt.diff(existing().seenAt).affectedKeys().hasOnly([request.auth.uid])
+                && (
+                  !(request.auth.uid in incoming().seenAt)
+                  || (incoming().seenAt[request.auth.uid] is string && incoming().seenAt[request.auth.uid].size() >= 1 && incoming().seenAt[request.auth.uid].size() <= 32)
+                )
+              )
+            );
+          allow delete: if isValidId(messageId)
+            && canAccessChatThread(wsDocId, threadUid)
+            && (isSuperAdmin() || existing().senderUid == request.auth.uid);
+        }
       }
     }
   }

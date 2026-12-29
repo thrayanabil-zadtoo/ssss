@@ -410,6 +410,76 @@
         "createdAtMs": { "type": "integer" }
       },
       "required": ["id", "workspaceId", "txCode", "kind", "channel", "currency", "accountLabel", "partyName", "amountCents", "feePercentThousandths", "feeCents", "netAmountCents", "toChannel", "toCurrency", "toAccountLabel", "toAmountCents", "exchangeRateText", "txDateCairo", "referenceNumber", "notes", "createdByUserId", "createdByUsername", "createdAtCairo", "createdAtMs"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "Private 1-to-1 support chat thread metadata strictly between the super admin and one shared_main sub-supervisor.",
+      "type": "object",
+      "properties": {
+        "threadUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "integer" },
+        "supervisorUserId": { "type": "integer" },
+        "supervisorUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "supervisorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lastMessageText": { "type": "string", "maxLength": 160 },
+        "lastSenderUid": { "type": "string", "maxLength": 128 },
+        "lastSenderIsSuperAdmin": { "type": "boolean" },
+        "lastMessageAtCairo": { "type": "string", "maxLength": 32 },
+        "lastMessageAtMs": { "type": "integer" },
+        "lastAdminReadMs": { "type": "integer" },
+        "lastSupervisorReadMs": { "type": "integer" }
+      },
+      "required": ["threadUid", "workspaceId", "supervisorUserId", "supervisorUsername", "supervisorName", "lastMessageText", "lastSenderUid", "lastSenderIsSuperAdmin", "lastMessageAtCairo", "lastMessageAtMs", "lastAdminReadMs", "lastSupervisorReadMs"]
+    },
+    "ChatDayArchive": {
+      "title": "ChatDayArchive",
+      "description": "Per-day conversation reference and archive metadata strictly isolated inside a single sub-supervisor's private support thread with the super admin.",
+      "type": "object",
+      "properties": {
+        "dayKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "referenceCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "threadUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "integer" },
+        "supervisorUserId": { "type": "integer" },
+        "supervisorUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "supervisorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "messageCount": { "type": "integer" },
+        "lastMessageText": { "type": "string", "maxLength": 160 },
+        "lastSenderUid": { "type": "string", "maxLength": 128 },
+        "lastSenderIsSuperAdmin": { "type": "boolean" },
+        "lastMessageAtCairo": { "type": "string", "maxLength": 32 },
+        "lastMessageAtMs": { "type": "integer" },
+        "lastAdminReadMs": { "type": "integer" },
+        "lastSupervisorReadMs": { "type": "integer" },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 }
+      },
+      "required": ["dayKey", "referenceCode", "threadUid", "workspaceId", "supervisorUserId", "supervisorUsername", "supervisorName", "status", "messageCount", "lastMessageText", "lastSenderUid", "lastSenderIsSuperAdmin", "lastMessageAtCairo", "lastMessageAtMs", "lastAdminReadMs", "lastSupervisorReadMs", "createdAtCairo"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Private 1-to-1 support chat message strictly isolated between the super admin and the thread's owning shared_main sub-supervisor.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "integer" },
+        "threadUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dayKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "Cairo calendar date bucket (YYYY-MM-DD) for daily conversation classification and archiving." },
+        "referenceCode": { "type": "string", "minLength": 1, "maxLength": 40, "description": "Daily conversation reference code (e.g. CHAT-20261228-U2)." },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUserId": { "type": "integer" },
+        "senderUsername": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderIsSuperAdmin": { "type": "boolean" },
+        "text": { "type": "string", "maxLength": 2000 },
+        "imageData": { "type": ["string", "null"], "maxLength": 550000 },
+        "likedBy": { "type": "object", "description": "Map of user UID -> display name for likes on this message (max 10 entries)." },
+        "seenBy": { "type": "object", "description": "Map of user UID -> display name for users who read this message (max 10 entries)." },
+        "seenAt": { "type": "object", "description": "Map of user UID -> Cairo timestamp string for when each user read this message (max 10 entries)." },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdAtMs": { "type": "integer" }
+      },
+      "required": ["id", "workspaceId", "threadUid", "senderUid", "senderUserId", "senderUsername", "senderName", "senderIsSuperAdmin", "text", "imageData", "likedBy", "seenBy", "seenAt", "createdAtCairo", "createdAtMs"]
     }
   },
   "firestore": {
@@ -484,6 +554,18 @@
     "/workspaces/{wsDocId}/loginLogs/{logDocId}": {
       "schema": { "$ref": "#/entities/LoginLog" },
       "description": "Workspace append-only login and logout history readable only by the actor and the super admin."
+    },
+    "/workspaces/{wsDocId}/chatThreads/{threadUid}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "Private 1-to-1 support thread metadata between the super admin and one shared_main sub-supervisor (never between sub-supervisors or isolated branches)."
+    },
+    "/workspaces/{wsDocId}/chatThreads/{threadUid}/days/{dayKey}": {
+      "schema": { "$ref": "#/entities/ChatDayArchive" },
+      "description": "Daily conversation reference and archive index strictly scoped to the super admin and threadUid."
+    },
+    "/workspaces/{wsDocId}/chatThreads/{threadUid}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside a private 1-to-1 support thread strictly readable and writable only by the super admin and threadUid."
     }
   }
 }

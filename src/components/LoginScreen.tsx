@@ -1,38 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Eye, EyeOff, Fingerprint, KeyRound, Lock, LogOut, ShieldCheck, User } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, User } from 'lucide-react';
 import { api, setAuthToken } from '../lib/api.ts';
-import {
-  clearBiometricRegistration,
-  getBiometricRegistration,
-  isBiometricSupported,
-  isPlatformAuthenticatorAvailable,
-  registerBiometricForUser,
-  setTabBiometricUnlocked,
-  verifyBiometricOnDevice,
-  type BiometricRegistration,
-} from '../lib/biometricAuth.ts';
 import type { AuthUser } from '../shared/types.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface LoginScreenProps {
   onAuthenticated: (user: AuthUser) => void;
   mustChangeUser?: AuthUser | null;
-  /** Set when a valid Firebase session exists on this device and biometric unlock is required */
-  biometricLockedUser?: AuthUser | null;
-  onBiometricUnlocked?: () => void;
-  onLogoutLocked?: () => void;
 }
 
-type AuthMethod = 'password' | 'biometric';
-
-export const LoginScreen: React.FC<LoginScreenProps> = ({
-  onAuthenticated,
-  mustChangeUser,
-  biometricLockedUser,
-  onBiometricUnlocked,
-  onLogoutLocked,
-}) => {
-  const [statusLoading, setStatusLoading] = useState(!mustChangeUser && !biometricLockedUser);
+export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated, mustChangeUser }) => {
+  const [statusLoading, setStatusLoading] = useState(!mustChangeUser);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
 
   const [username, setUsername] = useState('zadtoo');
@@ -47,45 +25,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [biometricNotice, setBiometricNotice] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [providerDisabled, setProviderDisabled] = useState(false);
 
-  // Biometric state
-  const [bioReg, setBioReg] = useState<BiometricRegistration | null>(() => getBiometricRegistration());
-  const [bioAvailable, setBioAvailable] = useState<boolean>(false);
-  const [bioChecked, setBioChecked] = useState<boolean>(false);
-  const [bioBusy, setBioBusy] = useState(false);
-  const [authMethod, setAuthMethod] = useState<AuthMethod>(() =>
-    biometricLockedUser ? 'biometric' : 'password'
-  );
-  const [enrollAfterLogin, setEnrollAfterLogin] = useState(false);
-
-  const bioSupported = isBiometricSupported();
-
-  useEffect(() => {
-    let active = true;
-    isPlatformAuthenticatorAvailable().then((avail) => {
-      if (!active) return;
-      setBioAvailable(avail);
-      setBioChecked(true);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (biometricLockedUser) {
-      setAuthMethod('biometric');
-      setStatusLoading(false);
-      setBioReg(getBiometricRegistration());
-      if (biometricLockedUser.username) setUsername(biometricLockedUser.username);
-    }
-  }, [biometricLockedUser]);
-
   const checkStatus = React.useCallback(() => {
-    if (mustChangeUser || biometricLockedUser) return () => {};
+    if (mustChangeUser) return () => {};
     let active = true;
     setStatusLoading(true);
     setStatusError(null);
@@ -94,10 +38,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       .then((res) => {
         if (!active) return;
         setNeedsBootstrap(res.needsBootstrap);
-        const existingBio = getBiometricRegistration();
-        if (existingBio?.username) {
-          setUsername(existingBio.username);
-        } else if (res.defaultUsername) {
+        if (res.defaultUsername) {
           setUsername(res.defaultUsername);
         }
       })
@@ -111,85 +52,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     return () => {
       active = false;
     };
-  }, [mustChangeUser, biometricLockedUser]);
+  }, [mustChangeUser]);
 
   useEffect(() => {
     return checkStatus();
   }, [checkStatus]);
 
-  const triggerBiometricUnlock = async () => {
-    setError(null);
-    setBiometricNotice(null);
-    if (!biometricLockedUser) {
-      // Signed out — cannot restore Firebase session without password on a static SPA
-      if (bioReg) {
-        setBiometricNotice(
-          `تم تسجيل الخروج من الحساب (${bioReg.fullName}). أدخل كلمة المرور مرة واحدة لإعادة ربط جلستك — وستبقى البصمة مفعّلة لهذا الجهاز تلقائياً.`
-        );
-      } else {
-        setEnrollAfterLogin(true);
-        setBiometricNotice(
-          'لتفعيل الدخول بالبصمة على هذا الجهاز: أدخل اسم المستخدم وكلمة المرور الآن لمرة واحدة، وستظهر لك نافذة البصمة فوراً بعد الدخول.'
-        );
-      }
-      setAuthMethod('password');
-      return;
-    }
-
-    setBioBusy(true);
-    try {
-      const res = await verifyBiometricOnDevice();
-      if (res.ok) {
-        onBiometricUnlocked?.();
-      } else {
-        setError(res.error);
-      }
-    } finally {
-      setBioBusy(false);
-    }
-  };
-
-  const handleSelectBiometricMethod = () => {
-    setError(null);
-    setBiometricNotice(null);
-    setAuthMethod('biometric');
-    if (biometricLockedUser) {
-      void triggerBiometricUnlock();
-    } else if (!bioReg && bioSupported) {
-      setEnrollAfterLogin(true);
-    }
-  };
-
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setBiometricNotice(null);
     setProviderDisabled(false);
     setSubmitting(true);
     try {
       const res = await api.login(username.trim(), password);
       setAuthToken(res.token);
-
-      // Keep biometric registration if it already belongs to this user
-      const existingReg = getBiometricRegistration();
-      if (existingReg && existingReg.userId !== res.user.id) {
-        clearBiometricRegistration();
-      }
-
-      if (enrollAfterLogin && bioSupported && (!existingReg || existingReg.userId !== res.user.id)) {
-        const regResult = await registerBiometricForUser({
-          id: res.user.id,
-          username: res.user.username,
-          fullName: res.user.fullName,
-        });
-        if (!regResult.ok) {
-          // Do not block sign-in if the user cancels the optional biometric prompt
-          setTabBiometricUnlocked(true);
-        }
-      } else {
-        setTabBiometricUnlocked(true);
-      }
-
       onAuthenticated(res.user);
     } catch (err: any) {
       if (err?.code === 'AUTH_PROVIDER_DISABLED') setProviderDisabled(true);
@@ -215,7 +91,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     try {
       const res = await api.bootstrapAdmin({ username: username.trim(), fullName: fullName.trim(), password });
       setAuthToken(res.token);
-      setTabBiometricUnlocked(true);
       onAuthenticated(res.user);
     } catch (err: any) {
       if (err?.code === 'AUTH_PROVIDER_DISABLED') setProviderDisabled(true);
@@ -239,7 +114,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setSubmitting(true);
     try {
       const res = await api.changePassword(currentPassword, newPassword);
-      setTabBiometricUnlocked(true);
       onAuthenticated(res.user);
     } catch (err: any) {
       setError(err.message || 'تعذر تحديث كلمة المرور');
@@ -247,9 +121,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setSubmitting(false);
     }
   };
-
-  const showMethodChooser = !statusLoading && !statusError && !mustChangeUser && !needsBootstrap;
-  const hasBioForThisUser = Boolean(bioReg && (!biometricLockedUser || bioReg.userId === biometricLockedUser.id));
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
@@ -263,48 +134,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             نظام الإدارة المحاسبية للوارد والصادر والأرباح المستقلة
           </p>
         </div>
-
-        {/* Auth method switcher: Password | Fingerprint */}
-        {showMethodChooser && (
-          <div
-            role="tablist"
-            aria-label="اختيار طريقة الدخول"
-            className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 border border-slate-200 rounded-xl mb-5"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={authMethod === 'password'}
-              onClick={() => {
-                setError(null);
-                setBiometricNotice(null);
-                setAuthMethod('password');
-              }}
-              className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                authMethod === 'password'
-                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>كلمة المرور</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={authMethod === 'biometric'}
-              onClick={handleSelectBiometricMethod}
-              className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                authMethod === 'biometric'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Fingerprint className="w-4 h-4" />
-              <span>البصمة</span>
-            </button>
-          </div>
-        )}
 
         {providerDisabled && (
           <div className="mb-4 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-xs leading-relaxed space-y-2">
@@ -473,133 +302,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               {submitting ? 'جارٍ التفعيل...' : 'تفعيل حساب المدير والدخول'}
             </button>
           </form>
-        ) : authMethod === 'biometric' ? (
-          <div className="space-y-4 text-center py-2">
-            {error && (
-              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs text-right leading-relaxed">
-                {error}
-              </div>
-            )}
-
-            {biometricLockedUser ? (
-              <>
-                <div className="space-y-1">
-                  <div className="text-xs text-slate-500">مرحباً بعودتك</div>
-                  <div className="text-lg font-extrabold text-slate-900">{biometricLockedUser.fullName}</div>
-                  <div className="text-xs font-mono-num text-slate-400">@{biometricLockedUser.username}</div>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={bioBusy}
-                  onClick={() => void triggerBiometricUnlock()}
-                  className="mx-auto w-24 h-24 rounded-full bg-slate-900 hover:bg-slate-800 active:scale-95 disabled:opacity-60 text-amber-300 border-4 border-amber-300/40 shadow-md flex flex-col items-center justify-center gap-1 transition cursor-pointer"
-                  aria-label="فتح الحساب بالبصمة"
-                >
-                  <Fingerprint className={`w-10 h-10 ${bioBusy ? 'animate-pulse' : ''}`} />
-                </button>
-
-                <p className="text-xs font-semibold text-slate-700">
-                  {bioBusy ? 'جارٍ التحقق عبر مستشعر البصمة...' : 'اضغط على علامة البصمة لفتح حسابك فوراً'}
-                </p>
-
-                <div className="pt-2 flex flex-col gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      setAuthMethod('password');
-                    }}
-                    className="w-full py-2 px-3 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-                  >
-                    استخدام كلمة المرور بدلاً من البصمة
-                  </button>
-                  {onLogoutLocked && (
-                    <button
-                      type="button"
-                      onClick={onLogoutLocked}
-                      className="w-full py-2 px-3 rounded-lg text-xs font-semibold text-rose-700 hover:bg-rose-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>تسجيل خروج كامل / تبديل الحساب</span>
-                    </button>
-                  )}
-                </div>
-              </>
-            ) : !bioSupported || (bioChecked && !bioAvailable) ? (
-              <div className="space-y-3 py-2">
-                <div className="mx-auto w-16 h-16 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center">
-                  <Fingerprint className="w-8 h-8" />
-                </div>
-                <div className="text-sm font-bold text-slate-900">البصمة غير متاحة على هذا المتصفح حالياً</div>
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  يتطلب الدخول بالبصمة فتح التطبيق مباشرة عبر HTTPS على هاتف أو جهاز يدعم البصمة أو قفل الوجه (مثل Chrome على Android أو Safari على iPhone).
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setAuthMethod('password')}
-                  className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
-                >
-                  الدخول بكلمة المرور
-                </button>
-              </div>
-            ) : hasBioForThisUser ? (
-              <div className="space-y-3 py-2">
-                <div className="mx-auto w-20 h-20 rounded-full bg-emerald-50 border-2 border-emerald-200 text-emerald-700 flex items-center justify-center">
-                  <Fingerprint className="w-10 h-10" />
-                </div>
-                <div className="text-sm font-bold text-slate-900">البصمة مفعّلة لحساب {bioReg?.fullName}</div>
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  لأنك قمت بتسجيل الخروج بالكامل، يرجى إدخال كلمة المرور مرة واحدة لإعادة ربط جلستك بهذا الجهاز — ولن تحتاج لإدخالها عند فتح التطبيق مرة أخرى.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setAuthMethod('password');
-                  }}
-                  className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
-                >
-                  إدخال كلمة المرور وإعادة التفعيل
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-3.5 py-2">
-                <div className="mx-auto w-20 h-20 rounded-full bg-slate-900 text-amber-300 border-4 border-amber-300/35 flex items-center justify-center shadow-sm">
-                  <Fingerprint className="w-10 h-10" />
-                </div>
-                <div className="text-sm font-bold text-slate-900">تفعيل الدخول بالبصمة لهذا الجهاز</div>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  لا يتم حفظ كلمة المرور على جهازك إطلاقاً. أدخل اسم المستخدم وكلمة المرور الآن لمرة واحدة فقط، وسيتم تشغيل مستشعر البصمة تلقائياً فور دخولك لتفعيل الفتح السريع بالبصمة.
-                </p>
-                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>تم تحديد خيار تفعيل البصمة بعد الدخول</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEnrollAfterLogin(true);
-                    setError(null);
-                    setAuthMethod('password');
-                  }}
-                  className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg cursor-pointer"
-                >
-                  متابعة بإدخال كلمة المرور وتفعيل البصمة
-                </button>
-              </div>
-            )}
-          </div>
         ) : (
           <form onSubmit={handleLogin} className="space-y-4">
             {error && (
               <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>
-            )}
-
-            {biometricNotice && (
-              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-xs leading-relaxed">
-                {biometricNotice}
-              </div>
             )}
 
             <div>
@@ -644,44 +350,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </div>
             </div>
 
-            {!biometricLockedUser && bioSupported && !hasBioForThisUser && (
-              <label className="flex items-center gap-2.5 p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-slate-50 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={enrollAfterLogin}
-                  onChange={(e) => setEnrollAfterLogin(e.target.checked)}
-                  className="w-4 h-4 accent-slate-900 rounded cursor-pointer"
-                />
-                <Fingerprint className="w-4 h-4 text-slate-700 shrink-0" />
-                <span className="text-xs font-medium text-slate-700">
-                  تفعيل البصمة لهذا الجهاز بعد تسجيل الدخول
-                </span>
-              </label>
-            )}
-
-            <div className="flex items-stretch gap-2">
-              <button
-                type="submit"
-                disabled={submitting}
-                className="flex-1 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
-              >
-                {submitting
-                  ? 'جارٍ التحقق...'
-                  : enrollAfterLogin && !hasBioForThisUser
-                  ? 'دخول وتفعيل البصمة'
-                  : 'دخول المشرف'}
-              </button>
-              <button
-                type="button"
-                disabled={submitting || bioBusy}
-                onClick={handleSelectBiometricMethod}
-                title={biometricLockedUser ? 'فتح الحساب بالبصمة' : 'تفعيل أو اختيار الدخول بالبصمة'}
-                aria-label="الدخول بالبصمة"
-                className="w-11 shrink-0 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-900 hover:text-amber-300 hover:border-slate-900 text-slate-700 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <Fingerprint className="w-5 h-5" />
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+            >
+              {submitting ? 'جارٍ التحقق...' : 'دخول المشرف'}
+            </button>
 
             <p className="text-xs text-center text-slate-500 pt-1">
               الدخول مقتصر على المشرفين المعتمدين فقط
