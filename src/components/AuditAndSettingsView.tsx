@@ -24,6 +24,7 @@ import {
   type StoredDailyBackupRecord,
 } from '../lib/autoDailyBackup.ts';
 import { downloadJsonFile } from '../lib/exportUtils.ts';
+import { canUseMainChat } from '../lib/firestoreChat.ts';
 import { recordExternalBackupDownload } from '../lib/uiPreferences.ts';
 import { formatPercentFromThousandths, getCairoNow, parsePercentToThousandths } from '../shared/money.ts';
 import { userHasPermission } from '../shared/permissions_client.ts';
@@ -518,7 +519,9 @@ export const SettingsAndBackupView: React.FC<SettingsAndBackupViewProps> = ({
       {error && <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-sm">{error}</div>}
       {notice && <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">{notice}</div>}
 
-      <NotificationSettingsCard />
+      {(user.isSuperAdmin || canUseMainChat(user)) && (
+        <NotificationSettingsCard scope={user.isSuperAdmin ? 'admin' : 'chat_only'} />
+      )}
 
       {canEditSettings && (
         <form onSubmit={handleSaveSettings} className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">

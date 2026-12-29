@@ -22,7 +22,31 @@ import {
   setAppNotificationSoundEnabled,
   subscribeToAppNotificationsState,
   type AppNotificationsState,
+  type NotificationScope,
 } from '../lib/appNotifications.ts';
+
+function getScopeCopy(scope: NotificationScope) {
+  if (scope === 'admin') {
+    return {
+      subtitle: 'المحادثات، إضافة وارد، وإضافة صادر فقط',
+      activeDesc: 'تصلك تنبيهات فورية للمحادثات، إضافة وارد، وإضافة صادر فقط.',
+      inactiveDesc: 'فعّلها ليصلك تنبيه فوري للمحادثات، إضافة وارد، وإضافة صادر فقط.',
+      bannerDesc: 'تم تثبيت التطبيق بنجاح — فعّل الإشعارات للمحادثات، إضافة وارد، وإضافة صادر فقط.',
+      cardTitle: 'إشعارات المشرف العام على هذا الجهاز',
+      cardActive: 'الإشعارات مفعّلة للمحادثات، إضافة وارد، وإضافة صادر فقط.',
+      cardInactive: 'فعّل إشعارات الجهاز للمحادثات، إضافة وارد، وإضافة صادر فقط.',
+    };
+  }
+  return {
+    subtitle: 'إشعارات المحادثة فقط',
+    activeDesc: 'تصلك تنبيهات فورية عند وصول رسائل المحادثة فقط.',
+    inactiveDesc: 'فعّلها ليصلك تنبيه فوري عند وصول رسائل المحادثة فقط.',
+    bannerDesc: 'تم تثبيت التطبيق بنجاح — فعّل الإشعارات ليصلك تنبيه فوري عند وصول رسائل المحادثة فقط.',
+    cardTitle: 'إشعارات المحادثة على هذا الجهاز',
+    cardActive: 'الإشعارات مفعّلة لإشعارات المحادثة فقط.',
+    cardInactive: 'فعّل إشعارات الجهاز لإشعارات المحادثة فقط.',
+  };
+}
 
 export function useAppNotifications() {
   const [state, setState] = useState<AppNotificationsState>(() => getAppNotificationsState());
@@ -45,11 +69,13 @@ export function useAppNotifications() {
 }
 
 interface NotificationSettingsModalProps {
+  scope: NotificationScope;
   onClose: () => void;
 }
 
-export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps> = ({ onClose }) => {
+export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps> = ({ scope, onClose }) => {
   const notif = useAppNotifications();
+  const copy = getScopeCopy(scope);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'warn' | 'error'; text: string } | null>(null);
 
@@ -65,7 +91,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
     setBusy(true);
     setFeedback(null);
     try {
-      const res = await requestAndEnableAppNotifications();
+      const res = await requestAndEnableAppNotifications(scope);
       if (res.status === 'granted') {
         setFeedback({ tone: 'success', text: 'تم تفعيل الإشعارات بنجاح وإرسال إشعار تأكيد.' });
       } else if (res.status === 'denied') {
@@ -111,7 +137,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
   const statusConfig = notif.enabled
     ? {
         label: 'مفعّلة وتعمل',
-        desc: 'تصلك تنبيهات فورية للرسائل الجديدة والعمليات المعلّقة.',
+        desc: copy.activeDesc,
         bg: 'bg-emerald-50 border-emerald-200 text-emerald-900',
         icon: <BellRing className="w-5 h-5 text-emerald-600 shrink-0" />,
       }
@@ -133,7 +159,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
       }
     : {
         label: notif.permission === 'granted' ? 'متوقفة مؤقتاً' : 'غير مفعّلة بعد',
-        desc: 'فعّلها الآن ليصلك تنبيه فوري مع الصوت والاهتزاز عند وصول رسائل أو عمليات جديدة.',
+        desc: copy.inactiveDesc,
         bg: 'bg-amber-50 border-amber-200 text-amber-950',
         icon: <BellOff className="w-5 h-5 text-amber-600 shrink-0" />,
       };
@@ -159,7 +185,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
             </div>
             <div>
               <h3 className="text-sm font-extrabold">إشعارات تطبيق اموال</h3>
-              <p className="text-[11px] text-slate-300">تنبيهات الرسائل والعمليات في الانتظار</p>
+              <p className="text-[11px] text-slate-300">{copy.subtitle}</p>
             </div>
           </div>
           <button
@@ -263,7 +289,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
               <span>
                 <span className="block text-xs font-bold text-slate-900 dark:text-white">صوت جرس التنبيه</span>
                 <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                  تشغيل نغمة لطيفة عند وصول رسالة أو تنبيه جديد
+                  تشغيل نغمة لطيفة عند وصول إشعار جديد
                 </span>
               </span>
             </span>
@@ -294,13 +320,17 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
 };
 
 interface NotificationSettingsButtonProps {
+  scope: NotificationScope;
   className?: string;
 }
 
 /**
  * Sidebar & Mobile Drawer button right below PWAInstallButton.
  */
-export const NotificationSettingsButton: React.FC<NotificationSettingsButtonProps> = ({ className = '' }) => {
+export const NotificationSettingsButton: React.FC<NotificationSettingsButtonProps> = ({
+  scope,
+  className = '',
+}) => {
   const notif = useAppNotifications();
   const [open, setOpen] = useState(false);
 
@@ -313,10 +343,14 @@ export const NotificationSettingsButton: React.FC<NotificationSettingsButtonProp
     : 'text-slate-700 bg-white hover:bg-slate-50 border-slate-200';
 
   const label = notif.enabled
-    ? 'الإشعارات مفعّلة'
+    ? scope === 'admin'
+      ? 'الإشعارات مفعّلة'
+      : 'إشعارات المحادثة مفعّلة'
     : notif.permission === 'denied'
     ? 'الإشعارات محظورة'
-    : 'تفعيل الإشعارات';
+    : scope === 'admin'
+    ? 'تفعيل الإشعارات'
+    : 'تفعيل إشعارات المحادثة';
 
   return (
     <>
@@ -335,17 +369,22 @@ export const NotificationSettingsButton: React.FC<NotificationSettingsButtonProp
         <span>{label}</span>
       </button>
 
-      {open && <NotificationSettingsModal onClose={() => setOpen(false)} />}
+      {open && <NotificationSettingsModal scope={scope} onClose={() => setOpen(false)} />}
     </>
   );
 };
+
+interface PostInstallNotificationsBannerProps {
+  scope: NotificationScope;
+}
 
 /**
  * One-time dismissible banner shown automatically inside the installed PWA
  * when notification permission has not been decided yet.
  */
-export const PostInstallNotificationsBanner: React.FC = () => {
+export const PostInstallNotificationsBanner: React.FC<PostInstallNotificationsBannerProps> = ({ scope }) => {
   const notif = useAppNotifications();
+  const copy = getScopeCopy(scope);
   const [busy, setBusy] = useState(false);
   const [justEnabled, setJustEnabled] = useState(false);
 
@@ -368,7 +407,6 @@ export const PostInstallNotificationsBanner: React.FC = () => {
     );
   }
 
-  // Show automatically right after installation when permission hasn't been asked yet
   const shouldShow =
     notif.isInstalled &&
     notif.supported &&
@@ -380,7 +418,7 @@ export const PostInstallNotificationsBanner: React.FC = () => {
   const handleEnable = async () => {
     setBusy(true);
     try {
-      const res = await requestAndEnableAppNotifications();
+      const res = await requestAndEnableAppNotifications(scope);
       if (res.status === 'granted') {
         setJustEnabled(true);
       }
@@ -401,10 +439,10 @@ export const PostInstallNotificationsBanner: React.FC = () => {
         </div>
         <div className="min-w-0">
           <div className="text-xs sm:text-sm font-extrabold text-white">
-            تفعيل إشعارات تطبيق اموال
+            {scope === 'admin' ? 'تفعيل إشعارات تطبيق اموال' : 'تفعيل إشعارات المحادثة'}
           </div>
           <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5 leading-relaxed">
-            تم تثبيت التطبيق بنجاح — فعّل الإشعارات ليصلك تنبيه فوري عند وصول رسائل أو عمليات في الانتظار.
+            {copy.bannerDesc}
           </p>
         </div>
       </div>
@@ -430,11 +468,16 @@ export const PostInstallNotificationsBanner: React.FC = () => {
   );
 };
 
+interface NotificationSettingsCardProps {
+  scope: NotificationScope;
+}
+
 /**
  * Reusable card inside Settings & Backup view.
  */
-export const NotificationSettingsCard: React.FC = () => {
+export const NotificationSettingsCard: React.FC<NotificationSettingsCardProps> = ({ scope }) => {
   const notif = useAppNotifications();
+  const copy = getScopeCopy(scope);
   const [modalOpen, setModalOpen] = useState(false);
 
   return (
@@ -445,13 +488,13 @@ export const NotificationSettingsCard: React.FC = () => {
             {notif.enabled ? <BellRing className="w-5 h-5 text-emerald-600" /> : <Bell className="w-5 h-5" />}
           </div>
           <div>
-            <h2 className="text-base font-bold text-slate-900">إشعارات التطبيق على هذا الجهاز</h2>
+            <h2 className="text-base font-bold text-slate-900">{copy.cardTitle}</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {notif.enabled
-                ? 'الإشعارات مفعّلة حالياً للرسائل الجديدة والعمليات التي في الانتظار.'
+                ? copy.cardActive
                 : notif.permission === 'denied'
                 ? 'الإشعارات محظورة حالياً من إعدادات المتصفح أو الهاتف.'
-                : 'فعّل إشعارات النظام بعد تثبيت التطبيق لاستقبال التنبيهات الفورية.'}
+                : copy.cardInactive}
             </p>
           </div>
         </div>
@@ -469,7 +512,7 @@ export const NotificationSettingsCard: React.FC = () => {
         </button>
       </div>
 
-      {modalOpen && <NotificationSettingsModal onClose={() => setModalOpen(false)} />}
+      {modalOpen && <NotificationSettingsModal scope={scope} onClose={() => setModalOpen(false)} />}
     </div>
   );
 };

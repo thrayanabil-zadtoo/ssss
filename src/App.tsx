@@ -62,7 +62,7 @@ import { LoginLogsModal, ProfileEditModal } from './components/UserAccountModals
 import { WalletsAndBanksView } from './components/WalletsAndBanksView.tsx';
 import { WalletsView } from './components/WalletsView.tsx';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { api, setActiveWorkspaceId, setAuthToken } from './lib/api.ts';
 import { showAppNotification } from './lib/appNotifications.ts';
 import { runDailyBackupIfDue } from './lib/autoDailyBackup.ts';
@@ -78,6 +78,7 @@ import {
   type AppTheme,
 } from './lib/uiPreferences.ts';
 import type { PrintableReportData } from './lib/exportUtils.ts';
+import { isInternalTransfer } from './shared/internalTransfer.ts';
 import { computeDirectionLimitReport } from './shared/limits.ts';
 import { formatPiasters, getCairoNow } from './shared/money.ts';
 import { ALL_PERMISSION_KEYS, FROZEN_STATS_PERMISSION_KEYS, type PermissionKey } from './shared/permissions.ts';
@@ -614,40 +615,101 @@ export default function App() {
     };
   }, [canRunAutoDailyBackup, activeWsIdForBackup]);
 
-  // Notify via system/PWA notification when new pending operations appear after initial load
-  const prevPendingRef = useRef<{ wsId: number; inCount: number; outCount: number } | null>(null);
+  // Super Admin ONLY: real-time system notifications strictly for newly added approved incoming & outgoing
+  // (NEVER pending incoming / notebook / withdrawals / internal transfers / reversals)
   useEffect(() => {
-    if (!user || !viewUser || isPreviewing || loadingData) return;
-    const wsId = viewUser.workspaceId;
-    const inCount = summary.pendingIncomingCount;
-    const outCount = summary.pendingOutgoingCount;
-    const prev = prevPendingRef.current;
+    if (!user || !user.isSuperAdmin || isPreviewing || inspectedBranch) return;
+    if (user.workspaceId !== 1) return;
 
-    if (!prev || prev.wsId !== wsId) {
-      prevPendingRef.current = { wsId, inCount, outCount };
-      return;
-    }
+    const seenIncoming = new Set<number>();
+    const seenOutgoing = new Set<number>();
+    let incInitialized = false;
+    let outInitialized = false;
 
-    const incDelta = inCount - prev.inCount;
-    const outDelta = outCount - prev.outCount;
-    prevPendingRef.current = { wsId, inCount, outCount };
+    const incQ = query(
+      collection(db, 'workspaces', 'ws_1', 'incomingTransactions'),
+      orderBy('id', 'desc'),
+      limit(15)
+    );
+    const outQ = query(
+      collection(db, 'workspaces', 'ws_1', 'outgoingTransactions'),
+      orderBy('id', 'desc'),
+      limit(15)
+    );
 
-    if (incDelta > 0 && (userHasPermission(viewUser, 'view.incoming') || userHasPermission(viewUser, 'op.incoming.approve'))) {
-      void showAppNotification({
-        title: 'وارد جديد في الانتظار — اموال',
-        body: `يوجد الآن ${inCount} عملية وارد بانتظار المراجعة والاعتماد.`,
-        tag: 'amwal-pending-incoming',
-        url: '/',
-      });
-    } else if (outDelta > 0 && (userHasPermission(viewUser, 'view.outgoing') || userHasPermission(viewUser, 'op.outgoing.approve'))) {
-      void showAppNotification({
-        title: 'صادر جديد في الانتظار — اموال',
-        body: `يوجد الآن ${outCount} عملية صادر بانتظار المراجعة والاعتماد.`,
-        tag: 'amwal-pending-outgoing',
-        url: '/',
-      });
-    }
-  }, [user, viewUser, isPreviewing, loadingData, summary.pendingIncomingCount, summary.pendingOutgoingCount]);
+    const unsubInc = onSnapshot(
+      incQ,
+      (snap) => {
+        if (!incInitialized) {
+          incInitialized = true;
+          for (const d of snap.docs) {
+            const data = d.data() as Partial<IncomingTransaction>;
+            if (typeof data.id === 'number') seenIncoming.add(data.id);
+          }
+          return;
+        }
+        for (const change of snap.docChanges()) {
+          if (change.type !== 'added') continue;
+          const data = change.doc.data() as Partial<IncomingTransaction>;
+          if (typeof data.id !== 'number' || seenIncoming.has(data.id)) continue;
+          seenIncoming.add(data.id);
+          if (data.status !== 'approved') continue;
+          if (data.entryKind !== 'normal') continue;
+          if (isInternalTransfer(data as { referenceNumber?: string; notes?: string })) continue;
+          if (Number(data.createdByUserId) === user.id) continue;
+
+          void showAppNotification({
+            title: 'إضافة وارد جديد',
+            body: `تم إضافة وارد بمبلغ ${formatPiasters(Number(data.amountPiasters || 0))} بواسطة ${data.createdByUsername || 'مشرف'}`,
+            tag: `amwal-add-incoming-${data.id}`,
+            url: '/',
+          });
+        }
+      },
+      () => {
+        // Silently ignore listener permission errors if auth changes mid-session
+      }
+    );
+
+    const unsubOut = onSnapshot(
+      outQ,
+      (snap) => {
+        if (!outInitialized) {
+          outInitialized = true;
+          for (const d of snap.docs) {
+            const data = d.data() as Partial<OutgoingTransaction>;
+            if (typeof data.id === 'number') seenOutgoing.add(data.id);
+          }
+          return;
+        }
+        for (const change of snap.docChanges()) {
+          if (change.type !== 'added') continue;
+          const data = change.doc.data() as Partial<OutgoingTransaction>;
+          if (typeof data.id !== 'number' || seenOutgoing.has(data.id)) continue;
+          seenOutgoing.add(data.id);
+          if (data.status !== 'approved') continue;
+          if (data.entryKind !== 'normal') continue;
+          if (isInternalTransfer(data as { referenceNumber?: string; notes?: string })) continue;
+          if (Number(data.createdByUserId) === user.id) continue;
+
+          void showAppNotification({
+            title: 'إضافة صادر جديد',
+            body: `تم إضافة صادر بمبلغ ${formatPiasters(Number(data.amountPiasters || 0))} بواسطة ${data.createdByUsername || 'مشرف'}`,
+            tag: `amwal-add-outgoing-${data.id}`,
+            url: '/',
+          });
+        }
+      },
+      () => {
+        // Silently ignore listener permission errors if auth changes mid-session
+      }
+    );
+
+    return () => {
+      unsubInc();
+      unsubOut();
+    };
+  }, [user, isPreviewing, inspectedBranch]);
 
   // Detect newly completed monthly or overall savings goals across the app
   const activeWsIdForSavings = inspectedBranch ? inspectedBranch.workspaceId : user?.workspaceId ?? null;
@@ -991,7 +1053,9 @@ export default function App() {
 
           <div className="px-3 pt-3 pb-1 shrink-0 space-y-2">
             <PWAInstallButton />
-            <NotificationSettingsButton />
+            {!isPreviewing && (user.isSuperAdmin || canUseMainChat(user)) && (
+              <NotificationSettingsButton scope={user.isSuperAdmin ? 'admin' : 'chat_only'} />
+            )}
           </div>
 
           <nav className="flex-1 min-h-0 p-3 space-y-1 overflow-y-auto">
@@ -1123,7 +1187,9 @@ export default function App() {
               </div>
               <div className="px-3 pt-3 pb-2 border-b border-slate-100 shrink-0 space-y-2">
                 <PWAInstallButton />
-                <NotificationSettingsButton />
+                {!isPreviewing && (user.isSuperAdmin || canUseMainChat(user)) && (
+                  <NotificationSettingsButton scope={user.isSuperAdmin ? 'admin' : 'chat_only'} />
+                )}
               </div>
               <nav className="flex-1 min-h-0 p-3 space-y-1 overflow-y-auto">
                 {visibleNavItems.map((item) => {
@@ -1409,7 +1475,9 @@ export default function App() {
           )}
 
           <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-6 max-w-[1440px] w-full mx-auto space-y-5">
-            {!isPreviewing && <PostInstallNotificationsBanner />}
+            {!isPreviewing && (user.isSuperAdmin || canUseMainChat(user)) && (
+              <PostInstallNotificationsBanner scope={user.isSuperAdmin ? 'admin' : 'chat_only'} />
+            )}
             {/* Top Executive Header Bar */}
             {magdyOnly ? (
               <section

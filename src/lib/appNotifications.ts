@@ -209,11 +209,15 @@ export type EnableNotificationsResult =
   | { status: 'default' }
   | { status: 'unsupported' };
 
+export type NotificationScope = 'admin' | 'chat_only';
+
 /**
  * Must be invoked directly inside a user gesture handler (button click)
  * for Android Chrome and iOS Safari 16.4+ PWA compatibility.
  */
-export async function requestAndEnableAppNotifications(): Promise<EnableNotificationsResult> {
+export async function requestAndEnableAppNotifications(
+  scope: NotificationScope = 'chat_only'
+): Promise<EnableNotificationsResult> {
   if (!isNotificationApiSupported()) {
     emitNotificationsChanged();
     return { status: 'unsupported' };
@@ -238,10 +242,14 @@ export async function requestAndEnableAppNotifications(): Promise<EnableNotifica
     }
     emitNotificationsChanged();
     playChatBellChime();
+    const welcomeBody =
+      scope === 'admin'
+        ? 'ستصلك تنبيهات فورية للمحادثات، إضافة وارد، وإضافة صادر فقط.'
+        : 'ستصلك تنبيهات فورية لإشعارات المحادثة فقط.';
     await showAppNotification(
       {
         title: 'تم تفعيل إشعارات اموال',
-        body: 'ستصلك تنبيهات فورية عند وصول رسائل جديدة أو عمليات في الانتظار أثناء فتح التطبيق أو عمله بالخلفية.',
+        body: welcomeBody,
         tag: 'amwal-notifications-enabled',
         url: '/',
       },
