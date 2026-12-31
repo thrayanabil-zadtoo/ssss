@@ -137,6 +137,48 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
       : bal.totalIncomingPiasters - bal.totalOutgoingPiasters - bal.totalOutgoingBankFeesFromBalancePiasters;
   };
 
+  const computeVaultChannelBalance = (walletId: number, channel: TransferChannel) => {
+    let incomingGross = 0;
+    let incomingFees = 0;
+    let outgoingGross = 0;
+    let outgoingFees = 0;
+    let profit = 0;
+    for (const tx of incoming) {
+      if (tx.status !== 'approved' || tx.walletId !== walletId || tx.channel !== channel) continue;
+      incomingGross += Number(tx.amountPiasters || 0);
+      incomingFees += Number(tx.bankFeePiasters || 0);
+      profit += Number(tx.profitPiasters || 0);
+    }
+    for (const tx of outgoing) {
+      if (tx.status !== 'approved' || tx.walletId !== walletId || tx.channel !== channel) continue;
+      outgoingGross += Number(tx.amountPiasters || 0);
+      outgoingFees += Number(tx.bankFeePiasters || 0);
+    }
+    const bookBalance = incomingGross - outgoingGross - incomingFees - outgoingFees;
+    const netAfterProfit = canViewProfitTotals ? bookBalance - profit : bookBalance;
+    return {
+      incomingGross,
+      outgoingGross,
+      incomingFees,
+      outgoingFees,
+      profit,
+      bookBalance,
+      netAfterProfit,
+    };
+  };
+
+  const fromChannelBal = useMemo(
+    () => (fromWallet ? computeVaultChannelBalance(fromWallet.id, fromChannel) : null),
+    [fromWallet, fromChannel, incoming, outgoing, canViewProfitTotals]
+  );
+  const toChannelBal = useMemo(
+    () => (toWallet ? computeVaultChannelBalance(toWallet.id, toChannel) : null),
+    [toWallet, toChannel, incoming, outgoing, canViewProfitTotals]
+  );
+
+  const getWalletDisplayBalance = (w: WalletRecord) =>
+    canViewProfitTotals ? w.netBalanceAfterProfitPiasters : w.bookBalancePiasters;
+
   const amountPiasters = useMemo(() => {
     const parsed = parseEgpToPiasters(amountStr || '0');
     return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
@@ -149,8 +191,8 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
 
   const totalDeduction = amountPiasters + bankFeePiasters;
   const totalAllWalletsBefore = useMemo(
-    () => wallets.reduce((a, w) => a + w.bookBalancePiasters, 0),
-    [wallets]
+    () => wallets.reduce((a, w) => a + getWalletDisplayBalance(w), 0),
+    [wallets, canViewProfitTotals]
   );
   const sameEndpoint =
     fromWalletId > 0 &&
@@ -302,17 +344,34 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
 
           {/* Source Endpoint */}
           <div className="rounded-xl border-2 border-rose-200 bg-rose-50/40 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-rose-900">من (الحساب / الرقم المُرسِل)</span>
-              {fromWallet && (
+              {fromWallet && fromChannelBal && (
                 <span className="text-xs font-mono-num text-slate-700">
-                  رصيد الخزنة:{' '}
-                  <strong className={fromWallet.bookBalancePiasters < 0 ? 'text-rose-700' : 'text-slate-900'}>
-                    {formatPiasters(fromWallet.bookBalancePiasters)}
+                  {canViewProfitTotals ? `صافي ${CHANNEL_LABELS[fromChannel]}:` : `رصيد ${CHANNEL_LABELS[fromChannel]}:`}{' '}
+                  <strong className={fromChannelBal.netAfterProfit < 0 ? 'text-rose-700' : 'text-teal-800'}>
+                    {formatPiasters(fromChannelBal.netAfterProfit)}
                   </strong>
                 </span>
               )}
             </div>
+
+            {fromWallet && fromChannelBal && (
+              <div className="rounded-lg bg-white/85 border border-rose-200/80 px-3 py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-mono-num">
+                <span className="text-slate-700">
+                  {canViewProfitTotals ? 'صافي الخزنة بعد خصم الربح:' : 'رصيد الخزنة:'}{' '}
+                  <strong className={getWalletDisplayBalance(fromWallet) < 0 ? 'text-rose-700' : 'text-slate-900'}>
+                    {formatPiasters(getWalletDisplayBalance(fromWallet))}
+                  </strong>
+                </span>
+                {canViewProfitTotals && fromWallet.totalProfitDuePiasters !== 0 && (
+                  <span className="text-slate-500">
+                    الدفتري قبل الربح: <strong className="text-slate-700">{formatPiasters(fromWallet.bookBalancePiasters)}</strong>{' '}
+                    (الربح: <strong className="text-indigo-700">{formatPiasters(fromWallet.totalProfitDuePiasters)}</strong>)
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -338,7 +397,7 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
                 >
                   {activeWallets.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name} ({formatPiasters(w.bookBalancePiasters)})
+                      {w.name} ({canViewProfitTotals ? 'صافي: ' : ''}{formatPiasters(getWalletDisplayBalance(w))})
                     </option>
                   ))}
                 </select>
@@ -402,17 +461,34 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
 
           {/* Destination Endpoint */}
           <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-emerald-900">إلى (الحساب / الرقم المُستلِم)</span>
-              {toWallet && (
+              {toWallet && toChannelBal && (
                 <span className="text-xs font-mono-num text-slate-700">
-                  رصيد الخزنة:{' '}
-                  <strong className={toWallet.bookBalancePiasters < 0 ? 'text-rose-700' : 'text-slate-900'}>
-                    {formatPiasters(toWallet.bookBalancePiasters)}
+                  {canViewProfitTotals ? `صافي ${CHANNEL_LABELS[toChannel]}:` : `رصيد ${CHANNEL_LABELS[toChannel]}:`}{' '}
+                  <strong className={toChannelBal.netAfterProfit < 0 ? 'text-rose-700' : 'text-teal-800'}>
+                    {formatPiasters(toChannelBal.netAfterProfit)}
                   </strong>
                 </span>
               )}
             </div>
+
+            {toWallet && toChannelBal && (
+              <div className="rounded-lg bg-white/85 border border-emerald-200/80 px-3 py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-mono-num">
+                <span className="text-slate-700">
+                  {canViewProfitTotals ? 'صافي الخزنة بعد خصم الربح:' : 'رصيد الخزنة:'}{' '}
+                  <strong className={getWalletDisplayBalance(toWallet) < 0 ? 'text-rose-700' : 'text-slate-900'}>
+                    {formatPiasters(getWalletDisplayBalance(toWallet))}
+                  </strong>
+                </span>
+                {canViewProfitTotals && toWallet.totalProfitDuePiasters !== 0 && (
+                  <span className="text-slate-500">
+                    الدفتري قبل الربح: <strong className="text-slate-700">{formatPiasters(toWallet.bookBalancePiasters)}</strong>{' '}
+                    (الربح: <strong className="text-indigo-700">{formatPiasters(toWallet.totalProfitDuePiasters)}</strong>)
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -438,7 +514,7 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
                 >
                   {activeWallets.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name} ({formatPiasters(w.bookBalancePiasters)})
+                      {w.name} ({canViewProfitTotals ? 'صافي: ' : ''}{formatPiasters(getWalletDisplayBalance(w))})
                     </option>
                   ))}
                 </select>
@@ -497,13 +573,16 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="text-xs font-bold text-slate-800">المبلغ المُراد تحويله (ج.م) *</label>
-                {fromWallet && fromWallet.bookBalancePiasters > bankFeePiasters && (
+                {fromWallet && (fromNumBal ? displayBal(fromNumBal) : fromChannelBal ? fromChannelBal.netAfterProfit : getWalletDisplayBalance(fromWallet)) > bankFeePiasters && (
                   <button
                     type="button"
                     onClick={() => {
-                      const available = fromNumBal
-                        ? Math.max(0, displayBal(fromNumBal) - bankFeePiasters)
-                        : Math.max(0, fromWallet.bookBalancePiasters - bankFeePiasters);
+                      const baseAvailable = fromNumBal
+                        ? displayBal(fromNumBal)
+                        : fromChannelBal
+                        ? fromChannelBal.netAfterProfit
+                        : getWalletDisplayBalance(fromWallet);
+                      const available = Math.max(0, baseAvailable - bankFeePiasters);
                       if (available > 0) setAmountStr(String(available / 100));
                     }}
                     className="text-[11px] text-indigo-700 hover:underline font-semibold cursor-pointer"
@@ -660,13 +739,25 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
                   </div>
                   <div className="flex items-center justify-between text-slate-600">
                     <span>قبل:</span>
-                    <span>{formatPiasters(fromNumBal ? displayBal(fromNumBal) : fromWallet.bookBalancePiasters)}</span>
+                    <span>
+                      {formatPiasters(
+                        fromNumBal
+                          ? displayBal(fromNumBal)
+                          : fromChannelBal
+                          ? fromChannelBal.netAfterProfit
+                          : getWalletDisplayBalance(fromWallet)
+                      )}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between font-bold text-rose-700">
                     <span>بعد:</span>
                     <span>
                       {formatPiasters(
-                        (fromNumBal ? displayBal(fromNumBal) : fromWallet.bookBalancePiasters) - totalDeduction
+                        (fromNumBal
+                          ? displayBal(fromNumBal)
+                          : fromChannelBal
+                          ? fromChannelBal.netAfterProfit
+                          : getWalletDisplayBalance(fromWallet)) - totalDeduction
                       )}
                     </span>
                   </div>
@@ -677,13 +768,25 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
                   </div>
                   <div className="flex items-center justify-between text-slate-600">
                     <span>قبل:</span>
-                    <span>{formatPiasters(toNumBal ? displayBal(toNumBal) : toWallet.bookBalancePiasters)}</span>
+                    <span>
+                      {formatPiasters(
+                        toNumBal
+                          ? displayBal(toNumBal)
+                          : toChannelBal
+                          ? toChannelBal.netAfterProfit
+                          : getWalletDisplayBalance(toWallet)
+                      )}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between font-bold text-emerald-700">
                     <span>بعد:</span>
                     <span>
                       {formatPiasters(
-                        (toNumBal ? displayBal(toNumBal) : toWallet.bookBalancePiasters) + amountPiasters
+                        (toNumBal
+                          ? displayBal(toNumBal)
+                          : toChannelBal
+                          ? toChannelBal.netAfterProfit
+                          : getWalletDisplayBalance(toWallet)) + amountPiasters
                       )}
                     </span>
                   </div>
@@ -691,7 +794,7 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
               </div>
               <div className="pt-2 border-t border-indigo-200/80 flex flex-wrap items-center justify-between gap-2 text-indigo-950">
                 <span>
-                  إجمالي المتوفر بجميع الخزائن:{' '}
+                  {canViewProfitTotals ? 'صافي المتوفر بجميع الخزائن (بعد الربح): ' : 'إجمالي المتوفر بجميع الخزائن: '}
                   <strong className="font-mono-num">{formatPiasters(totalAllWalletsBefore)}</strong>
                   {' ← '}
                   <strong className="font-mono-num">{formatPiasters(totalAllWalletsBefore - bankFeePiasters)}</strong>
