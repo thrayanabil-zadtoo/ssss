@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { exportToExcel, type PrintableReportData, type PrintableReportPage } from '../lib/exportUtils.ts';
-import { isInternalTransfer } from '../shared/internalTransfer.ts';
+import { getInternalTransferPairKey, isInternalTransfer } from '../shared/internalTransfer.ts';
 import { resolveTxLimitWalletNumber } from '../shared/limits.ts';
 import { formatPiasters, getCairoNow } from '../shared/money.ts';
 import {
@@ -30,6 +30,7 @@ import {
   type AuthUser,
   type IncomingTransaction,
   type OutgoingTransaction,
+  type TransferChannel,
   type WalletRecord,
 } from '../shared/types.ts';
 import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
@@ -285,7 +286,12 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     const internalNetTotal = internalInTotal - internalOutTotal;
 
     const differencePiasters = totalIncomingPiasters - totalOutgoingPiasters + internalNetTotal;
-    const profit3PercentPiasters = Math.round((totalIncomingPiasters * 3) / 100);
+    const profit3PercentPiasters = externalIncoming.reduce(
+      (a, t) => a + Number(t.profitPiasters || 0),
+      0
+    );
+    const flat3PercentPiasters = Math.round((totalIncomingPiasters * 3) / 100);
+    const profitRoundingDiffPiasters = flat3PercentPiasters - profit3PercentPiasters;
     const totalIncomingBankFeesPiasters = filteredIncoming.reduce(
       (a, t) => a + Number(t.bankFeePiasters || 0),
       0
@@ -297,19 +303,44 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
     const totalBankFeesPiasters = totalIncomingBankFeesPiasters + totalOutgoingBankFeesPiasters;
     const remainingAfterProfitPiasters = differencePiasters - profit3PercentPiasters - totalBankFeesPiasters;
 
+    // Map internal transfer reference code -> source outgoing channel across ALL approved outgoing
+    // so transfers into general vaults marked 'other' (e.g. خزنة عام 2027) still reflect their true channel
+    const internalSourceChannelByRef = new Map<string, TransferChannel>();
+    for (const outTx of outgoing) {
+      if (outTx.status !== 'approved' || !isInternalTransfer(outTx)) continue;
+      const pairKey = getInternalTransferPairKey(outTx);
+      if (pairKey && outTx.channel !== 'other') {
+        internalSourceChannelByRef.set(pairKey, outTx.channel);
+      }
+    }
+
+    const resolveEffectiveChannel = (t: IncomingTransaction | OutgoingTransaction): TransferChannel => {
+      if (t.channel !== 'other') return t.channel;
+      if (isInternalTransfer(t)) {
+        const pairKey = getInternalTransferPairKey(t);
+        if (pairKey) {
+          const srcCh = internalSourceChannelByRef.get(pairKey);
+          if (srcCh) return srcCh;
+        }
+      }
+      return t.channel;
+    };
+
     const computeChannelBox = (channel: 'vodafone_cash' | 'instapay') => {
       let inc = 0;
       let out = 0;
       let internalIn = 0;
       let internalOut = 0;
       let fees = 0;
+      let profit = 0;
       const walletKeys = new Set<string>();
       for (const t of filteredIncoming) {
-        if (t.channel !== channel) continue;
+        if (resolveEffectiveChannel(t) !== channel) continue;
         if (isInternalTransfer(t)) {
           internalIn += t.amountPiasters;
         } else {
           inc += t.amountPiasters;
+          profit += Number(t.profitPiasters || 0);
         }
         fees += Number(t.bankFeePiasters || 0);
         const resolved = resolveTxLimitWalletNumber(t, walletsById);
@@ -317,7 +348,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
         if (wk) walletKeys.add(wk);
       }
       for (const t of filteredOutgoing) {
-        if (t.channel !== channel) continue;
+        if (resolveEffectiveChannel(t) !== channel) continue;
         if (isInternalTransfer(t)) {
           internalOut += t.amountPiasters;
         } else {
@@ -328,38 +359,30 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
         const wk = resolved.normalized || (t.walletId ? `id:${t.walletId}` : '');
         if (wk) walletKeys.add(wk);
       }
-      const profit3 = Math.round((inc * 3) / 100);
       const internalNet = internalIn - internalOut;
-      const available = inc - out - profit3 + internalNet - fees;
+      const available = inc - out - profit + internalNet - fees;
       return {
         incomingPiasters: inc,
         outgoingPiasters: out,
         internalNetPiasters: internalNet,
         bankFeesPiasters: fees,
-        profit3Piasters: profit3,
+        profit3Piasters: profit,
         availablePiasters: available,
         walletCount: walletKeys.size,
       };
     };
 
     const hasOtherChannels =
-      filteredIncoming.some((t) => t.channel !== 'vodafone_cash' && t.channel !== 'instapay') ||
-      filteredOutgoing.some((t) => t.channel !== 'vodafone_cash' && t.channel !== 'instapay');
+      filteredIncoming.some((t) => {
+        const ch = resolveEffectiveChannel(t);
+        return ch !== 'vodafone_cash' && ch !== 'instapay';
+      }) ||
+      filteredOutgoing.some((t) => {
+        const ch = resolveEffectiveChannel(t);
+        return ch !== 'vodafone_cash' && ch !== 'instapay';
+      });
     const vodafoneCash = computeChannelBox('vodafone_cash');
-    const rawInstapay = computeChannelBox('instapay');
-    const instapay = !hasOtherChannels
-      ? (() => {
-          const exactProfit3 = profit3PercentPiasters - vodafoneCash.profit3Piasters;
-          const delta = exactProfit3 - rawInstapay.profit3Piasters;
-          return delta === 0
-            ? rawInstapay
-            : {
-                ...rawInstapay,
-                profit3Piasters: exactProfit3,
-                availablePiasters: rawInstapay.availablePiasters - delta,
-              };
-        })()
-      : rawInstapay;
+    const instapay = computeChannelBox('instapay');
     const otherChannelsAvailablePiasters =
       remainingAfterProfitPiasters - (vodafoneCash.availablePiasters + instapay.availablePiasters);
 
@@ -371,6 +394,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       differencePiasters,
       internalNetPiasters: internalNetTotal,
       profit3PercentPiasters,
+      profitRoundingDiffPiasters,
       remainingAfterProfitPiasters,
       totalOutgoingBankFeesPiasters,
       totalBankFeesPiasters,
@@ -379,7 +403,7 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
       hasOtherChannels,
       otherChannelsAvailablePiasters,
     };
-  }, [filteredIncoming, filteredOutgoing, wallets]);
+  }, [filteredIncoming, filteredOutgoing, outgoing, wallets]);
 
   const hasActiveFilter =
     yearFilter !== 'all' ||
@@ -1387,7 +1411,12 @@ export const MagdyStatementView: React.FC<MagdyStatementViewProps> = ({
                   الحصيلة النهائية (مجموع فودافون كاش + إنستاباي)
                 </div>
                 <div className="text-[11px] text-indigo-800 mt-0.5 font-mono-num">
-                  بعد خصم الربح (3%): {formatPiasters(stats.profit3PercentPiasters)} · وعمولات البنك: {formatPiasters(stats.totalBankFeesPiasters)}
+                  بعد خصم الربح الفعلي المسجل: {formatPiasters(stats.profit3PercentPiasters)} · وعمولات البنك: {formatPiasters(stats.totalBankFeesPiasters)}
+                  {stats.profitRoundingDiffPiasters !== 0 && (
+                    <span className="block text-[10px] text-indigo-700/90 mt-0.5">
+                      مطابق للخزائن (فرق تقريب النسبة لكل عملية: {formatPiasters(Math.abs(stats.profitRoundingDiffPiasters))})
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-2">

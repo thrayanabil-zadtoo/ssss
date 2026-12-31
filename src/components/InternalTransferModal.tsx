@@ -205,8 +205,12 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
     setFromWalletId(wid);
     const w = activeWallets.find((x) => x.id === wid);
     if (w) {
-      setFromChannel(w.walletType);
-      setFromNumber(w.accountIdentifier || '');
+      if (w.walletType !== 'other') {
+        setFromChannel(w.walletType);
+      }
+      if (w.accountIdentifier) {
+        setFromNumber(w.accountIdentifier);
+      }
     }
   };
 
@@ -214,8 +218,12 @@ export const InternalTransferModal: React.FC<InternalTransferModalProps> = ({
     setToWalletId(wid);
     const w = activeWallets.find((x) => x.id === wid);
     if (w) {
-      setToChannel(w.walletType);
-      setToNumber(w.accountIdentifier || '');
+      if (w.walletType !== 'other') {
+        setToChannel(w.walletType);
+      }
+      if (w.accountIdentifier) {
+        setToNumber(w.accountIdentifier);
+      }
     }
   };
 
