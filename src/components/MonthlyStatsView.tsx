@@ -401,27 +401,40 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
     );
 
     // Compute exact automatic monthly carryover (ZERO extra 3% or fees on carryover!)
+    // Do NOT propagate carryover into future months (monthKey > currentMonthKey) before they begin.
     let runningCarryover = totalOpening;
     for (const b of chronological) {
-      b.openingCarryoverPiasters = runningCarryover;
       b.incomingNetAfter3PctPiasters = b.incomingGrossPiasters - b.commission3PctPiasters;
       b.totalBankFeesPiasters = b.incomingBankFeesPiasters + b.outgoingBankFeesPiasters;
       b.internalNetPiasters = b.internalInPiasters - b.internalOutPiasters;
-      b.closingDueForSendingPiasters =
-        b.openingCarryoverPiasters +
-        b.incomingNetAfter3PctPiasters -
-        b.totalBankFeesPiasters -
-        b.outgoingPiasters +
-        b.internalNetPiasters +
-        b.adjustmentsPiasters;
       b.hasActivity =
         b.incomingCount > 0 ||
         b.outgoingCount > 0 ||
         b.transferLegs.length > 0 ||
         b.adjustmentsPiasters !== 0;
-      b.hasAnyMovementOrCarryover =
-        b.hasActivity || b.openingCarryoverPiasters !== 0 || b.closingDueForSendingPiasters !== 0;
-      runningCarryover = b.closingDueForSendingPiasters;
+
+      const isFutureMonth = b.monthKey > currentMonthKey;
+      const monthDelta =
+        b.incomingNetAfter3PctPiasters -
+        b.totalBankFeesPiasters -
+        b.outgoingPiasters +
+        b.internalNetPiasters +
+        b.adjustmentsPiasters;
+
+      if (isFutureMonth) {
+        b.openingCarryoverPiasters = 0;
+        b.closingDueForSendingPiasters = b.hasActivity ? monthDelta : 0;
+        b.hasAnyMovementOrCarryover = b.hasActivity;
+        if (b.hasActivity) {
+          runningCarryover += monthDelta;
+        }
+      } else {
+        b.openingCarryoverPiasters = runningCarryover;
+        b.closingDueForSendingPiasters = b.openingCarryoverPiasters + monthDelta;
+        b.hasAnyMovementOrCarryover =
+          b.hasActivity || b.openingCarryoverPiasters !== 0 || b.closingDueForSendingPiasters !== 0;
+        runningCarryover = b.closingDueForSendingPiasters;
+      }
     }
 
     const sortAscending = effectiveSelectedYear >= 2027;
@@ -430,12 +443,14 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
       .sort((a, b) => (sortAscending ? a.monthIndex - b.monthIndex : b.monthIndex - a.monthIndex));
 
     const firstOfYear = chronological.find((b) => b.year === effectiveSelectedYear);
-    const lastOfYear = [...chronological]
+    const lastElapsedOfYear = [...chronological]
       .reverse()
-      .find((b) => b.year === effectiveSelectedYear && (b.monthKey <= currentMonthKey || b.hasActivity));
-    const fallbackLastOfYear = [...chronological]
-      .reverse()
-      .find((b) => b.year === effectiveSelectedYear);
+      .find((b) => b.year === effectiveSelectedYear && b.monthKey <= currentMonthKey);
+    const futureActivityDeltaInYear = chronological
+      .filter((b) => b.year === effectiveSelectedYear && b.monthKey > currentMonthKey && b.hasActivity)
+      .reduce((s, b) => s + b.closingDueForSendingPiasters, 0);
+    const yearClosingDuePiasters =
+      (lastElapsedOfYear?.closingDueForSendingPiasters ?? 0) + futureActivityDeltaInYear;
 
     const sumIncoming = monthsOfYear.reduce((s, b) => s + b.incomingGrossPiasters, 0);
     const sumOutgoing = monthsOfYear.reduce((s, b) => s + b.outgoingPiasters, 0);
@@ -452,7 +467,7 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
         totalOutgoingPiasters: sumOutgoing,
         totalBankFeesPiasters: sumBankFees,
         totalCommission3PctPiasters: sumCommission3,
-        closingDuePiasters: (lastOfYear ?? fallbackLastOfYear)?.closingDueForSendingPiasters ?? 0,
+        closingDuePiasters: yearClosingDuePiasters,
         incomingCount: sumIncomingCount,
         outgoingCount: sumOutgoingCount,
       },
@@ -846,6 +861,7 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
           {visibleMonths.map((m) => {
             const isCurrent = m.monthKey === currentMonthKey;
+            const isFuture = m.monthKey > currentMonthKey;
             const hasCrossMonthIn = m.transferLegs.some((l) => l.direction === 'in' && l.isCrossMonth);
             const hasCrossMonthOut = m.transferLegs.some((l) => l.direction === 'out' && l.isCrossMonth);
             const cardStyle = isCurrent
@@ -874,6 +890,11 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
                       {isCurrent && (
                         <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-200">
                           الحالي
+                        </span>
+                      )}
+                      {isFuture && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                          قادم
                         </span>
                       )}
                     </div>
@@ -1058,7 +1079,9 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
                         {formatPiasters(activeDetailMonth.openingCarryoverPiasters)}
                       </div>
                       <div className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5">
-                        من {activeDetailMonth.prevMonthLabel}
+                        {activeDetailMonth.monthKey > currentMonthKey
+                          ? 'يبدأ الترحيل عند دخول الشهر'
+                          : `من ${activeDetailMonth.prevMonthLabel}`}
                       </div>
                     </div>
                     <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/60 dark:bg-emerald-950/30 p-3">
@@ -1105,7 +1128,11 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
                           {formatPiasters(activeDetailMonth.closingDueForSendingPiasters)}
                         </div>
                         <div className="text-[10px] text-slate-300/90 mt-0.5">
-                          يرحّل تلقائياً إلى {activeDetailMonth.nextMonthLabel}
+                          {activeDetailMonth.monthKey > currentMonthKey
+                            ? 'شهر قادم — لم يبدأ بعد'
+                            : activeDetailMonth.monthKey === currentMonthKey
+                            ? `يرحّل إلى ${activeDetailMonth.nextMonthLabel} عند دخوله`
+                            : `يرحّل تلقائياً إلى ${activeDetailMonth.nextMonthLabel}`}
                         </div>
                       </div>
                       <CopyButton
@@ -1180,7 +1207,11 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
                     )}
                     <div className="pt-2.5 mt-1 border-t-2 border-slate-900 dark:border-slate-500 flex items-center justify-between gap-3">
                       <span className="font-extrabold text-slate-900 dark:text-white">
-                        = المستحق للإرسال (مرحل تلقائياً إلى {activeDetailMonth.nextMonthLabel})
+                        {activeDetailMonth.monthKey > currentMonthKey
+                          ? '= المستحق للإرسال (شهر قادم — لم يبدأ بعد)'
+                          : activeDetailMonth.monthKey === currentMonthKey
+                          ? `= المستحق للإرسال (يرحّل إلى ${activeDetailMonth.nextMonthLabel} عند دخوله)`
+                          : `= المستحق للإرسال (مرحل تلقائياً إلى ${activeDetailMonth.nextMonthLabel})`}
                       </span>
                       <span className="text-lg font-extrabold font-mono-num text-slate-900 dark:text-amber-300 privacy-mask">
                         {formatPiasters(activeDetailMonth.closingDueForSendingPiasters)}
