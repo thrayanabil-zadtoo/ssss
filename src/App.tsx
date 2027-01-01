@@ -11,6 +11,7 @@ import {
   FileSearch,
   FileText,
   Gauge,
+  Globe,
   History,
   Landmark,
   Layers,
@@ -1016,6 +1017,7 @@ export default function App() {
   const currentTitle = currentPageAllowed ? navItems.find((n) => n.page === nav.page)?.label || 'تحويلات' : 'تحويلات';
 
   const magdyOnly = isMagdyOnlyUser(viewUser);
+  const canSeeVisitorPortalLink = viewUser.isSuperAdmin || magdyOnly;
   const canAddIncoming = userHasPermission(viewUser, 'op.incoming.create');
   const canAddOutgoing = userHasPermission(viewUser, 'op.outgoing.create');
   const canInternalTransfer = canAddIncoming && canAddOutgoing;
@@ -1103,6 +1105,20 @@ export default function App() {
                   <ArrowLeftRight className="w-4 h-4 shrink-0" />
                   <span className="truncate">تحويل بين الحسابات</span>
                 </button>
+              </div>
+            )}
+            {canSeeVisitorPortalLink && (
+              <div className="pt-2 mt-2 border-t border-slate-100">
+                <a
+                  href="/z"
+                  className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-bold rounded-lg border border-teal-200 bg-teal-50/70 text-teal-800 hover:bg-teal-100 dark:border-teal-500/40 dark:bg-teal-950/40 dark:text-teal-200 dark:hover:bg-teal-950/60 transition-colors whitespace-nowrap"
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Globe className="w-4 h-4 shrink-0" />
+                    <span className="truncate">بوابة الزوار</span>
+                  </span>
+                  <span className="font-mono-num text-[11px] opacity-80 shrink-0">/z</span>
+                </a>
               </div>
             )}
           </nav>
@@ -1236,6 +1252,21 @@ export default function App() {
                       <ArrowLeftRight className="w-4 h-4 shrink-0" />
                       <span className="truncate">تحويل بين الحسابات</span>
                     </button>
+                  </div>
+                )}
+                {canSeeVisitorPortalLink && (
+                  <div className="pt-2 mt-2 border-t border-slate-100">
+                    <a
+                      href="/z"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-bold rounded-lg border border-teal-200 bg-teal-50/70 text-teal-800 hover:bg-teal-100 dark:border-teal-500/40 dark:bg-teal-950/40 dark:text-teal-200 dark:hover:bg-teal-950/60 transition-colors whitespace-nowrap"
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Globe className="w-4 h-4 shrink-0" />
+                        <span className="truncate">بوابة الزوار</span>
+                      </span>
+                      <span className="font-mono-num text-[11px] opacity-80 shrink-0">/z</span>
+                    </a>
                   </div>
                 )}
               </nav>
@@ -1500,19 +1531,31 @@ export default function App() {
                       <span className="font-mono-num text-slate-200" dir="ltr">{todayCairoStr}</span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
-                    title={isPreviewing ? 'إنهاء المعاينة والعودة لحسابك' : 'تسجيل الخروج'}
-                    aria-label={isPreviewing ? 'إنهاء المعاينة' : 'تسجيل الخروج'}
-                    className={`min-w-[44px] min-h-[44px] p-2.5 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${
-                      isPreviewing
-                        ? 'text-amber-200 hover:text-amber-950 bg-amber-400/20 hover:bg-amber-400 border border-amber-300/40 focus-visible:ring-amber-300'
-                        : 'text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-600 border border-rose-400/30 hover:border-rose-500 focus-visible:ring-rose-400'
-                    }`}
-                  >
-                    {isPreviewing ? <X className="w-[18px] h-[18px]" /> : <LogOut className="w-[18px] h-[18px]" />}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {canSeeVisitorPortalLink && (
+                      <a
+                        href="/z"
+                        className="min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 text-teal-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        <Globe className="w-4 h-4 text-teal-300 shrink-0" />
+                        <span>بوابة الزوار</span>
+                        <span className="font-mono-num text-[11px] text-teal-200/90 hidden sm:inline">/z</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={isPreviewing ? handleExitPreviewSupervisor : handleLogout}
+                      title={isPreviewing ? 'إنهاء المعاينة والعودة لحسابك' : 'تسجيل الخروج'}
+                      aria-label={isPreviewing ? 'إنهاء المعاينة' : 'تسجيل الخروج'}
+                      className={`min-w-[44px] min-h-[44px] p-2.5 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${
+                        isPreviewing
+                          ? 'text-amber-200 hover:text-amber-950 bg-amber-400/20 hover:bg-amber-400 border border-amber-300/40 focus-visible:ring-amber-300'
+                          : 'text-rose-200 hover:text-white bg-rose-500/15 hover:bg-rose-600 border border-rose-400/30 hover:border-rose-500 focus-visible:ring-rose-400'
+                      }`}
+                    >
+                      {isPreviewing ? <X className="w-[18px] h-[18px]" /> : <LogOut className="w-[18px] h-[18px]" />}
+                    </button>
+                  </div>
                 </div>
               </section>
             ) : (

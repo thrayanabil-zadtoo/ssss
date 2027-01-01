@@ -492,6 +492,159 @@
         "seenAtMs": { "type": "integer" }
       },
       "required": ["id", "ownerUid", "seenAtCairo", "seenAtMs"]
+    },
+    "PortalUser": {
+      "title": "PortalUser",
+      "description": "Google-authenticated visitor portal account with isolated role and granular permissions for /z.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "role": { "type": "string", "enum": ["member", "supervisor", "admin"] },
+        "isActive": { "type": "boolean" },
+        "permissions": { "type": "array" },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "lastLoginCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "phone", "role", "isActive", "permissions", "createdAtCairo", "lastLoginCairo", "updatedAtMs"]
+    },
+    "PortalSettings": {
+      "title": "PortalSettings",
+      "description": "Public non-PII configuration for the /z visitor services portal.",
+      "type": "object",
+      "properties": {
+        "portalTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "welcomeMessage": { "type": "string", "maxLength": 500 },
+        "workingHours": { "type": "string", "maxLength": 200 },
+        "contactWhatsApp": { "type": "string", "maxLength": 40 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "noticeBanner": { "type": "string", "maxLength": 400 },
+        "isOpen": { "type": "boolean" },
+        "updatedAtCairo": { "type": "string", "maxLength": 32 },
+        "updatedAtMs": { "type": "integer" },
+        "defaultCommissionPercent": { "type": "number" },
+        "defaultMinCommissionEgp": { "type": "number" },
+        "defaultMinAmountEgp": { "type": "number" },
+        "disclaimerText": { "type": "string", "maxLength": 1000 },
+        "showLiveFeedToasts": { "type": "boolean" },
+        "liveFeedIntervalSec": { "type": "integer" },
+        "liveFeedSoundEnabled": { "type": "boolean" }
+      },
+      "required": ["portalTitle", "welcomeMessage", "workingHours", "contactWhatsApp", "contactPhone", "noticeBanner", "isOpen", "updatedAtCairo", "updatedAtMs"]
+    },
+    "PortalService": {
+      "title": "PortalService",
+      "description": "Public catalog entry describing a supported transfer channel on /z.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "shortCode": { "type": "string", "enum": ["vodafone_cash", "orange_cash", "etisalat_cash", "instapay", "bank_account", "usdt", "paypal", "other"] },
+        "category": { "type": "string", "enum": ["wallets", "banking", "digital", "other"] },
+        "description": { "type": "string", "maxLength": 400 },
+        "feeLabel": { "type": "string", "maxLength": 120 },
+        "minAmountText": { "type": "string", "maxLength": 80 },
+        "maxAmountText": { "type": "string", "maxLength": 80 },
+        "processingTime": { "type": "string", "maxLength": 100 },
+        "instructions": { "type": "string", "maxLength": 600 },
+        "supportedDirections": { "type": "array" },
+        "isEnabled": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "updatedAtCairo": { "type": "string", "maxLength": 32 },
+        "updatedAtMs": { "type": "integer" },
+        "availableAmountText": { "type": "string", "maxLength": 120 },
+        "availableAmountValue": { "type": "number", "description": "Optional numeric maximum available amount enforced during exchanges on /z." },
+        "dailyLimitText": { "type": "string", "maxLength": 120 },
+        "commissionPercent": { "type": "number" },
+        "minAmountValue": { "type": "number" },
+        "receivingAccount": { "type": "string", "maxLength": 240 },
+        "allowedTargetTypes": { "type": "array", "description": "Optional directional list of allowed receiving wallet shortCodes when paying with this wallet." }
+      },
+      "required": ["id", "name", "shortCode", "category", "description", "feeLabel", "minAmountText", "maxAmountText", "processingTime", "instructions", "supportedDirections", "isEnabled", "sortOrder", "updatedAtCairo", "updatedAtMs"]
+    },
+    "PortalRequest": {
+      "title": "PortalRequest",
+      "description": "Visitor transfer service request submitted through /z and managed by authorized portal staff.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "refCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerPhone": { "type": "string", "maxLength": 40 },
+        "serviceType": { "type": "string", "enum": ["vodafone_cash", "orange_cash", "etisalat_cash", "instapay", "bank_account", "usdt", "paypal", "other"] },
+        "serviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "direction": { "type": "string", "enum": ["receive", "send", "exchange"] },
+        "amountValue": { "type": "number" },
+        "currency": { "type": "string", "enum": ["EGP", "USD", "USDT", "EUR"] },
+        "accountOrWallet": { "type": "string", "maxLength": 200 },
+        "partyName": { "type": "string", "maxLength": 120 },
+        "targetServiceType": { "type": "string", "maxLength": 40 },
+        "targetAccount": { "type": "string", "maxLength": 200 },
+        "targetAccounts": { "type": "array", "description": "Optional bounded array (max 10) of receiving wallet entries { account, partyName, amount? } for multi-wallet payout requests." },
+        "referenceNumber": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "proofSummary": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "reviewing", "approved", "completed", "rejected", "cancelled"] },
+        "adminReply": { "type": "string", "maxLength": 1000 },
+        "assignedToName": { "type": "string", "maxLength": 120 },
+        "handledByUid": { "type": "string", "maxLength": 128 },
+        "handledAtCairo": { "type": "string", "maxLength": 32 },
+        "repliedAtCairo": { "type": "string", "maxLength": 32 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "feePercent": { "type": "number" },
+        "feeAmount": { "type": "number" },
+        "netAmount": { "type": "number" },
+        "targetPartyName": { "type": "string", "maxLength": 120 },
+        "proofImageData": { "type": "string", "maxLength": 600000 },
+        "proofUploadedAtCairo": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["id", "refCode", "ownerUid", "ownerEmail", "ownerName", "ownerPhone", "serviceType", "serviceName", "direction", "amountValue", "currency", "accountOrWallet", "partyName", "targetServiceType", "targetAccount", "referenceNumber", "notes", "proofSummary", "status", "adminReply", "assignedToName", "handledByUid", "handledAtCairo", "repliedAtCairo", "createdAtCairo", "createdAtMs", "updatedAtMs"]
+    },
+    "PortalPublicFeed": {
+      "title": "PortalPublicFeed",
+      "description": "Strictly PII-free public summary of a real completed transfer request displayed as live side notifications on /z.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "maskedNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fromServiceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "toServiceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amountValue": { "type": "number" },
+        "currency": { "type": "string", "enum": ["EGP", "USD", "USDT", "EUR"] },
+        "completedAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "completedAtMs": { "type": "integer" }
+      },
+      "required": ["id", "maskedNumber", "fromServiceName", "toServiceName", "amountValue", "currency", "completedAtCairo", "completedAtMs"]
+    },
+    "PortalReview": {
+      "title": "PortalReview",
+      "description": "Verified customer review linked to a real completed /z transfer request with no private PII exposed.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "refCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reviewerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "fromServiceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "toServiceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amountSummary": { "type": "string", "maxLength": 60 },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "isApproved": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["verified", "admin"] },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdAtMs": { "type": "integer" }
+      },
+      "required": ["id", "requestId", "refCode", "ownerUid", "reviewerName", "fromServiceName", "toServiceName", "amountSummary", "rating", "comment", "isApproved", "createdAtCairo", "createdAtMs"]
     }
   },
   "firestore": {
@@ -582,6 +735,30 @@
     "/workspaces/{wsDocId}/chatThreads/{threadUid}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Messages inside a private 1-to-1 support thread strictly readable and writable only by the super admin and threadUid."
+    },
+    "/portalUsers/{uid}": {
+      "schema": { "$ref": "#/entities/PortalUser" },
+      "description": "Isolated Google-authenticated user profiles for the /z visitor portal with role and granular permissions."
+    },
+    "/portalSettings/{configId}": {
+      "schema": { "$ref": "#/entities/PortalSettings" },
+      "description": "Public portal configuration doc (config) controlling welcome message, working hours, contact, and open/maintenance mode."
+    },
+    "/portalServices/{serviceId}": {
+      "schema": { "$ref": "#/entities/PortalService" },
+      "description": "Public catalog of supported transfer channels, fees, limits, and instructions for /z visitors."
+    },
+    "/portalRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PortalRequest" },
+      "description": "Visitor transfer service requests isolated per ownerUid and managed by authorized portal staff."
+    },
+    "/portalPublicFeed/{feedId}": {
+      "schema": { "$ref": "#/entities/PortalPublicFeed" },
+      "description": "PII-free public feed of real completed transfer requests for live side toast notifications."
+    },
+    "/portalReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/PortalReview" },
+      "description": "Customer reviews linked to real completed requests; moderated by portal staff and publicly readable when approved."
     }
   }
 }

@@ -1416,5 +1416,493 @@ service cloud.firestore {
         }
       }
     }
+
+    // ==================== 6. /z VISITOR SERVICES PORTAL (ISOLATED) ====================
+    function isPortalBootAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'thrayanabil@gmail.com';
+    }
+
+    function portalUserExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/portalUsers/$(request.auth.uid));
+    }
+
+    function portalCurrentUser() {
+      return get(/databases/$(database)/documents/portalUsers/$(request.auth.uid)).data;
+    }
+
+    function isPortalActive() {
+      return portalUserExists() && portalCurrentUser().isActive == true;
+    }
+
+    function isPortalAdmin() {
+      return isPortalBootAdmin() || (isPortalActive() && portalCurrentUser().role == 'admin');
+    }
+
+    function hasPortalPerm(perm) {
+      return isPortalAdmin() || (
+        isPortalActive()
+        && portalCurrentUser().permissions is list
+        && perm in portalCurrentUser().permissions
+      );
+    }
+
+    function hasAnyPortalPerm(perms) {
+      return isPortalAdmin() || (
+        isPortalActive()
+        && portalCurrentUser().permissions is list
+        && portalCurrentUser().permissions.hasAny(perms)
+      );
+    }
+
+    function isValidPortalRole(r) {
+      return r in ['member', 'supervisor', 'admin'];
+    }
+
+    function isValidPortalTransferType(t) {
+      return t in ['vodafone_cash', 'orange_cash', 'etisalat_cash', 'instapay', 'bank_account', 'usdt', 'paypal', 'other'];
+    }
+
+    function isValidPortalDirection(dir) {
+      return dir in ['receive', 'send', 'exchange'];
+    }
+
+    function isValidPortalStatus(st) {
+      return st in ['pending', 'reviewing', 'approved', 'completed', 'rejected', 'cancelled'];
+    }
+
+    function isValidPortalCurrency(cur) {
+      return cur in ['EGP', 'USD', 'USDT', 'EUR'];
+    }
+
+    function isValidPortalPermList(perms) {
+      return perms is list
+        && perms.size() <= 16
+        && perms.hasOnly([
+          'portal.requests.view',
+          'portal.requests.manage_status',
+          'portal.requests.reply',
+          'portal.requests.delete',
+          'portal.services.manage',
+          'portal.users.view',
+          'portal.users.manage',
+          'portal.settings.manage'
+        ]);
+    }
+
+    function isValidPortalUser(d, uid) {
+      return d.keys().hasAll([
+          'uid', 'email', 'displayName', 'photoURL', 'phone',
+          'role', 'isActive', 'permissions', 'createdAtCairo', 'lastLoginCairo', 'updatedAtMs'
+        ])
+        && d.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'phone',
+          'role', 'isActive', 'permissions', 'createdAtCairo', 'lastLoginCairo', 'updatedAtMs'
+        ])
+        && d.uid == uid
+        && d.email is string && d.email.size() <= 160
+        && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 120
+        && d.photoURL is string && d.photoURL.size() <= 500
+        && d.phone is string && d.phone.size() <= 40
+        && isValidPortalRole(d.role)
+        && d.isActive is bool
+        && isValidPortalPermList(d.permissions)
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && d.lastLoginCairo is string && d.lastLoginCairo.size() >= 1 && d.lastLoginCairo.size() <= 32
+        && d.updatedAtMs is int && d.updatedAtMs >= 0;
+    }
+
+    function isValidPortalSettings(d) {
+      return d.keys().hasAll([
+          'portalTitle', 'welcomeMessage', 'workingHours',
+          'contactWhatsApp', 'contactPhone', 'noticeBanner',
+          'isOpen', 'updatedAtCairo', 'updatedAtMs'
+        ])
+        && d.keys().hasOnly([
+          'portalTitle', 'welcomeMessage', 'workingHours',
+          'contactWhatsApp', 'contactPhone', 'noticeBanner',
+          'isOpen', 'updatedAtCairo', 'updatedAtMs',
+          'defaultCommissionPercent', 'defaultMinCommissionEgp', 'defaultMinAmountEgp', 'disclaimerText',
+          'showLiveFeedToasts', 'liveFeedIntervalSec', 'liveFeedSoundEnabled'
+        ])
+        && d.portalTitle is string && d.portalTitle.size() >= 1 && d.portalTitle.size() <= 120
+        && d.welcomeMessage is string && d.welcomeMessage.size() <= 500
+        && d.workingHours is string && d.workingHours.size() <= 200
+        && d.contactWhatsApp is string && d.contactWhatsApp.size() <= 40
+        && d.contactPhone is string && d.contactPhone.size() <= 40
+        && d.noticeBanner is string && d.noticeBanner.size() <= 400
+        && d.isOpen is bool
+        && d.updatedAtCairo is string && d.updatedAtCairo.size() <= 32
+        && d.updatedAtMs is int && d.updatedAtMs >= 0
+        && (!('defaultCommissionPercent' in d) || ((d.defaultCommissionPercent is int || d.defaultCommissionPercent is float) && d.defaultCommissionPercent >= 0 && d.defaultCommissionPercent <= 50))
+        && (!('defaultMinCommissionEgp' in d) || ((d.defaultMinCommissionEgp is int || d.defaultMinCommissionEgp is float) && d.defaultMinCommissionEgp >= 0 && d.defaultMinCommissionEgp <= 100000))
+        && (!('defaultMinAmountEgp' in d) || ((d.defaultMinAmountEgp is int || d.defaultMinAmountEgp is float) && d.defaultMinAmountEgp >= 0 && d.defaultMinAmountEgp <= 1000000))
+        && (!('disclaimerText' in d) || (d.disclaimerText is string && d.disclaimerText.size() <= 1000))
+        && (!('showLiveFeedToasts' in d) || d.showLiveFeedToasts is bool)
+        && (!('liveFeedIntervalSec' in d) || (d.liveFeedIntervalSec is int && d.liveFeedIntervalSec >= 15 && d.liveFeedIntervalSec <= 600))
+        && (!('liveFeedSoundEnabled' in d) || d.liveFeedSoundEnabled is bool);
+    }
+
+    function isValidPortalService(d, serviceId) {
+      return d.keys().hasAll([
+          'id', 'name', 'shortCode', 'category', 'description',
+          'feeLabel', 'minAmountText', 'maxAmountText', 'processingTime',
+          'instructions', 'supportedDirections', 'isEnabled', 'sortOrder',
+          'updatedAtCairo', 'updatedAtMs'
+        ])
+        && d.keys().hasOnly([
+          'id', 'name', 'shortCode', 'category', 'description',
+          'feeLabel', 'minAmountText', 'maxAmountText', 'processingTime',
+          'instructions', 'supportedDirections', 'isEnabled', 'sortOrder',
+          'updatedAtCairo', 'updatedAtMs',
+          'availableAmountText', 'availableAmountValue', 'dailyLimitText', 'commissionPercent', 'minAmountValue', 'receivingAccount', 'allowedTargetTypes'
+        ])
+        && d.id == serviceId
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && isValidPortalTransferType(d.shortCode)
+        && d.category in ['wallets', 'banking', 'digital', 'other']
+        && d.description is string && d.description.size() <= 400
+        && d.feeLabel is string && d.feeLabel.size() <= 120
+        && d.minAmountText is string && d.minAmountText.size() <= 80
+        && d.maxAmountText is string && d.maxAmountText.size() <= 80
+        && d.processingTime is string && d.processingTime.size() <= 100
+        && d.instructions is string && d.instructions.size() <= 600
+        && d.supportedDirections is list
+        && d.supportedDirections.size() >= 1
+        && d.supportedDirections.size() <= 3
+        && d.supportedDirections.hasOnly(['receive', 'send', 'exchange'])
+        && d.isEnabled is bool
+        && d.sortOrder is int && d.sortOrder >= 0 && d.sortOrder <= 999
+        && d.updatedAtCairo is string && d.updatedAtCairo.size() <= 32
+        && d.updatedAtMs is int && d.updatedAtMs >= 0
+        && (!('availableAmountText' in d) || (d.availableAmountText is string && d.availableAmountText.size() <= 120))
+        && (!('availableAmountValue' in d) || ((d.availableAmountValue is int || d.availableAmountValue is float) && d.availableAmountValue >= 0 && d.availableAmountValue <= 100000000))
+        && (!('dailyLimitText' in d) || (d.dailyLimitText is string && d.dailyLimitText.size() <= 120))
+        && (!('commissionPercent' in d) || ((d.commissionPercent is int || d.commissionPercent is float) && d.commissionPercent >= 0 && d.commissionPercent <= 50))
+        && (!('minAmountValue' in d) || ((d.minAmountValue is int || d.minAmountValue is float) && d.minAmountValue >= 0 && d.minAmountValue <= 1000000))
+        && (!('receivingAccount' in d) || (d.receivingAccount is string && d.receivingAccount.size() <= 240))
+        && (!('allowedTargetTypes' in d) || (d.allowedTargetTypes is list && d.allowedTargetTypes.size() <= 8 && d.allowedTargetTypes.hasOnly(['vodafone_cash', 'orange_cash', 'etisalat_cash', 'instapay', 'bank_account', 'usdt', 'paypal', 'other'])));
+    }
+
+    function isValidPortalReceiverAccount(m) {
+      return m is map
+        && m.keys().hasAll(['account', 'partyName'])
+        && m.keys().hasOnly(['account', 'partyName', 'amount'])
+        && m.account is string && m.account.size() >= 1 && m.account.size() <= 200
+        && m.partyName is string && m.partyName.size() >= 1 && m.partyName.size() <= 120
+        && (!('amount' in m) || ((m.amount is int || m.amount is float) && m.amount >= 0 && m.amount <= 100000000));
+    }
+
+    function isValidPortalRequest(d, requestId) {
+      return d.keys().hasAll([
+          'id', 'refCode', 'ownerUid', 'ownerEmail', 'ownerName', 'ownerPhone',
+          'serviceType', 'serviceName', 'direction', 'amountValue', 'currency',
+          'accountOrWallet', 'partyName', 'targetServiceType', 'targetAccount',
+          'referenceNumber', 'notes', 'proofSummary', 'status',
+          'adminReply', 'assignedToName', 'handledByUid', 'handledAtCairo', 'repliedAtCairo',
+          'createdAtCairo', 'createdAtMs', 'updatedAtMs'
+        ])
+        && d.keys().hasOnly([
+          'id', 'refCode', 'ownerUid', 'ownerEmail', 'ownerName', 'ownerPhone',
+          'serviceType', 'serviceName', 'direction', 'amountValue', 'currency',
+          'accountOrWallet', 'partyName', 'targetServiceType', 'targetAccount', 'targetAccounts',
+          'referenceNumber', 'notes', 'proofSummary', 'status',
+          'adminReply', 'assignedToName', 'handledByUid', 'handledAtCairo', 'repliedAtCairo',
+          'createdAtCairo', 'createdAtMs', 'updatedAtMs',
+          'feePercent', 'feeAmount', 'netAmount', 'targetPartyName', 'proofImageData', 'proofUploadedAtCairo'
+        ])
+        && d.id == requestId
+        && d.refCode is string && d.refCode.size() >= 1 && d.refCode.size() <= 40
+        && d.ownerUid is string && isValidId(d.ownerUid)
+        && d.ownerEmail is string && d.ownerEmail.size() <= 160
+        && d.ownerName is string && d.ownerName.size() >= 1 && d.ownerName.size() <= 120
+        && d.ownerPhone is string && d.ownerPhone.size() <= 40
+        && isValidPortalTransferType(d.serviceType)
+        && d.serviceName is string && d.serviceName.size() >= 1 && d.serviceName.size() <= 120
+        && isValidPortalDirection(d.direction)
+        && (d.amountValue is int || d.amountValue is float)
+        && d.amountValue > 0 && d.amountValue <= 100000000
+        && isValidPortalCurrency(d.currency)
+        && d.accountOrWallet is string && d.accountOrWallet.size() <= 200
+        && d.partyName is string && d.partyName.size() <= 120
+        && (d.targetServiceType == '' || isValidPortalTransferType(d.targetServiceType))
+        && d.targetAccount is string && d.targetAccount.size() <= 200
+        && d.referenceNumber is string && d.referenceNumber.size() <= 120
+        && d.notes is string && d.notes.size() <= 1000
+        && d.proofSummary is string && d.proofSummary.size() <= 300
+        && isValidPortalStatus(d.status)
+        && d.adminReply is string && d.adminReply.size() <= 1000
+        && d.assignedToName is string && d.assignedToName.size() <= 120
+        && d.handledByUid is string && d.handledByUid.size() <= 128
+        && d.handledAtCairo is string && d.handledAtCairo.size() <= 32
+        && d.repliedAtCairo is string && d.repliedAtCairo.size() <= 32
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && d.createdAtMs is int && d.createdAtMs >= 0
+        && d.updatedAtMs is int && d.updatedAtMs >= 0
+        && (!('feePercent' in d) || ((d.feePercent is int || d.feePercent is float) && d.feePercent >= 0 && d.feePercent <= 50))
+        && (!('feeAmount' in d) || ((d.feeAmount is int || d.feeAmount is float) && d.feeAmount >= 0 && d.feeAmount <= 100000000))
+        && (!('netAmount' in d) || ((d.netAmount is int || d.netAmount is float) && d.netAmount >= 0 && d.netAmount <= 100000000))
+        && (!('targetPartyName' in d) || (d.targetPartyName is string && d.targetPartyName.size() <= 120))
+        && (!('targetAccounts' in d) || (d.targetAccounts is list && d.targetAccounts.size() <= 10 && (d.targetAccounts.size() == 0 || isValidPortalReceiverAccount(d.targetAccounts[0]))))
+        && (!('proofImageData' in d) || (d.proofImageData is string && d.proofImageData.size() <= 600000 && (d.proofImageData == '' || d.proofImageData.matches('^data:image/(jpeg|jpg|png|webp);base64,.*'))))
+        && (!('proofUploadedAtCairo' in d) || (d.proofUploadedAtCairo is string && d.proofUploadedAtCairo.size() <= 32));
+    }
+
+    // Isolated Google-authenticated accounts for /z visitor portal (completely separate from /users)
+    match /portalUsers/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (
+        uid == request.auth.uid
+        || isPortalAdmin()
+        || hasAnyPortalPerm(['portal.users.view', 'portal.users.manage'])
+      );
+      allow list: if isPortalAdmin() || hasAnyPortalPerm(['portal.users.view', 'portal.users.manage']);
+      allow create: if isValidId(uid)
+        && isSignedIn()
+        && uid == request.auth.uid
+        && isValidPortalUser(incoming(), uid)
+        && (
+          (isPortalBootAdmin() && incoming().role == 'admin' && incoming().isActive == true)
+          || (incoming().role == 'member' && incoming().isActive == true && incoming().permissions.size() == 0)
+        );
+      allow update: if isValidId(uid)
+        && isValidPortalUser(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAtCairo == existing().createdAtCairo
+        && (
+          (
+            isPortalBootAdmin()
+            && uid == request.auth.uid
+            && incoming().role == 'admin'
+            && incoming().isActive == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoURL', 'role', 'isActive', 'permissions', 'lastLoginCairo', 'updatedAtMs'])
+          )
+          || (
+            uid == request.auth.uid
+            && isPortalActive()
+            && incoming().role == existing().role
+            && incoming().isActive == existing().isActive
+            && incoming().permissions == existing().permissions
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoURL', 'lastLoginCairo', 'updatedAtMs'])
+          )
+          || (
+            isPortalAdmin()
+            && !(existing().email == 'thrayanabil@gmail.com' && (incoming().role != 'admin' || incoming().isActive != true))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'role', 'isActive', 'permissions', 'updatedAtMs'])
+          )
+          || (
+            hasPortalPerm('portal.users.manage')
+            && existing().role != 'admin'
+            && incoming().role != 'admin'
+            && existing().email != 'thrayanabil@gmail.com'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'permissions', 'updatedAtMs'])
+          )
+        );
+      allow delete: if isValidId(uid)
+        && isPortalAdmin()
+        && existing().email != 'thrayanabil@gmail.com';
+    }
+
+    // Public non-PII portal configuration (single doc 'config')
+    match /portalSettings/{configId} {
+      allow get: if configId == 'config';
+      allow list: if false;
+      allow create, update: if configId == 'config'
+        && (isPortalAdmin() || hasPortalPerm('portal.settings.manage'))
+        && isValidPortalSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Public non-PII catalog of available transfer channels
+    match /portalServices/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if true;
+      allow create, update: if isValidId(serviceId)
+        && (isPortalAdmin() || hasPortalPerm('portal.services.manage'))
+        && isValidPortalService(incoming(), serviceId);
+      allow delete: if isValidId(serviceId)
+        && (isPortalAdmin() || hasPortalPerm('portal.services.manage'));
+    }
+
+    // Visitor transfer requests — isolated per ownerUid and managed via granular permissions
+    match /portalRequests/{requestId} {
+      allow get: if isValidId(requestId)
+        && isSignedIn()
+        && (
+          existing().ownerUid == request.auth.uid
+          || isPortalAdmin()
+          || hasPortalPerm('portal.requests.view')
+        );
+      allow list: if isSignedIn() && (
+        isPortalAdmin()
+        || hasPortalPerm('portal.requests.view')
+        || existing().ownerUid == request.auth.uid
+      );
+      allow create: if isValidId(requestId)
+        && isPortalActive()
+        && isValidPortalRequest(incoming(), requestId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().adminReply == ''
+        && incoming().assignedToName == ''
+        && incoming().handledByUid == ''
+        && incoming().handledAtCairo == ''
+        && incoming().repliedAtCairo == '';
+      allow update: if isValidId(requestId)
+        && isValidPortalRequest(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().refCode == existing().refCode
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().ownerName == existing().ownerName
+        && incoming().serviceType == existing().serviceType
+        && incoming().serviceName == existing().serviceName
+        && incoming().direction == existing().direction
+        && incoming().amountValue == existing().amountValue
+        && incoming().currency == existing().currency
+        && incoming().createdAtCairo == existing().createdAtCairo
+        && incoming().createdAtMs == existing().createdAtMs
+        && (
+          (
+            isPortalActive()
+            && existing().ownerUid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAtMs'])
+          )
+          || (
+            isPortalActive()
+            && existing().ownerUid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accountOrWallet', 'partyName', 'targetAccount', 'targetAccounts', 'targetPartyName', 'referenceNumber', 'notes', 'ownerPhone', 'proofSummary', 'proofImageData', 'proofUploadedAtCairo', 'updatedAtMs'])
+          )
+          || (
+            isPortalAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'assignedToName', 'handledByUid', 'handledAtCairo', 'repliedAtCairo', 'updatedAtMs'])
+          )
+          || (
+            hasPortalPerm('portal.requests.manage_status')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedToName', 'handledByUid', 'handledAtCairo', 'updatedAtMs'])
+          )
+          || (
+            hasPortalPerm('portal.requests.reply')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['adminReply', 'handledByUid', 'repliedAtCairo', 'updatedAtMs'])
+          )
+          || (
+            hasPortalPerm('portal.requests.manage_status')
+            && hasPortalPerm('portal.requests.reply')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'assignedToName', 'handledByUid', 'handledAtCairo', 'repliedAtCairo', 'updatedAtMs'])
+          )
+        );
+      allow delete: if isValidId(requestId)
+        && (isPortalAdmin() || hasPortalPerm('portal.requests.delete'));
+    }
+
+    function isValidPortalPublicFeed(d, feedId) {
+      return d.keys().hasAll([
+          'id', 'maskedNumber', 'fromServiceName', 'toServiceName',
+          'amountValue', 'currency', 'completedAtCairo', 'completedAtMs'
+        ])
+        && d.keys().hasOnly([
+          'id', 'maskedNumber', 'fromServiceName', 'toServiceName',
+          'amountValue', 'currency', 'completedAtCairo', 'completedAtMs'
+        ])
+        && d.id == feedId
+        && d.maskedNumber is string && d.maskedNumber.size() >= 1 && d.maskedNumber.size() <= 80
+        && d.fromServiceName is string && d.fromServiceName.size() >= 1 && d.fromServiceName.size() <= 120
+        && d.toServiceName is string && d.toServiceName.size() >= 1 && d.toServiceName.size() <= 120
+        && (d.amountValue is int || d.amountValue is float)
+        && d.amountValue > 0 && d.amountValue <= 100000000
+        && isValidPortalCurrency(d.currency)
+        && d.completedAtCairo is string && d.completedAtCairo.size() >= 1 && d.completedAtCairo.size() <= 32
+        && d.completedAtMs is int && d.completedAtMs >= 0;
+    }
+
+    function isValidPortalReview(d, reviewId) {
+      return d.keys().hasAll([
+          'id', 'requestId', 'refCode', 'ownerUid', 'reviewerName',
+          'fromServiceName', 'toServiceName', 'amountSummary', 'rating',
+          'comment', 'isApproved', 'createdAtCairo', 'createdAtMs'
+        ])
+        && d.keys().hasOnly([
+          'id', 'requestId', 'refCode', 'ownerUid', 'reviewerName',
+          'fromServiceName', 'toServiceName', 'amountSummary', 'rating',
+          'comment', 'isApproved', 'source', 'createdAtCairo', 'createdAtMs'
+        ])
+        && d.id == reviewId
+        && d.requestId is string && isValidId(d.requestId)
+        && d.refCode is string && d.refCode.size() >= 1 && d.refCode.size() <= 40
+        && d.ownerUid is string && isValidId(d.ownerUid)
+        && d.reviewerName is string && d.reviewerName.size() >= 1 && d.reviewerName.size() <= 60
+        && d.fromServiceName is string && d.fromServiceName.size() >= 1 && d.fromServiceName.size() <= 120
+        && d.toServiceName is string && d.toServiceName.size() >= 1 && d.toServiceName.size() <= 120
+        && d.amountSummary is string && d.amountSummary.size() <= 60
+        && d.rating is int && d.rating >= 1 && d.rating <= 5
+        && d.comment is string && d.comment.size() >= 2 && d.comment.size() <= 400
+        && d.isApproved is bool
+        && (!('source' in d) || d.source in ['verified', 'admin'])
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && d.createdAtMs is int && d.createdAtMs >= 0;
+    }
+
+    // PII-free public feed of real completed transfers for live toast notifications
+    match /portalPublicFeed/{feedId} {
+      allow get: if isValidId(feedId);
+      allow list: if true;
+      allow create, update: if isValidId(feedId)
+        && (isPortalAdmin() || hasPortalPerm('portal.requests.manage_status'))
+        && isValidPortalPublicFeed(incoming(), feedId);
+      allow delete: if isValidId(feedId)
+        && (isPortalAdmin() || hasPortalPerm('portal.requests.manage_status') || hasPortalPerm('portal.requests.delete'));
+    }
+
+    // Verified customer reviews (linked to real completed requests) and clearly-labeled admin-entered feedback
+    match /portalReviews/{reviewId} {
+      allow get: if isValidId(reviewId) && (
+        existing().isApproved == true
+        || (isSignedIn() && existing().ownerUid == request.auth.uid)
+        || isPortalAdmin()
+        || hasAnyPortalPerm(['portal.requests.view', 'portal.requests.manage_status', 'portal.settings.manage'])
+      );
+      allow list: if existing().isApproved == true
+        || (isSignedIn() && existing().ownerUid == request.auth.uid)
+        || isPortalAdmin()
+        || hasAnyPortalPerm(['portal.requests.view', 'portal.requests.manage_status', 'portal.settings.manage']);
+      allow create: if isValidId(reviewId)
+        && isPortalActive()
+        && isValidPortalReview(incoming(), reviewId)
+        && (
+          (
+            (!('source' in incoming()) || incoming().source == 'verified')
+            && reviewId == incoming().requestId
+            && incoming().ownerUid == request.auth.uid
+            && incoming().isApproved == true
+            && exists(/databases/$(database)/documents/portalRequests/$(incoming().requestId))
+            && get(/databases/$(database)/documents/portalRequests/$(incoming().requestId)).data.ownerUid == request.auth.uid
+            && get(/databases/$(database)/documents/portalRequests/$(incoming().requestId)).data.status == 'completed'
+          )
+          || (
+            (isPortalAdmin() || hasPortalPerm('portal.settings.manage') || hasPortalPerm('portal.requests.manage_status'))
+            && incoming().source == 'admin'
+            && incoming().refCode == 'ADMIN'
+            && incoming().requestId == reviewId
+            && incoming().ownerUid == request.auth.uid
+          )
+        );
+      allow update: if isValidId(reviewId)
+        && isValidPortalReview(incoming(), reviewId)
+        && (isPortalAdmin() || hasPortalPerm('portal.settings.manage') || hasPortalPerm('portal.requests.manage_status'))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isApproved']);
+      allow delete: if isValidId(reviewId)
+        && (
+          isPortalAdmin()
+          || hasPortalPerm('portal.settings.manage')
+          || hasPortalPerm('portal.requests.delete')
+          || (isSignedIn() && existing().ownerUid == request.auth.uid)
+        );
+    }
   }
 }
