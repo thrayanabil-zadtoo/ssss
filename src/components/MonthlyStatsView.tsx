@@ -8,7 +8,10 @@ import {
   Eye,
   FileSpreadsheet,
   Layers,
+  Minus,
   Printer,
+  TrendingDown,
+  TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
@@ -187,6 +190,7 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
   const [selectedWalletId, setSelectedWalletId] = useState<number | 'all'>('all');
   const [hideEmptyMonths, setHideEmptyMonths] = useState(false);
+  const [comparisonMode, setComparisonMode] = useState<'monthly' | 'yearly'>('monthly');
   const [detailMonthKey, setDetailMonthKey] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'summary' | 'incoming' | 'outgoing' | 'transfers' | 'days'>('summary');
 
@@ -221,7 +225,7 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
 
   const effectiveSelectedYear = availableYears.includes(selectedYear) ? selectedYear : currentYear;
 
-  const { yearMonths, yearSummary, allMonthsCarryoverEnd } = useMemo(() => {
+  const { yearMonths, yearSummary, allMonthsCarryoverEnd, comparison } = useMemo(() => {
     const isAllWallets = selectedWalletId === 'all';
     const scopedWallets = isAllWallets
       ? wallets
@@ -459,6 +463,41 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
     const sumOutgoingCount = monthsOfYear.reduce((s, b) => s + b.outgoingCount, 0);
     const sumCommission3 = monthsOfYear.reduce((s, b) => s + b.commission3PctPiasters, 0);
 
+    // Build quick monthly & yearly comparison metrics (no profits displayed)
+    const summarizePeriod = (buckets: MonthlyStatsBucket[]) =>
+      buckets.reduce(
+        (acc, b) => ({
+          incomingPiasters: acc.incomingPiasters + b.incomingGrossPiasters,
+          outgoingPiasters: acc.outgoingPiasters + b.outgoingPiasters,
+          bankFeesPiasters: acc.bankFeesPiasters + b.totalBankFeesPiasters,
+          incomingCount: acc.incomingCount + b.incomingCount,
+          outgoingCount: acc.outgoingCount + b.outgoingCount,
+          totalCount: acc.totalCount + b.incomingCount + b.outgoingCount,
+        }),
+        {
+          incomingPiasters: 0,
+          outgoingPiasters: 0,
+          bankFeesPiasters: 0,
+          incomingCount: 0,
+          outgoingCount: 0,
+          totalCount: 0,
+        }
+      );
+
+    const activeMonthsInSelectedYear = chronological.filter(
+      (b) => b.year === effectiveSelectedYear && b.hasActivity
+    );
+    const compareMonthKey =
+      effectiveSelectedYear === currentYear
+        ? currentMonthKey
+        : activeMonthsInSelectedYear[activeMonthsInSelectedYear.length - 1]?.monthKey ||
+          `${effectiveSelectedYear}-12`;
+    const comparePrevMonthKey = getAdjacentMonthKey(compareMonthKey, -1);
+
+    const currentMonthBucket = bucketMap.get(compareMonthKey);
+    const prevMonthBucket = bucketMap.get(comparePrevMonthKey);
+    const prevYearBuckets = chronological.filter((b) => b.year === effectiveSelectedYear - 1);
+
     return {
       yearMonths: monthsOfYear,
       yearSummary: {
@@ -472,8 +511,24 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
         outgoingCount: sumOutgoingCount,
       },
       allMonthsCarryoverEnd: runningCarryover,
+      comparison: {
+        monthly: {
+          currentLabel: monthKeyToLabel(compareMonthKey),
+          prevLabel: monthKeyToLabel(comparePrevMonthKey),
+          current: summarizePeriod(currentMonthBucket ? [currentMonthBucket] : []),
+          prev: summarizePeriod(prevMonthBucket ? [prevMonthBucket] : []),
+          isCurrentPeriod: compareMonthKey === currentMonthKey,
+        },
+        yearly: {
+          currentLabel: String(effectiveSelectedYear),
+          prevLabel: String(effectiveSelectedYear - 1),
+          current: summarizePeriod(monthsOfYear),
+          prev: summarizePeriod(prevYearBuckets),
+          isCurrentPeriod: effectiveSelectedYear === currentYear,
+        },
+      },
     };
-  }, [incoming, outgoing, wallets, adjustments, walletsById, effectiveSelectedYear, selectedWalletId, currentMonthKey]);
+  }, [incoming, outgoing, wallets, adjustments, walletsById, effectiveSelectedYear, selectedWalletId, currentYear, currentMonthKey]);
 
   const visibleMonths = hideEmptyMonths
     ? yearMonths.filter((m) => m.hasActivity)
@@ -851,6 +906,184 @@ export const MonthlyStatsView: React.FC<MonthlyStatsViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Quick Monthly / Yearly Performance Comparison (NO monthly profits displayed) */}
+      {(() => {
+        const activeComp = comparison[comparisonMode];
+        const calcDelta = (curr: number, prev: number) => {
+          const diff = curr - prev;
+          if (prev === 0 && curr === 0) {
+            return { diff, dir: 'flat' as const, badgeText: '0%' };
+          }
+          if (prev === 0 && curr > 0) {
+            return { diff, dir: 'up' as const, badgeText: 'جديد' };
+          }
+          const pct = Math.round(((curr - prev) / prev) * 1000) / 10;
+          const absPct = Math.abs(pct);
+          const pctStr = Number.isInteger(absPct) ? `${absPct}%` : `${absPct.toFixed(1)}%`;
+          if (diff > 0) return { diff, dir: 'up' as const, badgeText: `+${pctStr}` };
+          if (diff < 0) return { diff, dir: 'down' as const, badgeText: `−${pctStr}` };
+          return { diff: 0, dir: 'flat' as const, badgeText: '0%' };
+        };
+
+        const cards: {
+          key: string;
+          label: string;
+          curr: number;
+          prev: number;
+          isCurrency: boolean;
+          lowerIsBetter?: boolean;
+          extraSubtext?: string;
+        }[] = [
+          {
+            key: 'inc',
+            label: 'الوارد الخارجي',
+            curr: activeComp.current.incomingPiasters,
+            prev: activeComp.prev.incomingPiasters,
+            isCurrency: true,
+          },
+          {
+            key: 'out',
+            label: 'الصادر الخارجي',
+            curr: activeComp.current.outgoingPiasters,
+            prev: activeComp.prev.outgoingPiasters,
+            isCurrency: true,
+          },
+          {
+            key: 'fees',
+            label: 'عمولات البنك',
+            curr: activeComp.current.bankFeesPiasters,
+            prev: activeComp.prev.bankFeesPiasters,
+            isCurrency: true,
+            lowerIsBetter: true,
+          },
+          {
+            key: 'cnt',
+            label: 'عدد العمليات',
+            curr: activeComp.current.totalCount,
+            prev: activeComp.prev.totalCount,
+            isCurrency: false,
+            extraSubtext: `وارد: ${activeComp.current.incomingCount} · صادر: ${activeComp.current.outgoingCount}`,
+          },
+        ];
+
+        const formatDeltaVal = (diff: number, isCurrency: boolean) => {
+          const sign = diff > 0 ? '+' : diff < 0 ? '−' : '';
+          return isCurrency ? `${sign}${formatPiasters(Math.abs(diff))}` : `${sign}${Math.abs(diff)} عملية`;
+        };
+
+        const isFreshPeriod =
+          activeComp.isCurrentPeriod &&
+          activeComp.current.totalCount === 0 &&
+          activeComp.prev.totalCount > 0;
+
+        return (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>مقارنة الأداء السريعة</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  مقارنة <strong>{activeComp.currentLabel}</strong> مقابل <strong>{activeComp.prevLabel}</strong>
+                  {isFreshPeriod ? ' — بداية الفترة، تتحدث المؤشرات تلقائياً مع كل عملية معتمدة.' : ' (العمليات الخارجية فقط دون التحويلات الداخلية).'}
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setComparisonMode('monthly')}
+                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                    comparisonMode === 'monthly'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                  }`}
+                >
+                  شهرية
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComparisonMode('yearly')}
+                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                    comparisonMode === 'yearly'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                  }`}
+                >
+                  سنوية
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+              {cards.map((c) => {
+                const delta = calcDelta(c.curr, c.prev);
+                const isPositiveTone =
+                  delta.dir === 'flat'
+                    ? 'flat'
+                    : c.lowerIsBetter
+                    ? delta.dir === 'down'
+                      ? 'good'
+                      : 'bad'
+                    : delta.dir === 'up'
+                    ? 'good'
+                    : 'neutral';
+
+                const badgeCls =
+                  isPositiveTone === 'good'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
+                    : isPositiveTone === 'bad'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
+                    : isPositiveTone === 'neutral'
+                    ? 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800'
+                    : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+
+                const TrendIcon =
+                  delta.dir === 'up' ? TrendingUp : delta.dir === 'down' ? TrendingDown : Minus;
+
+                return (
+                  <div
+                    key={c.key}
+                    className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                        {c.label}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold font-mono-num ${badgeCls}`}
+                      >
+                        <TrendIcon className="w-3 h-3" />
+                        <span>{delta.badgeText}</span>
+                      </span>
+                    </div>
+
+                    <div className="text-lg font-extrabold font-mono-num text-slate-900 dark:text-white privacy-mask">
+                      {c.isCurrency ? formatPiasters(c.curr) : `${c.curr} عملية`}
+                    </div>
+
+                    <div className="pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400 font-mono-num privacy-mask">
+                        {activeComp.prevLabel}: {c.isCurrency ? formatPiasters(c.prev) : `${c.prev}`}
+                      </span>
+                      <span className="font-mono-num font-bold text-slate-700 dark:text-slate-300 privacy-mask">
+                        {formatDeltaVal(delta.diff, c.isCurrency)}
+                      </span>
+                    </div>
+
+                    {c.extraSubtext && (
+                      <div className="text-[10px] text-slate-400 font-mono-num">
+                        {c.extraSubtext}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Monthly Cards Grid */}
       {visibleMonths.length === 0 ? (
