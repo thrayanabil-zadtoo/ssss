@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
+  computeRolloverAuditSummary,
   FINDING_CATEGORY_LABELS,
   FINDING_SEVERITY_LABELS,
   runWorkspaceIntegrityScan,
@@ -111,6 +112,12 @@ export const AuditIntegrityPanel: React.FC<AuditIntegrityPanelProps> = ({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasScanned, scanTick, incoming, outgoing, wallets, collections, adjustments, savingsBoxes, savingsMovements, auditLogs, summary, canViewProfitTotals]);
+
+  const rolloverSummary = useMemo(() => {
+    if (!hasScanned) return null;
+    return computeRolloverAuditSummary({ incoming, outgoing });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasScanned, scanTick, incoming, outgoing]);
 
   const dismissedSet = useMemo(() => new Set(dismissedIds), [dismissedIds]);
 
@@ -283,7 +290,7 @@ export const AuditIntegrityPanel: React.FC<AuditIntegrityPanelProps> = ({
           <div>
             <h3 className="text-base font-bold text-slate-900">الفحص الفوري للخلل والتكرار والتداخل</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              يفحص الوارد والصادر والمحافظ والأرباح وصناديق التوفير والحدود لاكتشاف أي تكرار أو اختلاط أو عدم تطابق مع تحليل المشكلة واقتراح الحل.
+              يفحص الوارد والصادر والمحافظ وأزواج الترحيل (XFER) والعمليات المعلقة من السنوات السابقة والأرباح والتوفير والحدود لاكتشاف أي تكرار أو اختلاط أو عدم تطابق.
             </p>
             {lastScannedAt && (
               <div className="text-[11px] text-slate-400 mt-1 font-mono-num">
@@ -327,6 +334,47 @@ export const AuditIntegrityPanel: React.FC<AuditIntegrityPanelProps> = ({
         </div>
       ) : (
         <div className="p-5 space-y-4">
+          {rolloverSummary && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                  rolloverSummary.issuePairs === 0
+                    ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50/70 border-rose-200 text-rose-900'
+                }`}
+              >
+                <span className="font-semibold">أزواج تحويلات الترحيل (XFER)</span>
+                <span className="font-mono-num font-bold">
+                  {rolloverSummary.completePairs} / {rolloverSummary.totalPairs} مكتمل
+                </span>
+              </div>
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                  rolloverSummary.prevYearPendingIncoming === 0
+                    ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50/70 border-amber-200 text-amber-900'
+                }`}
+              >
+                <span className="font-semibold">وارد معلق قبل {rolloverSummary.currentYear}</span>
+                <span className="font-mono-num font-bold">
+                  {rolloverSummary.prevYearPendingIncoming} عملية
+                </span>
+              </div>
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                  rolloverSummary.prevYearPendingOutgoing === 0
+                    ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50/70 border-amber-200 text-amber-900'
+                }`}
+              >
+                <span className="font-semibold">صادر معلق قبل {rolloverSummary.currentYear}</span>
+                <span className="font-mono-num font-bold">
+                  {rolloverSummary.prevYearPendingOutgoing} عملية
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Summary KPI & Filters */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">

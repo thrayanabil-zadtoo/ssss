@@ -1,3 +1,4 @@
+import { getInternalTransferPairKey } from '../shared/internalTransfer.ts';
 import {
   CHANNEL_LIMIT_RULES,
   cleanWalletNumberInput,
@@ -109,6 +110,85 @@ export interface ScanWorkspaceParams {
   auditLogs: AuditLogEntry[];
   summary: DashboardSummary;
   canViewProfitTotals: boolean;
+}
+
+export interface RolloverAuditSummary {
+  totalPairs: number;
+  completePairs: number;
+  issuePairs: number;
+  prevYearPendingIncoming: number;
+  prevYearPendingOutgoing: number;
+  currentYear: number;
+}
+
+export function computeRolloverAuditSummary(params: {
+  incoming: IncomingTransaction[];
+  outgoing: OutgoingTransaction[];
+}): RolloverAuditSummary {
+  const { incoming, outgoing } = params;
+  const currentYear = Number(getCairoNow().cairoDate.slice(0, 4)) || 2027;
+
+  const pairMap = new Map<
+    string,
+    { outs: OutgoingTransaction[]; ins: IncomingTransaction[] }
+  >();
+  const touch = (ref: string) => {
+    let entry = pairMap.get(ref);
+    if (!entry) {
+      entry = { outs: [], ins: [] };
+      pairMap.set(ref, entry);
+    }
+    return entry;
+  };
+
+  for (const tx of outgoing) {
+    if (tx.entryKind !== 'normal' || tx.status !== 'approved') continue;
+    const key = getInternalTransferPairKey(tx);
+    if (key) touch(key).outs.push(tx);
+  }
+  for (const tx of incoming) {
+    if (tx.entryKind !== 'normal' || tx.status !== 'approved') continue;
+    const key = getInternalTransferPairKey(tx);
+    if (key) touch(key).ins.push(tx);
+  }
+
+  let completePairs = 0;
+  let issuePairs = 0;
+  for (const { outs, ins } of pairMap.values()) {
+    const isComplete =
+      outs.length === 1 &&
+      ins.length === 1 &&
+      outs[0].amountPiasters === ins[0].amountPiasters &&
+      Boolean(outs[0].hasReversal) === Boolean(ins[0].hasReversal) &&
+      (Boolean(ins[0].hasReversal) ||
+        (Number(ins[0].profitPiasters || 0) === 0 && Number(ins[0].bankFeePiasters || 0) === 0));
+    if (isComplete) completePairs += 1;
+    else issuePairs += 1;
+  }
+
+  const getTxYear = (dateStr?: string | null) => {
+    const m = /^(\d{4})-/.exec((dateStr || '').trim());
+    return m ? Number(m[1]) : 0;
+  };
+  const prevYearPendingIncoming = incoming.filter((t) => {
+    if (t.status !== 'pending') return false;
+    const y = getTxYear(t.txDateCairo || t.createdAtCairo);
+    return y > 0 && y < currentYear;
+  }).length;
+  const prevYearPendingOutgoing = outgoing.filter((t) => {
+    if (t.status !== 'pending') return false;
+    const y = getTxYear(t.txDateCairo || t.createdAtCairo);
+    return y > 0 && y < currentYear;
+  }).length;
+
+  return {
+    totalPairs: pairMap.size,
+    completePairs,
+    issuePairs,
+    prevYearPendingIncoming,
+    prevYearPendingOutgoing,
+    currentYear,
+  };
 }
 
 export function runWorkspaceIntegrityScan(params: ScanWorkspaceParams): AuditFinding[] {
@@ -630,9 +710,225 @@ export function runWorkspaceIntegrityScan(params: ScanWorkspaceParams): AuditFin
     }
   }
 
-  /* ==================== 7. STALE PENDING ITEMS (>24h) ==================== */
+  /* ==================== 7. INTERNAL TRANSFER / ROLLOVER (XFER-*) INTEGRITY ==================== */
+  const currentYear = Number(todayCairo.slice(0, 4)) || 2027;
+  const xferMap = new Map<string, { outs: OutgoingTransaction[]; ins: IncomingTransaction[] }>();
+  const touchXfer = (ref: string) => {
+    let e = xferMap.get(ref);
+    if (!e) {
+      e = { outs: [], ins: [] };
+      xferMap.set(ref, e);
+    }
+    return e;
+  };
+  for (const tx of outgoing) {
+    if (tx.entryKind !== 'normal' || tx.status !== 'approved') continue;
+    const key = getInternalTransferPairKey(tx);
+    if (key) touchXfer(key).outs.push(tx);
+  }
+  for (const tx of incoming) {
+    if (tx.entryKind !== 'normal' || tx.status !== 'approved') continue;
+    const key = getInternalTransferPairKey(tx);
+    if (key) touchXfer(key).ins.push(tx);
+  }
+
+  const completeActivePairs: {
+    refCode: string;
+    date: string;
+    amountPiasters: number;
+    fromWalletId: number;
+    toWalletId: number;
+    fromWalletName: string;
+    toWalletName: string;
+  }[] = [];
+
+  for (const [refCode, { outs, ins }] of xferMap.entries()) {
+    if (outs.length > 1 || ins.length > 1) {
+      const refs = [...outs.map((o) => o.txCode), ...ins.map((i) => i.txCode)];
+      findings.push({
+        id: `xfer-dup-leg-${refCode}`,
+        severity: 'critical',
+        category: 'duplicate',
+        title: `تكرار طرف داخل تحويل الترحيل (${refCode})`,
+        analysis: `وُجد ${outs.length} قيد صادر و${ins.length} قيد وارد لنفس المرجع ${refCode}. هذا يسبب تضخماً أو نقصاً غير حقيقي في أرصدة الخزن.`,
+        suggestion: 'افتح سجل المحافظ والتحويلات الداخلية وراجع القيود المرتبطة بهذا المرجع لعكس أي قيد مكرر.',
+        refs: [refCode, ...refs],
+        action: {
+          kind: 'navigate',
+          target: { page: 'wallets' },
+          label: 'مراجعة المحافظ والتحويلات',
+        },
+      });
+      continue;
+    }
+
+    const outTx = outs[0] ?? null;
+    const inTx = ins[0] ?? null;
+    if (!outTx || !inTx) {
+      const onlyTx = outTx ?? inTx!;
+      const missingSide = outTx ? 'الوارد (الخزنة المستلمة)' : 'الصادر (الخزنة المصدر)';
+      findings.push({
+        id: `xfer-orphan-${refCode}`,
+        severity: 'critical',
+        category: 'balance_mismatch',
+        title: `تحويل ترحيل / داخلي غير مكتمل (${refCode})`,
+        analysis: `تم تسجيل ${outTx ? 'الطرف الصادر' : 'الطرف الوارد'} فقط (${onlyTx.txCode}) بمبلغ ${formatPiasters(onlyTx.amountPiasters)} بتاريخ ${onlyTx.txDateCairo}، لكن طرف ${missingSide} مفقود.`,
+        suggestion: 'تحقق من سبب غياب الطرف المقابل وقم بعكس القيد غير المكتمل أو استكماله حتى تتطابق أرصدة الخزائن.',
+        refs: [refCode, onlyTx.txCode],
+        action: {
+          kind: 'navigate',
+          target: { page: 'wallets', selectedWalletId: onlyTx.walletId },
+          label: 'فتح كشف الخزنة',
+        },
+      });
+      continue;
+    }
+
+    if (outTx.amountPiasters !== inTx.amountPiasters) {
+      findings.push({
+        id: `xfer-amt-mismatch-${refCode}`,
+        severity: 'critical',
+        category: 'balance_mismatch',
+        title: `اختلاف مبلغ طرفي التحويل الداخلي (${refCode})`,
+        analysis: `الطرف الصادر (${outTx.txCode}) بمبلغ ${formatPiasters(outTx.amountPiasters)} بينما الطرف الوارد (${inTx.txCode}) بمبلغ ${formatPiasters(inTx.amountPiasters)}.`,
+        suggestion: 'يجب أن يتطابق مبلغ الطرفين تماماً (عمولة البنك تُسجل في حقل العمولة فقط). راجع القيدين وعالج الفرق.',
+        refs: [refCode, outTx.txCode, inTx.txCode],
+        action: {
+          kind: 'navigate',
+          target: { page: 'wallets', selectedWalletId: inTx.walletId },
+          label: 'مراجعة التحويل',
+        },
+      });
+    }
+
+    if (Boolean(outTx.hasReversal) !== Boolean(inTx.hasReversal)) {
+      const reversedSide = outTx.hasReversal ? outTx.txCode : inTx.txCode;
+      const activeSide = outTx.hasReversal ? inTx.txCode : outTx.txCode;
+      findings.push({
+        id: `xfer-half-rev-${refCode}`,
+        severity: 'critical',
+        category: 'balance_mismatch',
+        title: `عكس جزئي غير مكتمل للتحويل الداخلي (${refCode})`,
+        analysis: `تم عكس الطرف (${reversedSide}) فقط بينما الطرف الآخر (${activeSide}) ما زال فعالاً، مما يخلّ بتطابق الأرصدة بين الخزنتين.`,
+        suggestion: 'اعكس الطرف المتبقي حتى يُلغى التحويل بالكامل وتعود الأرصدة متوازنة.',
+        refs: [refCode, reversedSide, activeSide],
+        action: {
+          kind: 'navigate',
+          target: { page: 'wallets' },
+          label: 'فتح المحافظ للمراجعة',
+        },
+      });
+    }
+
+    if (!inTx.hasReversal && (Number(inTx.profitPiasters || 0) !== 0 || Number(inTx.bankFeePiasters || 0) !== 0)) {
+      findings.push({
+        id: `xfer-fee-profit-${refCode}`,
+        severity: 'critical',
+        category: 'profit_error',
+        title: `خصم ربح أو عمولة بالخطأ على وارد الترحيل (${inTx.txCode})`,
+        analysis: `الطرف الوارد من التحويل الداخلي (${refCode}) يحتوي على ربح ${formatPiasters(Number(inTx.profitPiasters || 0))} أو عمولة ${formatPiasters(Number(inTx.bankFeePiasters || 0))}، بينما الترحيل يجب أن يكون بصفر عمولات وصفر ربح.`,
+        suggestion: 'راجع هذا القيد أو اعكس التحويل وأعد تنفيذه عبر «تحويل بين الحسابات» حتى لا يُحتسب خصم مزدوج.',
+        refs: [refCode, inTx.txCode],
+        action: {
+          kind: 'navigate',
+          target: { page: 'incoming', statusFilter: 'approved' },
+          label: 'مراجعة الوارد',
+        },
+      });
+    }
+
+    if (!outTx.hasReversal && !inTx.hasReversal && outTx.amountPiasters === inTx.amountPiasters) {
+      completeActivePairs.push({
+        refCode,
+        date: (outTx.txDateCairo || inTx.txDateCairo || '').slice(0, 10),
+        amountPiasters: outTx.amountPiasters,
+        fromWalletId: outTx.walletId,
+        toWalletId: inTx.walletId,
+        fromWalletName: walletsById.get(outTx.walletId)?.name || outTx.walletName || '—',
+        toWalletName: walletsById.get(inTx.walletId)?.name || inTx.walletName || '—',
+      });
+    }
+  }
+
+  // Flag potential duplicate XFER pairs (same day + same amount + same source & destination wallets)
+  for (let i = 0; i < completeActivePairs.length; i++) {
+    const a = completeActivePairs[i];
+    for (let j = i + 1; j < completeActivePairs.length; j++) {
+      const b = completeActivePairs[j];
+      if (
+        a.date &&
+        a.date === b.date &&
+        a.amountPiasters === b.amountPiasters &&
+        a.fromWalletId === b.fromWalletId &&
+        a.toWalletId === b.toWalletId
+      ) {
+        findings.push({
+          id: `xfer-dup-pair-${a.refCode}-${b.refCode}`,
+          severity: 'warning',
+          category: 'duplicate',
+          title: `احتمال تكرار تحويل ترحيل: ${b.refCode} يشبه ${a.refCode}`,
+          analysis: `تحويلان داخليان بتاريخ ${a.date} بنفس المبلغ (${formatPiasters(a.amountPiasters)}) من «${a.fromWalletName}» إلى «${a.toWalletName}».`,
+          suggestion: 'راجع سجل التحويلات الداخلية في صفحة المحافظ؛ إذا كان أحدهما مكرراً بالخطأ يمكنك عكسه مباشرة من هناك.',
+          refs: [a.refCode, b.refCode],
+          action: {
+            kind: 'navigate',
+            target: { page: 'wallets' },
+            label: 'فتح سجل التحويلات',
+          },
+        });
+      }
+    }
+  }
+
+  // Check active previous-year vaults (e.g. 2026) that still hold un-rolled net available balance
+  if (canViewProfitTotals) {
+    for (const w of wallets) {
+      if (!w.isActive) continue;
+      const yearMatch = /\b(20\d{2})\b/.exec(w.name || '');
+      if (!yearMatch) continue;
+      const wYear = Number(yearMatch[1]);
+      if (wYear >= currentYear) continue;
+      if (w.netBalanceAfterProfitPiasters > 0) {
+        findings.push({
+          id: `rollover-residual-${w.id}`,
+          severity: 'warning',
+          category: 'balance_mismatch',
+          title: `رصيد متبقٍ غير مرحَّل في «${w.name}»`,
+          analysis: `لا يزال هناك رصيد متاح بعد الخصومات قدره ${formatPiasters(w.netBalanceAfterProfitPiasters)} في خزنة عام ${wYear}.`,
+          suggestion: `إذا كنت قد أنهيت الترحيل لعام ${currentYear}، نفّذ تحويلاً داخلياً من «${w.name}» إلى خزنة ${currentYear} دون أي عمولات جديدة.`,
+          refs: [w.name, String(wYear)],
+          action: {
+            kind: 'navigate',
+            target: { page: 'wallets', selectedWalletId: w.id },
+            label: 'فتح كشف الخزنة',
+          },
+        });
+      }
+    }
+  }
+
+  /* ==================== 8. PENDING ITEMS (PREVIOUS YEAR PRIORITY & STALE >24h) ==================== */
+  const getTxYear = (dateStr?: string | null) => {
+    const m = /^(\d{4})-/.exec((dateStr || '').trim());
+    return m ? Number(m[1]) : 0;
+  };
+
   for (const tx of incoming) {
     if (tx.status !== 'pending') continue;
+    const txYear = getTxYear(tx.txDateCairo || tx.createdAtCairo);
+    if (txYear > 0 && txYear < currentYear) {
+      findings.push({
+        id: `pending-prev-year-in-${tx.id}`,
+        severity: 'warning',
+        category: 'pending_stale',
+        title: `عملية وارد معلقة من عام ${txYear} (${tx.txCode})`,
+        analysis: `بمبلغ ${formatPiasters(tx.amountPiasters)} بتاريخ ${tx.txDateCairo} — لم تُعتمد بعد. عند اعتمادها الآن ستدخل خزنة وإحصائيات عام ${currentYear} مع خصم العمولة بشكل طبيعي.`,
+        suggestion: `راجع العملية في «الوارد ← في الانتظار» واعتمدها إن كانت مؤكدة لتسويتها ضمن ${currentYear}.`,
+        refs: [tx.txCode, String(txYear)],
+        action: { kind: 'approve_incoming', txId: tx.id, txCode: tx.txCode, label: 'اعتماد الآن' },
+      });
+      continue;
+    }
     const txMs = parseCairoToMs(tx.createdAtCairo || tx.txDateCairo);
     if (txMs !== null && nowMs - txMs > 24 * 60 * 60 * 1000) {
       findings.push({
@@ -650,6 +946,20 @@ export function runWorkspaceIntegrityScan(params: ScanWorkspaceParams): AuditFin
 
   for (const tx of outgoing) {
     if (tx.status !== 'pending') continue;
+    const txYear = getTxYear(tx.txDateCairo || tx.createdAtCairo);
+    if (txYear > 0 && txYear < currentYear) {
+      findings.push({
+        id: `pending-prev-year-out-${tx.id}`,
+        severity: 'warning',
+        category: 'pending_stale',
+        title: `عملية صادر معلقة من عام ${txYear} (${tx.txCode})`,
+        analysis: `بمبلغ ${formatPiasters(tx.amountPiasters)} للمستلم ${tx.recipientName} بتاريخ ${tx.txDateCairo} — ما زالت معلّقة من العام السابق ولم تؤثر على الأرصدة بعد.`,
+        suggestion: 'اعتمد التحويل إذا تم تنفيذه فعلياً، أو راجعه في «الصادر ← في الانتظار».',
+        refs: [tx.txCode, String(txYear)],
+        action: { kind: 'approve_outgoing', txId: tx.id, txCode: tx.txCode, label: 'اعتماد الآن' },
+      });
+      continue;
+    }
     const txMs = parseCairoToMs(tx.createdAtCairo || tx.txDateCairo);
     if (txMs !== null && nowMs - txMs > 24 * 60 * 60 * 1000) {
       findings.push({
@@ -682,7 +992,7 @@ export function runWorkspaceIntegrityScan(params: ScanWorkspaceParams): AuditFin
     }
   }
 
-  /* ==================== 8. DENIED AUDIT ATTEMPTS ==================== */
+  /* ==================== 9. DENIED AUDIT ATTEMPTS ==================== */
   const recentDenied = auditLogs.filter((l) => l.outcome === 'denied');
   if (recentDenied.length >= 3) {
     findings.push({
