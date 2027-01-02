@@ -1779,7 +1779,7 @@ service cloud.firestore {
         || existing().ownerUid == request.auth.uid
       );
       allow create: if isValidId(requestId)
-        && isPortalActive()
+        && (isPortalBootAdmin() || isPortalActive())
         && isValidPortalRequest(incoming(), requestId)
         && incoming().ownerUid == request.auth.uid
         && incoming().status == 'pending'

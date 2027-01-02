@@ -860,37 +860,60 @@ export async function createPortalRequest(
   input: CreatePortalRequestInput
 ): Promise<PortalRequestDoc> {
   const stamp = getCairoNowStamp();
+  const stampMs = Math.max(0, Math.trunc(stamp.ms));
+  const safeCreatedAtCairo = (stamp.display || '2027-01-01 00:00:00').slice(0, 32);
   const id = generateRequestId();
-  const refCode = generateRefCode(stamp.datePart);
-  const amountVal = Math.round(Number(input.amountValue) * 100) / 100;
-  const feePct = Math.max(0, Math.min(50, Math.round(Number(input.feePercent ?? 0) * 100) / 100));
-  const feeAmt =
-    input.feeAmount !== undefined
-      ? Math.max(0, Math.round(Number(input.feeAmount) * 100) / 100)
-      : Math.round(((amountVal * feePct) / 100) * 100) / 100;
-  const netAmt =
-    input.netAmount !== undefined
-      ? Math.max(0, Math.round(Number(input.netAmount) * 100) / 100)
-      : Math.max(0, Math.round((amountVal - feeAmt) * 100) / 100);
+  const refCode = generateRefCode(stamp.datePart).slice(0, 40) || `Z-${stampMs}`;
+  const rawAmt = Number(input.amountValue);
+  const amountVal = Number.isFinite(rawAmt) && rawAmt > 0 ? Math.min(100000000, Math.round(rawAmt * 100) / 100) : 0;
+  const rawFeePct = Number(input.feePercent ?? 0);
+  const feePct = Number.isFinite(rawFeePct) ? Math.max(0, Math.min(50, Math.round(rawFeePct * 100) / 100)) : 0;
+  const rawFeeAmt = input.feeAmount !== undefined ? Number(input.feeAmount) : (amountVal * feePct) / 100;
+  const feeAmt = Number.isFinite(rawFeeAmt) ? Math.max(0, Math.min(100000000, Math.round(rawFeeAmt * 100) / 100)) : 0;
+  const rawNetAmt = input.netAmount !== undefined ? Number(input.netAmount) : amountVal - feeAmt;
+  const netAmt = Number.isFinite(rawNetAmt) ? Math.max(0, Math.min(100000000, Math.round(rawNetAmt * 100) / 100)) : 0;
   const proofData = (input.proofImageData || '').trim();
   const safeTargetAccounts =
     input.direction === 'exchange' ? sanitizeTargetAccounts(input.targetAccounts) : [];
   const primaryReceiver = safeTargetAccounts[0];
+  const safeOwnerName = (user.displayName || user.email || 'عضو').trim().slice(0, 120) || 'عضو';
+  const safeServiceName = (input.serviceName || PORTAL_TRANSFER_TYPE_LABELS[input.serviceType] || 'تحويل').trim().slice(0, 120) || 'تحويل';
+  const validProofImage =
+    proofData.length <= 600000 && /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(proofData)
+      ? proofData
+      : '';
+  const activeUid = portalAuth.currentUser?.uid || user.uid;
+  const safeFromBankCur = sanitizeBankCurrency(input.fromBankCurrency);
+  const safeFromBankMethod = sanitizeBopMethod(input.fromBankMethod);
+  const safeToBankCur = sanitizeBankCurrency(input.toBankCurrency);
+  const safeToBankMethod = sanitizeBopMethod(input.toBankMethod);
+  const safeTargetCurrency = input.targetCurrency ? sanitizePortalCurrency(input.targetCurrency) : undefined;
+  const safeExchangeRate =
+    typeof input.exchangeRate === 'number' && Number.isFinite(input.exchangeRate) && input.exchangeRate >= 0
+      ? Math.round(Math.min(100000, input.exchangeRate) * 10000) / 10000
+      : undefined;
+  const safeExchangeRateSource = input.exchangeRateSource
+    ? input.exchangeRateSource.trim().slice(0, 60)
+    : '';
+  const safeConvertedNet =
+    typeof input.convertedNetAmount === 'number' && Number.isFinite(input.convertedNetAmount) && input.convertedNetAmount >= 0
+      ? Math.round(Math.min(100000000, input.convertedNetAmount) * 100) / 100
+      : undefined;
 
   const payload: PortalRequestDoc = {
     id,
     refCode,
-    ownerUid: user.uid,
-    ownerEmail: user.email.slice(0, 160),
-    ownerName: user.displayName.slice(0, 120),
-    ownerPhone: input.ownerPhone.trim().slice(0, 40),
+    ownerUid: activeUid,
+    ownerEmail: (portalAuth.currentUser?.email || user.email || '').trim().slice(0, 160),
+    ownerName: safeOwnerName,
+    ownerPhone: (input.ownerPhone || '').trim().slice(0, 40),
     serviceType: input.serviceType,
-    serviceName: input.serviceName.trim().slice(0, 120),
+    serviceName: safeServiceName,
     direction: input.direction,
     amountValue: amountVal,
-    currency: input.currency,
-    accountOrWallet: input.accountOrWallet.trim().slice(0, 200),
-    partyName: input.partyName.trim().slice(0, 120),
+    currency: sanitizePortalCurrency(input.currency),
+    accountOrWallet: (input.accountOrWallet || '').trim().slice(0, 200),
+    partyName: (input.partyName || '').trim().slice(0, 120),
     targetServiceType: input.direction === 'exchange' ? input.targetServiceType || '' : '',
     targetAccount:
       input.direction === 'exchange'
@@ -904,8 +927,8 @@ export async function createPortalRequest(
     referenceNumber: (input.referenceNumber || '').trim().slice(0, 120),
     notes: (input.notes || '').trim().slice(0, 1000),
     proofSummary: (input.proofSummary || '').trim().slice(0, 300),
-    proofImageData: proofData.length <= 600000 ? proofData : '',
-    proofUploadedAtCairo: proofData ? stamp.display : '',
+    proofImageData: validProofImage,
+    proofUploadedAtCairo: validProofImage ? safeCreatedAtCairo : '',
     feePercent: feePct,
     feeAmount: feeAmt,
     netAmount: netAmt,
@@ -915,29 +938,110 @@ export async function createPortalRequest(
     handledByUid: '',
     handledAtCairo: '',
     repliedAtCairo: '',
-    createdAtCairo: stamp.display,
-    createdAtMs: stamp.ms,
-    updatedAtMs: stamp.ms,
-    ...(input.fromBankCurrency ? { fromBankCurrency: input.fromBankCurrency } : {}),
+    createdAtCairo: safeCreatedAtCairo,
+    createdAtMs: stampMs,
+    updatedAtMs: stampMs,
+    ...(safeFromBankCur ? { fromBankCurrency: safeFromBankCur } : {}),
     ...(input.fromBankName ? { fromBankName: input.fromBankName.trim().slice(0, 120) } : {}),
-    ...(input.fromBankMethod ? { fromBankMethod: input.fromBankMethod } : {}),
-    ...(input.toBankCurrency ? { toBankCurrency: input.toBankCurrency } : {}),
+    ...(safeFromBankMethod ? { fromBankMethod: safeFromBankMethod } : {}),
+    ...(safeToBankCur ? { toBankCurrency: safeToBankCur } : {}),
     ...(input.toBankName ? { toBankName: input.toBankName.trim().slice(0, 120) } : {}),
-    ...(input.toBankMethod ? { toBankMethod: input.toBankMethod } : {}),
-    ...(input.targetCurrency ? { targetCurrency: input.targetCurrency } : {}),
-    ...(typeof input.exchangeRate === 'number' && Number.isFinite(input.exchangeRate) && input.exchangeRate >= 0
-      ? { exchangeRate: Math.round(Math.min(100000, input.exchangeRate) * 10000) / 10000 }
-      : {}),
-    ...(input.exchangeRateSource ? { exchangeRateSource: input.exchangeRateSource.trim().slice(0, 60) } : {}),
-    ...(typeof input.convertedNetAmount === 'number' && Number.isFinite(input.convertedNetAmount) && input.convertedNetAmount >= 0
-      ? { convertedNetAmount: Math.round(Math.min(100000000, input.convertedNetAmount) * 100) / 100 }
-      : {}),
+    ...(safeToBankMethod ? { toBankMethod: safeToBankMethod } : {}),
+    ...(safeTargetCurrency ? { targetCurrency: safeTargetCurrency } : {}),
+    ...(safeExchangeRate !== undefined ? { exchangeRate: safeExchangeRate } : {}),
+    ...(safeExchangeRateSource ? { exchangeRateSource: safeExchangeRateSource } : {}),
+    ...(safeConvertedNet !== undefined ? { convertedNetAmount: safeConvertedNet } : {}),
+  };
+
+  const findRuleViolation = (): string | null => {
+    const idOk = payload.id.length >= 1 && payload.id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(payload.id);
+    if (!idOk) return 'id';
+    if (!payload.refCode || payload.refCode.length > 40) return 'refCode';
+    if (!payload.ownerUid || !/^[a-zA-Z0-9_-]+$/.test(payload.ownerUid)) return 'ownerUid';
+    if (payload.ownerEmail.length > 160) return 'ownerEmail';
+    if (!payload.ownerName || payload.ownerName.length > 120) return 'ownerName';
+    if (payload.ownerPhone.length > 40) return 'ownerPhone';
+    if (!ALL_PORTAL_TRANSFER_TYPES.includes(payload.serviceType)) return 'serviceType';
+    if (!payload.serviceName || payload.serviceName.length > 120) return 'serviceName';
+    if (!(payload.direction === 'receive' || payload.direction === 'send' || payload.direction === 'exchange')) return 'direction';
+    if (!(payload.amountValue > 0 && payload.amountValue <= 100000000)) return 'amountValue';
+    if (!['EGP', 'ILS', 'USD', 'USDT', 'EUR'].includes(payload.currency)) return 'currency';
+    if (payload.accountOrWallet.length > 200) return 'accountOrWallet';
+    if (payload.partyName.length > 120) return 'partyName';
+    if (payload.targetServiceType !== '' && !ALL_PORTAL_TRANSFER_TYPES.includes(payload.targetServiceType)) return 'targetServiceType';
+    if (payload.targetAccount.length > 200) return 'targetAccount';
+    if ((payload.targetPartyName || '').length > 120) return 'targetPartyName';
+    if (payload.referenceNumber.length > 120) return 'referenceNumber';
+    if (payload.notes.length > 1000) return 'notes';
+    if (payload.proofSummary.length > 300) return 'proofSummary';
+    if (payload.status !== 'pending') return 'status';
+    if (!payload.createdAtCairo || payload.createdAtCairo.length > 32) return 'createdAtCairo';
+    if (!Number.isInteger(payload.createdAtMs) || payload.createdAtMs < 0) return 'createdAtMs';
+    if (!Number.isInteger(payload.updatedAtMs) || payload.updatedAtMs < 0) return 'updatedAtMs';
+    if (payload.feePercent !== undefined && !(payload.feePercent >= 0 && payload.feePercent <= 50)) return 'feePercent';
+    if (payload.feeAmount !== undefined && !(payload.feeAmount >= 0 && payload.feeAmount <= 100000000)) return 'feeAmount';
+    if (payload.netAmount !== undefined && !(payload.netAmount >= 0 && payload.netAmount <= 100000000)) return 'netAmount';
+    if (payload.targetAccounts && payload.targetAccounts.length > 0) {
+      const first = payload.targetAccounts[0];
+      if (!first.account || first.account.length > 200 || !first.partyName || first.partyName.length > 120) {
+        return 'targetAccounts[0]';
+      }
+      if (first.amount !== undefined && !(first.amount >= 0 && first.amount <= 100000000)) {
+        return 'targetAccounts[0].amount';
+      }
+    }
+    if (payload.exchangeRate !== undefined && !(payload.exchangeRate >= 0 && payload.exchangeRate <= 100000)) return 'exchangeRate';
+    if ((payload.exchangeRateSource || '').length > 60) return 'exchangeRateSource';
+    if (payload.convertedNetAmount !== undefined && !(payload.convertedNetAmount >= 0 && payload.convertedNetAmount <= 100000000)) return 'convertedNetAmount';
+    if (portalAuth.currentUser && payload.ownerUid !== portalAuth.currentUser.uid) return 'ownerUid_mismatch';
+    return null;
+  };
+
+  const preflightViolation = findRuleViolation();
+  if (preflightViolation) {
+    throw new Error(`بيانات الطلب غير صالحة (${preflightViolation}). يرجى المراجعة والمحاولة مجدداً.`);
+  }
+
+  const logNonPiiShape = () => {
+    const shapes: Record<string, string> = {};
+    for (const [k, v] of Object.entries(payload)) {
+      if (typeof v === 'string') shapes[k] = `string(${v.length})`;
+      else if (typeof v === 'number') shapes[k] = `number(${Number.isInteger(v) ? 'int' : 'float'}:${v >= 0 ? 'pos' : 'neg'})`;
+      else if (Array.isArray(v)) shapes[k] = `array(${v.length})`;
+      else shapes[k] = typeof v;
+    }
+    console.warn('portalRequests create denied — field shapes:', {
+      serviceType: payload.serviceType,
+      targetServiceType: payload.targetServiceType,
+      direction: payload.direction,
+      currency: payload.currency,
+      targetCurrency: payload.targetCurrency ?? null,
+      amountValid: payload.amountValue > 0 && payload.amountValue <= 100000000,
+      ownerUidMatchesAuth: payload.ownerUid === portalAuth.currentUser?.uid,
+      emailVerified: portalAuth.currentUser?.emailVerified === true,
+      shapes,
+    });
   };
 
   try {
     await setDoc(doc(portalDb, 'portalRequests', id), payload);
     return payload;
   } catch (err) {
+    const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+    if (code === 'permission-denied' && portalAuth.currentUser) {
+      await portalAuth.currentUser.getIdToken(true).catch(() => {});
+      await ensurePortalUserProfile(portalAuth.currentUser, false).catch(() => {});
+      try {
+        await setDoc(doc(portalDb, 'portalRequests', id), payload);
+        return payload;
+      } catch (retryErr) {
+        logNonPiiShape();
+        handlePortalFirestoreError(retryErr, OperationType.CREATE, `portalRequests/${id}`);
+      }
+    }
+    if (code === 'permission-denied') {
+      logNonPiiShape();
+    }
     handlePortalFirestoreError(err, OperationType.CREATE, `portalRequests/${id}`);
   }
 }

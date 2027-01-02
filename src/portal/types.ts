@@ -185,6 +185,7 @@ export const E_WALLET_TYPES: PortalTransferType[] = [
 ];
 
 export const BANK_PALESTINE_COMMISSION_PERCENT = 5;
+export const USDT_TO_EGP_COMMISSION_PERCENT = 5;
 export const WALLET_TO_INSTAPAY_COMMISSION_PERCENT = 1.5;
 export const WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP = 500;
 export const WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP = 30;
@@ -214,7 +215,7 @@ export function isBankOfPalestineChannel(
   return type === 'bank_account' && (bankCurrency === 'ILS' || bankCurrency === 'USD');
 }
 
-export type BankCrossCurrencyMode = 'none' | 'egp_to_bop' | 'bop_to_egp';
+export type BankCrossCurrencyMode = 'none' | 'egp_to_bop' | 'bop_to_egp' | 'usdt_to_egp';
 
 export function getBankCrossCurrencyMode(
   fromType: PortalTransferType,
@@ -222,6 +223,9 @@ export function getBankCrossCurrencyMode(
   toType: PortalTransferType,
   toBankCurrency: PortalBankCurrency | ''
 ): BankCrossCurrencyMode {
+  if (fromType === 'usdt' && isEgyptianEgpChannel(toType, toBankCurrency)) {
+    return 'usdt_to_egp';
+  }
   if (
     isEgyptianEgpChannel(fromType, fromBankCurrency) &&
     isBankOfPalestineChannel(toType, toBankCurrency)

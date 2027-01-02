@@ -40,6 +40,7 @@ import {
   PORTAL_CURRENCIES,
   PORTAL_CURRENCY_LABELS,
   PORTAL_TRANSFER_TYPE_LABELS,
+  USDT_TO_EGP_COMMISSION_PERCENT,
   WALLET_TO_INSTAPAY_COMMISSION_PERCENT,
   WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP,
   WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP,
@@ -246,9 +247,11 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
     [fromType, toType]
   );
 
-  // Auto-sync locked currency when bank cross-currency or wallet->instapay is active
+  // Auto-sync locked currency when cross-currency or wallet->instapay is active
   useEffect(() => {
-    if (crossMode === 'egp_to_bop' && currency !== 'EGP') {
+    if (crossMode === 'usdt_to_egp' && currency !== 'USDT') {
+      setCurrency('USDT');
+    } else if (crossMode === 'egp_to_bop' && currency !== 'EGP') {
       setCurrency('EGP');
     } else if (crossMode === 'bop_to_egp' && currency !== fromBankCurrency) {
       setCurrency(fromBankCurrency);
@@ -262,7 +265,9 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
   }, [crossMode, fromBankCurrency, toBankCurrency, fromType, toType, isWalletToInstapay, currency]);
 
   const effectiveSendCurrency: PortalCurrency =
-    crossMode === 'egp_to_bop'
+    crossMode === 'usdt_to_egp'
+      ? 'USDT'
+      : crossMode === 'egp_to_bop'
       ? 'EGP'
       : crossMode === 'bop_to_egp'
       ? fromBankCurrency
@@ -271,7 +276,9 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
       : currency;
 
   const effectiveReceiveCurrency: PortalCurrency =
-    crossMode === 'egp_to_bop'
+    crossMode === 'usdt_to_egp'
+      ? 'EGP'
+      : crossMode === 'egp_to_bop'
       ? toBankCurrency
       : crossMode === 'bop_to_egp'
       ? 'EGP'
@@ -305,9 +312,11 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
       : WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP;
   }, [settings.walletToInstapayMinCommissionEgp]);
 
-  // Active FX rate for cross-currency BOP transfers (how many EGP per 1 USD or 1 ILS)
+  // Active FX rate for cross-currency transfers (how many EGP per 1 USD/USDT or 1 ILS)
   const fxPairForeignCur: 'USD' | 'ILS' | null =
-    crossMode === 'egp_to_bop'
+    crossMode === 'usdt_to_egp'
+      ? 'USD'
+      : crossMode === 'egp_to_bop'
       ? (toBankCurrency === 'ILS' ? 'ILS' : 'USD')
       : crossMode === 'bop_to_egp'
       ? (fromBankCurrency === 'ILS' ? 'ILS' : 'USD')
@@ -333,6 +342,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
   }, [fromType, toType, toService, isBankToBank]);
 
   const commissionPercent = useMemo(() => {
+    if (crossMode === 'usdt_to_egp') return USDT_TO_EGP_COMMISSION_PERCENT;
     if (crossMode !== 'none') return bopFeePercent;
     if (isWalletToInstapay) return w2iFeePercent;
     const toPct = toService?.commissionPercent;
@@ -354,7 +364,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
 
   const minAmount = useMemo(() => {
     if (isWalletToInstapay) return w2iMinAmountEgp;
-    if (crossMode === 'bop_to_egp') return 1;
+    if (crossMode === 'bop_to_egp' || crossMode === 'usdt_to_egp') return 1;
     const destMin = toService?.minAmountValue;
     if (typeof destMin === 'number' && Number.isFinite(destMin) && destMin > 0) {
       return destMin;
@@ -365,10 +375,11 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
     return DEFAULT_MIN_AMOUNT_EGP;
   }, [isWalletToInstapay, w2iMinAmountEgp, crossMode, effectiveSendCurrency, toService?.minAmountValue, settings.defaultMinAmountEgp]);
 
-  const maxAvailableAmount = useMemo(
-    () => (crossMode !== 'none' ? null : getServiceAvailableLimit(toService)),
-    [toService, crossMode]
-  );
+  const maxAvailableAmount = useMemo(() => {
+    if (crossMode !== 'none') return null;
+    if (effectiveSendCurrency !== 'EGP' && toType !== 'usdt') return null;
+    return getServiceAvailableLimit(toService);
+  }, [toService, crossMode, effectiveSendCurrency, toType]);
 
   const minCommissionEgp = useMemo(() => {
     if (isWalletToInstapay) return w2iMinCommissionEgp;
@@ -383,8 +394,6 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
   const parsedAmount = Number(amountInput);
   const hasValidAmount = Number.isFinite(parsedAmount) && parsedAmount > 0;
   const isOutOfStock = maxAvailableAmount !== null && maxAvailableAmount <= 0;
-  const exceedsAvailable =
-    hasValidAmount && maxAvailableAmount !== null && parsedAmount > maxAvailableAmount;
   const belowMinAmount = hasValidAmount && parsedAmount < minAmount;
   const rawPercentFee = hasValidAmount ? roundMoney((parsedAmount * commissionPercent) / 100) : 0;
   const minFeeApplies =
@@ -397,19 +406,21 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
   const feeAmount = minFeeApplies ? roundMoney(minCommissionEgp) : rawPercentFee;
   const netAmount = hasValidAmount ? Math.max(0, roundMoney(parsedAmount - feeAmount)) : 0;
 
-  // Converted net payout in destination currency for cross-currency Bank of Palestine flows
+  // Converted net payout in destination currency for cross-currency flows
   const convertedNetAmount = useMemo(() => {
     if (!hasValidAmount || netAmount <= 0) return 0;
     if (crossMode === 'egp_to_bop') {
       return roundMoney(netAmount / activeFxInfo.egpPerUnit);
     }
-    if (crossMode === 'bop_to_egp') {
+    if (crossMode === 'bop_to_egp' || crossMode === 'usdt_to_egp') {
       return roundMoney(netAmount * activeFxInfo.egpPerUnit);
     }
     return netAmount;
   }, [hasValidAmount, netAmount, crossMode, activeFxInfo.egpPerUnit]);
 
   const payoutTotal = crossMode !== 'none' ? convertedNetAmount : netAmount;
+  const exceedsAvailable =
+    hasValidAmount && maxAvailableAmount !== null && parsedAmount > maxAvailableAmount;
   const sendCurLabel = effectiveSendCurrency === 'EGP' ? 'ج.م' : effectiveSendCurrency;
   const receiveCurLabel = effectiveReceiveCurrency === 'EGP' ? 'ج.م' : effectiveReceiveCurrency;
 
@@ -511,7 +522,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
     }
     if (exceedsAvailable && maxAvailableAmount !== null) {
       setErrorMsg(
-        `لا يمكن تجاوز المبلغ المتوفر في ${toDisplayName} (${fmtMoney(maxAvailableAmount)} ${sendCurLabel}).`
+        `لا يمكن تجاوز المبلغ المتوفر في ${toDisplayName} (${fmtMoney(maxAvailableAmount)} ${receiveCurLabel}).`
       );
       return;
     }
@@ -595,13 +606,15 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
 
   const handleStep2Next = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!senderAccount.trim()) {
-      setErrorMsg('يرجى إدخال الرقم أو الحساب الذي سوف تحوّل منه.');
-      return;
-    }
-    if (!senderName.trim()) {
-      setErrorMsg('يرجى إدخال اسم صاحب الحساب الذي سوف يحوّل منه.');
-      return;
+    if (fromType !== 'usdt') {
+      if (!senderAccount.trim()) {
+        setErrorMsg('يرجى إدخال الرقم أو الحساب الذي سوف تحوّل منه.');
+        return;
+      }
+      if (!senderName.trim()) {
+        setErrorMsg('يرجى إدخال اسم صاحب الحساب الذي سوف يحوّل منه.');
+        return;
+      }
     }
     if (receivers.length === 0) {
       setErrorMsg('يرجى إدخال رقم محفظة واحد على الأقل للاستلام.');
@@ -691,8 +704,8 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
         direction: 'exchange',
         amountValue: roundMoney(parsedAmount),
         currency: effectiveSendCurrency,
-        accountOrWallet: senderAccount,
-        partyName: senderName,
+        accountOrWallet: fromType === 'usdt' ? '' : senderAccount,
+        partyName: fromType === 'usdt' ? '' : senderName,
         ownerPhone: ownerPhone || activeUser.phone || '',
         targetServiceType: toType,
         targetAccount: builtTargetAccounts[0]?.account || '',
@@ -733,8 +746,32 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
       goToStep(4);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
+      if (msg.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(msg) as { error?: string; operationType?: string; path?: string };
+          const lower = (parsed.error || '').toLowerCase();
+          if (lower.includes('permission') || lower.includes('insufficient')) {
+            setErrorMsg(
+              'تم رفض حفظ الطلب بسبب صلاحيات قاعدة البيانات (Missing or insufficient permissions). يرجى تحديث الصفحة وتسجيل الدخول مجدداً ثم إعادة المحاولة.'
+            );
+          } else if (lower.includes('unauthenticated')) {
+            setErrorMsg('انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول عبر Google ثم إعادة المحاولة.');
+          } else if (lower.includes('quota')) {
+            setErrorMsg('تم تجاوز الحد اليومي لقاعدة البيانات مؤقتاً. يرجى المحاولة لاحقاً.');
+          } else {
+            setErrorMsg(
+              parsed.error
+                ? `تعذر اعتماد الطلب: ${parsed.error}`
+                : 'تعذر اعتماد الطلب حالياً. تأكد من اتصالك بالإنترنت وحاول مرة أخرى.'
+            );
+          }
+          return;
+        } catch {
+          // fall through
+        }
+      }
       setErrorMsg(
-        msg && !msg.startsWith('{')
+        msg
           ? msg
           : 'تعذر اعتماد الطلب حالياً. تأكد من اتصالك بالإنترنت وحاول مرة أخرى.'
       );
@@ -1204,7 +1241,12 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                       الحد الأدنى للعمولة: <span className="font-mono-num font-semibold">{fmtMoney(minCommissionEgp)} ج.م</span>
                     </div>
                   )}
-                {crossMode !== 'none' && (
+                {crossMode === 'usdt_to_egp' && (
+                  <div className="text-[11px] text-teal-700 mt-0.5">
+                    عمولة ثابتة عند الدفع بـ USDT تُخصم بالدولار ويُحوّل الصافي للجنيه المصري
+                  </div>
+                )}
+                {(crossMode === 'egp_to_bop' || crossMode === 'bop_to_egp') && (
                   <div className="text-[11px] text-teal-700 mt-0.5">
                     عمولة ثابتة لبنك فلسطين تُخصم من ({sendCurLabel})
                   </div>
@@ -1232,7 +1274,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                   setErrorMsg(null);
                   setAmountInput(e.target.value);
                 }}
-                placeholder={`أدخل المبلغ بعملة ${sendCurLabel} (الحد الأدنى ${fmtMoney(minAmount)}${maxAvailableAmount !== null ? ` — المتاح ${fmtMoney(maxAvailableAmount)}` : ''})`}
+                placeholder={`أدخل المبلغ بعملة ${sendCurLabel} (الحد الأدنى ${fmtMoney(minAmount)}${maxAvailableAmount !== null && crossMode !== 'usdt_to_egp' ? ` — المتاح ${fmtMoney(maxAvailableAmount)}` : ''})`}
                 className={`w-full h-12 px-4 rounded-lg border bg-white text-base font-bold font-mono-num text-slate-900 ${
                   exceedsAvailable || isOutOfStock || belowMinAmount
                     ? 'border-rose-400 focus:ring-rose-200'
@@ -1243,7 +1285,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                 <div className="text-[11px] text-slate-500 mt-1">
                   الحد الأقصى المتوفر الآن في {toDisplayName}:{' '}
                   <span className="font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
-                    {fmtMoney(maxAvailableAmount)} {sendCurLabel}
+                    {fmtMoney(maxAvailableAmount)} {receiveCurLabel}
                   </span>
                 </div>
               )}
@@ -1254,7 +1296,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
               )}
               {exceedsAvailable && maxAvailableAmount !== null && !isOutOfStock && (
                 <div className="text-xs font-semibold text-rose-700 dark:text-rose-400 mt-1">
-                  تجاوزت المبلغ المتوفر ({fmtMoney(maxAvailableAmount)} {sendCurLabel}). لا يمكن المتابعة بمبلغ أكبر.
+                  تجاوزت المبلغ المتوفر ({fmtMoney(maxAvailableAmount)} {receiveCurLabel}). لا يمكن المتابعة بمبلغ أكبر.
                 </div>
               )}
               {belowMinAmount && !exceedsAvailable && !isOutOfStock && (
@@ -1296,6 +1338,8 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                 <span>
                   {minFeeApplies
                     ? `العمولة (حد أدنى ${fmtMoney(minCommissionEgp)} ج.م)`
+                    : crossMode === 'usdt_to_egp'
+                    ? `عمولة تحويل USDT إلى جنيه مصري (${commissionPercent}%)`
                     : crossMode !== 'none'
                     ? `عمولة بنك فلسطين الثابتة (${commissionPercent}%)`
                     : `العمولة (${commissionPercent}%)`}
@@ -1412,12 +1456,21 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
           <div>
             <h2 className="text-lg font-bold font-display text-slate-900">أدخل بيانات التحويل بدقة</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              بيانات الرقم والاسم لكل من الحساب الذي ستحول منه والحساب الذي ستستقبل عليه.
+              {fromType === 'usdt'
+                ? 'أدخل بيانات الرقم والاسم للحساب أو المحفظة التي ستستقبل عليها المبلغ.'
+                : 'بيانات الرقم والاسم لكل من الحساب الذي ستحول منه والحساب الذي ستستقبل عليه.'}
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+          <div
+            className={
+              fromType === 'usdt'
+                ? 'grid grid-cols-1 gap-4 items-start'
+                : 'grid grid-cols-1 md:grid-cols-2 gap-4 items-start'
+            }
+          >
             {/* Sender Party */}
+            {fromType !== 'usdt' && (
             <div className="rounded-xl border border-slate-200 p-4 space-y-3 bg-slate-50/50">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                 <FromIcon className="w-4 h-4 text-teal-700" />
@@ -1466,6 +1519,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                 />
               </div>
             </div>
+            )}
 
             {/* Receiver Party (supports multiple wallets) */}
             <div className="rounded-xl border border-slate-200 p-4 space-y-3 bg-slate-50/50">
@@ -1706,8 +1760,16 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                   الطريقة: {PORTAL_BOP_METHOD_LABELS[fromBankMethod]}
                 </div>
               )}
-              <div className="font-mono-num text-xs text-slate-800 break-all">{senderAccount}</div>
-              <div className="text-xs text-slate-600">باسم: {senderName}</div>
+              {fromType === 'usdt' ? (
+                <div className="text-xs text-slate-500">
+                  سيتم تأكيد التحويل عبر صورة الإيصال في الخطوة التالية.
+                </div>
+              ) : (
+                <>
+                  <div className="font-mono-num text-xs text-slate-800 break-all">{senderAccount}</div>
+                  <div className="text-xs text-slate-600">باسم: {senderName}</div>
+                </>
+              )}
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2">
               <div className="flex items-center justify-between text-xs text-slate-500">
