@@ -37,6 +37,7 @@ import {
   type RecipientRecord,
   type SavingsBox,
   type TransferChannel,
+  type WalletBankLimitCard,
   type WalletRecord,
 } from '../shared/types.ts';
 import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
@@ -422,6 +423,22 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
   const [savingClient, setSavingClient] = useState(false);
   const [savedClientSuccess, setSavedClientSuccess] = useState(false);
   const [savingsRates, setSavingsRates] = useState<SavingsSplitRates>(DEFAULT_SAVINGS_SPLIT_RATES);
+  const [limitCards, setLimitCards] = useState<WalletBankLimitCard[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listWalletBankLimits()
+      .then((res) => {
+        if (active && Array.isArray(res?.cards)) setLimitCards(res.cards);
+      })
+      .catch(() => {
+        // Non-fatal fallback for roles without wallet limits access
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -532,8 +549,8 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
   );
 
   const referenceOptions = useMemo(
-    () => buildReferenceWalletOptions(wallets, existingIncoming, existingOutgoing),
-    [wallets, existingIncoming, existingOutgoing]
+    () => buildReferenceWalletOptions(wallets, existingIncoming, existingOutgoing, limitCards),
+    [wallets, existingIncoming, existingOutgoing, limitCards]
   );
 
   const walletNumberBalMap = useMemo(
@@ -1295,6 +1312,22 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
   const [splitSecondaryKey, setSplitSecondaryKey] = useState('');
   const [splitSecondaryWalletId, setSplitSecondaryWalletId] = useState<number>(0);
   const [splitLeg1SavedCode, setSplitLeg1SavedCode] = useState<string | null>(null);
+  const [limitCards, setLimitCards] = useState<WalletBankLimitCard[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listWalletBankLimits()
+      .then((res) => {
+        if (active && Array.isArray(res?.cards)) setLimitCards(res.cards);
+      })
+      .catch(() => {
+        // Non-fatal fallback for roles without wallet limits access
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const amountPiasters = parseEgpToPiasters(amountStr);
   const bankFeePiasters = bankFeeStr.trim() ? parseEgpToPiasters(bankFeeStr) : 0;
@@ -1410,8 +1443,8 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
   const maxAllowedWithoutProfitPiasters = Math.max(0, netAfterProfitPiasters - validBankFee);
 
   const referenceOptions = useMemo(
-    () => buildReferenceWalletOptions(wallets, existingIncoming, existingOutgoing),
-    [wallets, existingIncoming, existingOutgoing]
+    () => buildReferenceWalletOptions(wallets, existingIncoming, existingOutgoing, limitCards),
+    [wallets, existingIncoming, existingOutgoing, limitCards]
   );
 
   const walletNumberBalMap = useMemo(

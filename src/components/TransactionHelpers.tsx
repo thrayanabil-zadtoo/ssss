@@ -21,6 +21,7 @@ import {
   type ProfitMethod,
   type RecipientRecord,
   type TransferChannel,
+  type WalletBankLimitCard,
   type WalletRecord,
 } from '../shared/types.ts';
 import { ChannelBrandIcon } from './ChannelBrandIcon.tsx';
@@ -40,12 +41,13 @@ export interface WalletReferenceOption {
 export function buildReferenceWalletOptions(
   wallets: WalletRecord[],
   incoming: IncomingTransaction[] = [],
-  outgoing: OutgoingTransaction[] = []
+  outgoing: OutgoingTransaction[] = [],
+  limitCards: WalletBankLimitCard[] = []
 ): WalletReferenceOption[] {
   const seen = new Set<string>();
   const options: WalletReferenceOption[] = [];
 
-  for (const w of wallets) {
+  for (const w of sortWalletsPrefer2027(wallets)) {
     if (!w.isActive) continue;
     const rawId = cleanWalletNumberInput(w.accountIdentifier);
     const val = rawId || w.name.trim();
@@ -61,6 +63,28 @@ export function buildReferenceWalletOptions(
       sublabel: rawId ? `${CHANNEL_LABELS[w.walletType]} · ${rawId}` : CHANNEL_LABELS[w.walletType],
       channel: w.walletType,
       walletId: w.id,
+    });
+  }
+
+  for (const card of limitCards) {
+    const rawNum = cleanWalletNumberInput(card.accountNumber || '');
+    const displayName = (card.name || '').trim();
+    const val = rawNum || displayName;
+    if (!val) continue;
+    const norm = normalizeWalletNumberKey(val) || val.toLowerCase();
+    const key = `${card.channel}::${norm}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label = displayName || rawNum;
+    options.push({
+      value: val,
+      normalized: norm,
+      label,
+      sublabel:
+        rawNum && label !== rawNum
+          ? `${CHANNEL_LABELS[card.channel]} · ${rawNum}`
+          : CHANNEL_LABELS[card.channel],
+      channel: card.channel,
     });
   }
 

@@ -229,12 +229,19 @@ export function collectKnownWalletNumbers(
     const norm = normalizeWalletNumberKey(num);
     if (!norm) return;
     const key = makeWalletGroupKey(channel, norm);
-    if (!seen.has(key)) {
+    const nextLabel = `${CHANNEL_LIMIT_RULES[channel].shortLabel}${walletName ? ` · ${walletName}` : ''}`;
+    const existing = seen.get(key);
+    if (!existing) {
       seen.set(key, {
         number: num,
         normalized: norm,
         channel,
-        label: `${CHANNEL_LIMIT_RULES[channel].shortLabel}${walletName ? ` · ${walletName}` : ''}`,
+        label: nextLabel,
+      });
+    } else if (existing.label.includes('2026') && walletName && !walletName.includes('2026')) {
+      seen.set(key, {
+        ...existing,
+        label: nextLabel,
       });
     }
   };
