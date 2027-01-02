@@ -102,6 +102,20 @@ interface ReferenceWalletSelectProps {
 
 const MANUAL_OPTION = '__manual__';
 
+function getWalletYearPriority(text: string): number {
+  if (text.includes('2027')) return 0;
+  if (text.includes('2026')) return 2;
+  return 1;
+}
+
+export function sortWalletsPrefer2027(wallets: WalletRecord[]): WalletRecord[] {
+  return [...wallets].sort((a, b) => {
+    const pa = getWalletYearPriority(`${a.name} ${a.bankOrNetwork || ''}`);
+    const pb = getWalletYearPriority(`${b.name} ${b.bankOrNetwork || ''}`);
+    return pa - pb;
+  });
+}
+
 function getReferenceOptionKey(opt: WalletReferenceOption): string {
   return `${opt.channel}::${opt.normalized}::${opt.walletId ?? 'k'}`;
 }
@@ -114,13 +128,23 @@ export const ReferenceWalletSelect: React.FC<ReferenceWalletSelectProps> = ({
   label = 'الرقم المرجعي (من محافظك أو يدوي)',
   placeholder = 'أدخل الرقم المرجعي يدوياً',
 }) => {
+  const visibleOptions = useMemo(() => {
+    return options
+      .filter((opt) => !opt.label.includes('2026') && !opt.sublabel.includes('2026'))
+      .sort((a, b) => {
+        const pa = getWalletYearPriority(`${a.label} ${a.sublabel}`);
+        const pb = getWalletYearPriority(`${b.label} ${b.sublabel}`);
+        return pa - pb;
+      });
+  }, [options]);
+
   const findBestMatch = (val: string) => {
     if (!val) return undefined;
     if (preferredChannel) {
-      const channelMatch = options.find((o) => o.value === val && o.channel === preferredChannel);
+      const channelMatch = visibleOptions.find((o) => o.value === val && o.channel === preferredChannel);
       if (channelMatch) return channelMatch;
     }
-    return options.find((o) => o.value === val);
+    return visibleOptions.find((o) => o.value === val);
   };
 
   const [selectedKey, setSelectedKey] = useState<string>(() => {
@@ -130,11 +154,11 @@ export const ReferenceWalletSelect: React.FC<ReferenceWalletSelectProps> = ({
   const matchedOption = useMemo(() => {
     if (!value) return undefined;
     if (selectedKey) {
-      const byKey = options.find((o) => getReferenceOptionKey(o) === selectedKey && o.value === value);
+      const byKey = visibleOptions.find((o) => getReferenceOptionKey(o) === selectedKey && o.value === value);
       if (byKey) return byKey;
     }
     return findBestMatch(value);
-  }, [value, selectedKey, options, preferredChannel]);
+  }, [value, selectedKey, visibleOptions, preferredChannel]);
 
   const [manualMode, setManualMode] = useState<boolean>(() => Boolean(value) && !matchedOption);
 
@@ -160,7 +184,7 @@ export const ReferenceWalletSelect: React.FC<ReferenceWalletSelectProps> = ({
             setSelectedKey('');
             onChange('');
           } else {
-            const opt = options.find((o) => getReferenceOptionKey(o) === pickedKey);
+            const opt = visibleOptions.find((o) => getReferenceOptionKey(o) === pickedKey);
             setManualMode(false);
             setSelectedKey(pickedKey);
             onChange(opt ? opt.value : '');
@@ -169,7 +193,7 @@ export const ReferenceWalletSelect: React.FC<ReferenceWalletSelectProps> = ({
         className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
       >
         <option value="">-- بدون رقم مرجعي / اختر محفظة --</option>
-        {options.map((opt) => {
+        {visibleOptions.map((opt) => {
           const optKey = getReferenceOptionKey(opt);
           return (
             <option key={optKey} value={optKey}>

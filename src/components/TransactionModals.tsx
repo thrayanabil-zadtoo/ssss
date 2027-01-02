@@ -35,6 +35,7 @@ import {
   type OutgoingTransaction,
   type ProfitMethod,
   type RecipientRecord,
+  type SavingsBox,
   type TransferChannel,
   type WalletRecord,
 } from '../shared/types.ts';
@@ -51,6 +52,7 @@ import {
   findPotentialDuplicates,
   getWalletNumberBalanceMap,
   lookupActualRemainingForWallet,
+  sortWalletsPrefer2027,
 } from './TransactionHelpers.tsx';
 
 function readImageAsDataUrl(file: File): Promise<string> {
@@ -303,6 +305,66 @@ const PRESET_LIMIT_WALLET_NUMBERS: Partial<Record<TransferChannel, string[]>> = 
   instapay: ['01044393769', '01080177445'],
 };
 
+interface SavingsSplitRates {
+  thurayaPctThousandths: number;
+  nabilPctThousandths: number;
+}
+
+const DEFAULT_SAVINGS_SPLIT_RATES: SavingsSplitRates = {
+  thurayaPctThousandths: 33000,
+  nabilPctThousandths: 33000,
+};
+
+function matchCoreSavingsBoxRole(name: string): 'thuraya' | 'nabil' | null {
+  const n = (name || '').trim().toLowerCase();
+  if (n.includes('ثريا') || n.includes('ثري')) return 'thuraya';
+  if (n.includes('نبيل')) return 'nabil';
+  return null;
+}
+
+function resolveSavingsSplitRates(boxes: SavingsBox[]): SavingsSplitRates {
+  const activeBoxes = boxes.filter((b) => b.isActive);
+  const thurayaBox = activeBoxes.find((b) => matchCoreSavingsBoxRole(b.name) === 'thuraya');
+  const nabilBox = activeBoxes.find((b) => matchCoreSavingsBoxRole(b.name) === 'nabil');
+  const thurayaPctThousandths =
+    thurayaBox && thurayaBox.autoEnabled && thurayaBox.autoMode === 'percent' && thurayaBox.autoPercentThousandths > 0
+      ? thurayaBox.autoPercentThousandths
+      : 33000;
+  const nabilPctThousandths =
+    nabilBox && nabilBox.autoEnabled && nabilBox.autoMode === 'percent' && nabilBox.autoPercentThousandths > 0
+      ? nabilBox.autoPercentThousandths
+      : 33000;
+  return { thurayaPctThousandths, nabilPctThousandths };
+}
+
+function computeSavingsSharePiasters(basePiasters: number, percentThousandths: number): number {
+  const abs = BigInt(Math.max(0, Math.round(basePiasters)));
+  const pct = BigInt(Math.max(0, Math.min(100000, Math.round(percentThousandths))));
+  if (abs === 0n || pct === 0n) return 0;
+  return Number((abs * pct + 50000n) / 100000n);
+}
+
+function formatSavingsPctLabel(percentThousandths: number): string {
+  return `${(percentThousandths / 1000).toString()}%`;
+}
+
+function computeCoreSavingsBreakdown(totalProfitPiasters: number, rates: SavingsSplitRates) {
+  const totalP = Math.max(0, totalProfitPiasters);
+  const rawThuraya = computeSavingsSharePiasters(totalP, rates.thurayaPctThousandths);
+  const thurayaShare = Math.min(rawThuraya, totalP);
+  const remainingAfterThuraya = Math.max(0, totalP - thurayaShare);
+  const rawNabil = computeSavingsSharePiasters(totalP, rates.nabilPctThousandths);
+  const nabilShare = Math.min(rawNabil, remainingAfterThuraya);
+  const siteRemainder = Math.max(0, totalP - thurayaShare - nabilShare);
+  return {
+    thurayaShare,
+    nabilShare,
+    siteRemainder,
+    thurayaLabel: formatSavingsPctLabel(rates.thurayaPctThousandths),
+    nabilLabel: formatSavingsPctLabel(rates.nabilPctThousandths),
+  };
+}
+
 export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
   user,
   wallets,
@@ -314,7 +376,10 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
   onCreated,
   onRecipientsUpdated,
 }) => {
-  const activeWallets = wallets.filter((w) => w.isActive);
+  const activeWallets = useMemo(
+    () => sortWalletsPrefer2027(wallets.filter((w) => w.isActive)),
+    [wallets]
+  );
   const canSetProfit = userHasPermission(user, 'fin.profit.set');
   const canViewProfitTotals = userHasPermission(user, 'fin.profits.view_totals');
   const canUpload = userHasPermission(user, 'op.attachments.upload');
@@ -356,6 +421,24 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
   const [limitRiskConfirmed, setLimitRiskConfirmed] = useState(false);
   const [savingClient, setSavingClient] = useState(false);
   const [savedClientSuccess, setSavedClientSuccess] = useState(false);
+  const [savingsRates, setSavingsRates] = useState<SavingsSplitRates>(DEFAULT_SAVINGS_SPLIT_RATES);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listSavings()
+      .then((res) => {
+        if (active && Array.isArray(res?.boxes)) {
+          setSavingsRates(resolveSavingsSplitRates(res.boxes));
+        }
+      })
+      .catch(() => {
+        // Fallback to default rates when savings list is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const amountPiasters = parseEgpToPiasters(amountStr);
   const percentThousandths = parsePercentToThousandths(percentStr);
@@ -953,17 +1036,16 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                     المعادلة: {computedProfit.formulaText}
                   </div>
                   {computedProfit.profitPiasters > 0 && (() => {
-                    const thurayaShare = Math.round((computedProfit.profitPiasters * 33) / 100);
-                    const nabilShare = Math.round((computedProfit.profitPiasters * 33) / 100);
-                    const siteRemainder = Math.max(0, computedProfit.profitPiasters - thurayaShare - nabilShare);
+                    const { thurayaShare, nabilShare, siteRemainder, thurayaLabel, nabilLabel } =
+                      computeCoreSavingsBreakdown(computedProfit.profitPiasters, savingsRates);
                     return (
                       <div className="grid grid-cols-3 gap-2 text-[11px] bg-emerald-50/80 border border-emerald-200 rounded-lg p-2.5">
                         <div className="text-center">
-                          <div className="text-emerald-800 font-medium">33% توفير ثريا</div>
+                          <div className="text-emerald-800 font-medium">{thurayaLabel} توفير ثريا</div>
                           <div className="font-mono-num font-bold text-emerald-950 mt-0.5">{formatPiasters(thurayaShare)}</div>
                         </div>
                         <div className="text-center border-x border-emerald-200">
-                          <div className="text-emerald-800 font-medium">33% توفير نبيل</div>
+                          <div className="text-emerald-800 font-medium">{nabilLabel} توفير نبيل</div>
                           <div className="font-mono-num font-bold text-emerald-950 mt-0.5">{formatPiasters(nabilShare)}</div>
                         </div>
                         <div className="text-center">
@@ -1068,17 +1150,16 @@ export const NewIncomingModal: React.FC<NewIncomingModalProps> = ({
                 </div>
                 {(() => {
                   const totalP = computedProfit?.profitPiasters ?? 0;
-                  const thurayaShare = Math.round((totalP * 33) / 100);
-                  const nabilShare = Math.round((totalP * 33) / 100);
-                  const siteRemainder = Math.max(0, totalP - thurayaShare - nabilShare);
+                  const { thurayaShare, nabilShare, siteRemainder, thurayaLabel, nabilLabel } =
+                    computeCoreSavingsBreakdown(totalP, savingsRates);
                   return (
                     <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
                       <div className="bg-white rounded-md border border-emerald-200 px-2 py-1 text-center">
-                        <div className="text-slate-600">توفير ثريا (33%)</div>
+                        <div className="text-slate-600">توفير ثريا ({thurayaLabel})</div>
                         <div className="font-mono-num font-bold text-emerald-800">{formatPiasters(thurayaShare)}</div>
                       </div>
                       <div className="bg-white rounded-md border border-emerald-200 px-2 py-1 text-center">
-                        <div className="text-slate-600">توفير نبيل (33%)</div>
+                        <div className="text-slate-600">توفير نبيل ({nabilLabel})</div>
                         <div className="font-mono-num font-bold text-emerald-800">{formatPiasters(nabilShare)}</div>
                       </div>
                       <div className="bg-white rounded-md border border-indigo-200 px-2 py-1 text-center">
@@ -1172,7 +1253,10 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
   onCreated,
   onRecipientsUpdated,
 }) => {
-  const activeWallets = wallets.filter((w) => w.isActive);
+  const activeWallets = useMemo(
+    () => sortWalletsPrefer2027(wallets.filter((w) => w.isActive)),
+    [wallets]
+  );
   const canUpload = userHasPermission(user, 'op.attachments.upload');
   const canViewProfitTotals = userHasPermission(user, 'fin.profits.view_totals');
   const canApproveDirectly = userHasPermission(user, 'op.outgoing.approve') && (!settings.dualApprovalEnabled || user.isSuperAdmin);
@@ -2823,7 +2907,7 @@ export const NewOutgoingModal: React.FC<NewOutgoingModalProps> = ({
                     : 'تنبيه محاسبي: يُخصم هذا التحويل من مبلغ الوارد الأساسي في الخزنة ولا يؤثر على الأرباح أو التوفير.'}
                 </div>
                 <div className="text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                  تقسيم الأرباح للتوفير (33% ثريا · 33% نبيل · الباقي للربح) يتم تلقائياً فور اعتماد الوارد، ولا يُخصم مرة أخرى عند الصادر.
+                  تقسيم الأرباح لصناديق التوفير (حسب النسب المحددة لكل صندوق والباقي للربح) يتم تلقائياً فور اعتماد الوارد، ولا يُخصم مرة أخرى عند الصادر.
                 </div>
               </div>
             </div>
@@ -3193,6 +3277,24 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
     movements: Array<{ id: number; boxName: string; amountPiasters: number; movementDateCairo: string }>;
   }>({ loading: false, movements: [] });
   const [splitNotice, setSplitNotice] = useState<string | null>(null);
+  const [savingsRates, setSavingsRates] = useState<SavingsSplitRates>(DEFAULT_SAVINGS_SPLIT_RATES);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listSavings()
+      .then((res) => {
+        if (active && Array.isArray(res?.boxes)) {
+          setSavingsRates(resolveSavingsSplitRates(res.boxes));
+        }
+      })
+      .catch(() => {
+        // Fallback to default rates when savings list is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const canDistributeSavings =
     tx.status === 'approved' &&
@@ -3665,19 +3767,28 @@ export const IncomingDetailModal: React.FC<IncomingDetailModalProps> = ({
               </div>
             )}
             {tx.status === 'approved' && tx.entryKind === 'normal' && !tx.hasReversal && tx.profitPiasters > 0 && (() => {
-              const thurayaShare = Math.round((tx.profitPiasters * 33) / 100);
-              const nabilShare = Math.round((tx.profitPiasters * 33) / 100);
+              const fallback = computeCoreSavingsBreakdown(tx.profitPiasters, savingsRates);
+              const thurayaMov = savingsStatus.movements.find((m) => matchCoreSavingsBoxRole(m.boxName) === 'thuraya');
+              const nabilMov = savingsStatus.movements.find((m) => matchCoreSavingsBoxRole(m.boxName) === 'nabil');
+              const thurayaShare = thurayaMov ? thurayaMov.amountPiasters : fallback.thurayaShare;
+              const nabilShare = nabilMov ? nabilMov.amountPiasters : fallback.nabilShare;
               const siteRemainder = Math.max(0, tx.profitPiasters - thurayaShare - nabilShare);
+              const thurayaLabel = thurayaMov
+                ? `${Math.round((thurayaShare / tx.profitPiasters) * 1000) / 10}%`
+                : fallback.thurayaLabel;
+              const nabilLabel = nabilMov
+                ? `${Math.round((nabilShare / tx.profitPiasters) * 1000) / 10}%`
+                : fallback.nabilLabel;
               const distributed = savingsStatus.movements.length > 0;
               return (
                 <div className="pt-2 border-t border-indigo-200/80 space-y-2.5">
                   <div className="grid grid-cols-3 gap-2 text-[11px]">
                     <div className="bg-white rounded-lg border border-emerald-200 px-2 py-1.5 text-center">
-                      <div className="text-emerald-800 font-medium">33% توفير ثريا</div>
+                      <div className="text-emerald-800 font-medium">{thurayaLabel} توفير ثريا</div>
                       <div className="font-mono-num font-bold text-emerald-950 mt-0.5">{formatPiasters(thurayaShare)}</div>
                     </div>
                     <div className="bg-white rounded-lg border border-emerald-200 px-2 py-1.5 text-center">
-                      <div className="text-emerald-800 font-medium">33% توفير نبيل</div>
+                      <div className="text-emerald-800 font-medium">{nabilLabel} توفير نبيل</div>
                       <div className="font-mono-num font-bold text-emerald-950 mt-0.5">{formatPiasters(nabilShare)}</div>
                     </div>
                     <div className="bg-white rounded-lg border border-indigo-200 px-2 py-1.5 text-center">

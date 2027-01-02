@@ -190,7 +190,7 @@ export const SAVINGS_AUTO_MODE_LABELS: Record<SavingsAutoMode, string> = {
 };
 
 export const SAVINGS_AUTO_SCHEDULE_LABELS: Record<SavingsAutoSchedule, string> = {
-  per_deposit: 'فوراً مع كل عملية وارد (33% ثريا · 33% نبيل · الباقي للربح)',
+  per_deposit: 'فوراً مع كل عملية وارد (حسب نسبة كل صندوق والباقي للربح)',
   daily: 'يومياً',
   weekly: 'أسبوعياً',
 };
