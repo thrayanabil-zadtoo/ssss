@@ -748,11 +748,13 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
       const msg = err instanceof Error ? err.message : '';
       if (msg.startsWith('{')) {
         try {
-          const parsed = JSON.parse(msg) as { error?: string; operationType?: string; path?: string };
+          const parsed = JSON.parse(msg) as { error?: string; diag?: string; operationType?: string; path?: string };
           const lower = (parsed.error || '').toLowerCase();
           if (lower.includes('permission') || lower.includes('insufficient')) {
             setErrorMsg(
-              'تم رفض حفظ الطلب بسبب صلاحيات قاعدة البيانات (Missing or insufficient permissions). يرجى تحديث الصفحة وتسجيل الدخول مجدداً ثم إعادة المحاولة.'
+              parsed.diag
+                ? `تم رفض حفظ الطلب بسبب صلاحيات قاعدة البيانات. [${parsed.diag}]`
+                : 'تم رفض حفظ الطلب بسبب صلاحيات قاعدة البيانات (Missing or insufficient permissions). يرجى تحديث الصفحة وتسجيل الدخول مجدداً ثم إعادة المحاولة.'
             );
           } else if (lower.includes('unauthenticated')) {
             setErrorMsg('انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول عبر Google ثم إعادة المحاولة.');
@@ -904,7 +906,14 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
       {errorMsg && (
         <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-sm flex items-start gap-2.5 animate-portal-step">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{errorMsg}</span>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div>{errorMsg.includes(' [') ? errorMsg.slice(0, errorMsg.indexOf(' [')) : errorMsg}</div>
+            {errorMsg.includes(' [') && (
+              <div dir="ltr" className="text-[11px] font-mono-num text-rose-700/90 break-all text-left leading-relaxed">
+                {errorMsg.slice(errorMsg.indexOf(' [') + 1)}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

@@ -1002,25 +1002,70 @@ export async function createPortalRequest(
     throw new Error(`بيانات الطلب غير صالحة (${preflightViolation}). يرجى المراجعة والمحاولة مجدداً.`);
   }
 
-  const logNonPiiShape = () => {
-    const shapes: Record<string, string> = {};
-    for (const [k, v] of Object.entries(payload)) {
-      if (typeof v === 'string') shapes[k] = `string(${v.length})`;
-      else if (typeof v === 'number') shapes[k] = `number(${Number.isInteger(v) ? 'int' : 'float'}:${v >= 0 ? 'pos' : 'neg'})`;
-      else if (Array.isArray(v)) shapes[k] = `array(${v.length})`;
-      else shapes[k] = typeof v;
+  const REQUIRED_KEYS = [
+    'id', 'refCode', 'ownerUid', 'ownerEmail', 'ownerName', 'ownerPhone',
+    'serviceType', 'serviceName', 'direction', 'amountValue', 'currency',
+    'accountOrWallet', 'partyName', 'targetServiceType', 'targetAccount',
+    'referenceNumber', 'notes', 'proofSummary', 'status',
+    'adminReply', 'assignedToName', 'handledByUid', 'handledAtCairo', 'repliedAtCairo',
+    'createdAtCairo', 'createdAtMs', 'updatedAtMs',
+  ];
+  const ALLOWED_KEYS = new Set([
+    ...REQUIRED_KEYS,
+    'targetAccounts',
+    'feePercent', 'feeAmount', 'netAmount', 'targetPartyName', 'proofImageData', 'proofUploadedAtCairo',
+    'fromBankCurrency', 'fromBankName', 'fromBankMethod',
+    'toBankCurrency', 'toBankName', 'toBankMethod',
+    'targetCurrency', 'exchangeRate', 'exchangeRateSource', 'convertedNetAmount',
+  ]);
+
+  const buildNonPiiDiag = async (): Promise<string> => {
+    const fbUser = portalAuth.currentUser;
+    const keys = Object.keys(payload);
+    const missing = REQUIRED_KEYS.filter((k) => !(k in payload));
+    const extra = keys.filter((k) => !ALLOWED_KEYS.has(k));
+    let docState = 'skip';
+    let docActive = '?';
+    let docRole = '?';
+    if (fbUser?.uid) {
+      try {
+        const snap = await getDoc(doc(portalDb, 'portalUsers', fbUser.uid));
+        if (snap.exists()) {
+          const data = snap.data() as Record<string, unknown>;
+          docState = '1';
+          docActive = String(data.isActive);
+          docRole = String(data.role || '?');
+        } else {
+          docState = '0';
+        }
+      } catch (readErr) {
+        const rc = String((readErr as { code?: unknown })?.code || 'err');
+        docState = `e:${rc}`;
+      }
     }
-    console.warn('portalRequests create denied — field shapes:', {
-      serviceType: payload.serviceType,
-      targetServiceType: payload.targetServiceType,
-      direction: payload.direction,
-      currency: payload.currency,
-      targetCurrency: payload.targetCurrency ?? null,
-      amountValid: payload.amountValue > 0 && payload.amountValue <= 100000000,
-      ownerUidMatchesAuth: payload.ownerUid === portalAuth.currentUser?.uid,
-      emailVerified: portalAuth.currentUser?.emailVerified === true,
-      shapes,
-    });
+    const rcv0 = payload.targetAccounts?.[0];
+    const rcvKeys = rcv0 ? Object.keys(rcv0).join('+') : 'none';
+    return [
+      `auth=${fbUser ? 1 : 0}`,
+      `uidM=${fbUser ? (payload.ownerUid === fbUser.uid ? 1 : 0) : 0}`,
+      `ev=${fbUser?.emailVerified ? 1 : 0}`,
+      `doc=${docState}`,
+      `act=${docActive}`,
+      `role=${docRole}`,
+      `miss=${missing.length > 0 ? missing.join(',') : 0}`,
+      `ext=${extra.length > 0 ? extra.join(',') : 0}`,
+      `cur=${payload.currency}->${payload.targetCurrency || payload.currency}`,
+      `st=${payload.serviceType}->${payload.targetServiceType}`,
+      `acct=${payload.accountOrWallet.length}/${payload.partyName.length}`,
+      `rcv=${payload.targetAccounts?.length || 0}(${rcvKeys})`,
+      `fx=${payload.exchangeRate !== undefined ? typeof payload.exchangeRate : 'n'}`,
+      `cna=${payload.convertedNetAmount !== undefined ? typeof payload.convertedNetAmount : 'n'}`,
+      `ers=${(payload.exchangeRateSource || '').length}`,
+      `amt=${payload.amountValue}`,
+      `fee=${payload.feePercent ?? 'n'}`,
+      `tsInt=${Number.isInteger(payload.createdAtMs) && Number.isInteger(payload.updatedAtMs) ? 1 : 0}`,
+      `idLen=${payload.id.length}`,
+    ].join(' | ');
   };
 
   try {
@@ -1035,12 +1080,31 @@ export async function createPortalRequest(
         await setDoc(doc(portalDb, 'portalRequests', id), payload);
         return payload;
       } catch (retryErr) {
-        logNonPiiShape();
-        handlePortalFirestoreError(retryErr, OperationType.CREATE, `portalRequests/${id}`);
+        const diag = await buildNonPiiDiag();
+        console.warn('portalRequests create denied diag:', diag);
+        const rawMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        throw new Error(
+          JSON.stringify({
+            error: rawMsg,
+            diag,
+            operationType: OperationType.CREATE,
+            path: `portalRequests/${id}`,
+          })
+        );
       }
     }
     if (code === 'permission-denied') {
-      logNonPiiShape();
+      const diag = await buildNonPiiDiag();
+      console.warn('portalRequests create denied diag:', diag);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        JSON.stringify({
+          error: rawMsg,
+          diag,
+          operationType: OperationType.CREATE,
+          path: `portalRequests/${id}`,
+        })
+      );
     }
     handlePortalFirestoreError(err, OperationType.CREATE, `portalRequests/${id}`);
   }
