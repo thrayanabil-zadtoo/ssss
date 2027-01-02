@@ -1073,7 +1073,12 @@ export async function createPortalRequest(
     return payload;
   } catch (err) {
     const code = String((err as { code?: unknown })?.code || '').toLowerCase();
-    if (code === 'permission-denied' && portalAuth.currentUser) {
+    const msgText = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    const isPermErr =
+      code.includes('permission') ||
+      msgText.includes('permission') ||
+      msgText.includes('insufficient');
+    if (isPermErr && portalAuth.currentUser) {
       await portalAuth.currentUser.getIdToken(true).catch(() => {});
       await ensurePortalUserProfile(portalAuth.currentUser, false).catch(() => {});
       try {
@@ -1093,7 +1098,7 @@ export async function createPortalRequest(
         );
       }
     }
-    if (code === 'permission-denied') {
+    if (isPermErr) {
       const diag = await buildNonPiiDiag();
       console.warn('portalRequests create denied diag:', diag);
       const rawMsg = err instanceof Error ? err.message : String(err);

@@ -59,6 +59,8 @@ export default defineConfig(() => {
           globIgnores: ['**/assets/aistudio/**', '**/node_modules/**'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           importScripts: ['/sw-notifications.js'],
