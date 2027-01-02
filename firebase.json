@@ -1,4 +1,8 @@
 {
+  "firestore": {
+    "database": "ai-studio-81250d55-b4d2-4aa1-b09e-d08717276bf6",
+    "rules": "firestore.rules"
+  },
   "hosting": {
     "public": "dist",
     "ignore": [

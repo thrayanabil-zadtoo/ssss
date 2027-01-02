@@ -47,6 +47,7 @@ import {
   type PortalBankCurrency,
   type PortalBopMethod,
   type PortalCurrency,
+  type PortalMessageDoc,
   type PortalPermission,
   type PortalPublicFeedDoc,
   type PortalReceiverAccount,
@@ -57,6 +58,7 @@ import {
   type PortalRole,
   type PortalServiceDoc,
   type PortalSettingsDoc,
+  type PortalThreadDoc,
   type PortalTransferType,
   type PortalUserDoc,
 } from './types';
@@ -218,6 +220,8 @@ function mapPortalUser(uid: string, d: Record<string, unknown>): PortalUserDoc {
     displayName: String(d.displayName || 'عضو'),
     photoURL: String(d.photoURL || ''),
     phone: String(d.phone || ''),
+    preferredAccount: typeof d.preferredAccount === 'string' ? d.preferredAccount : '',
+    profileUpdatedAtCairo: typeof d.profileUpdatedAtCairo === 'string' ? d.profileUpdatedAtCairo : '',
     role: sanitizeRole(d.role),
     isActive: d.isActive !== false,
     permissions: sanitizePermissions(d.permissions),
@@ -468,9 +472,10 @@ export async function ensurePortalUserProfile(
       const safeName =
         (existing.displayName || fbUser.displayName || 'المدير العام').trim().slice(0, 120) ||
         'المدير العام';
+      const preservedPhoto = (existing.photoURL || fbUser.photoURL || '').slice(0, 500);
       const upgraded: Record<string, unknown> = {
         displayName: safeName,
-        photoURL: (fbUser.photoURL || existing.photoURL || '').slice(0, 500),
+        photoURL: preservedPhoto,
         role: 'admin',
         isActive: true,
         permissions: [...PORTAL_PERMISSIONS],
@@ -484,8 +489,8 @@ export async function ensurePortalUserProfile(
       }
       return {
         ...existing,
-        displayName: String(upgraded.displayName),
-        photoURL: String(upgraded.photoURL),
+        displayName: safeName,
+        photoURL: preservedPhoto,
         role: 'admin',
         isActive: true,
         permissions: [...PORTAL_PERMISSIONS],
@@ -495,13 +500,19 @@ export async function ensurePortalUserProfile(
     }
 
     if (touchLoginStamp && existing.isActive) {
-      const nextPhoto = (fbUser.photoURL || existing.photoURL || '').slice(0, 500);
+      // Never overwrite member-edited profile fields (displayName, phone, preferredAccount, profileUpdatedAtCairo)
+      // or an existing photoURL on subsequent logins. Only fill photoURL if it is currently empty.
+      const patch: Record<string, unknown> = {
+        lastLoginCairo: stamp.display,
+        updatedAtMs: stamp.ms,
+      };
+      let nextPhoto = existing.photoURL;
+      if (!existing.photoURL && fbUser.photoURL) {
+        nextPhoto = fbUser.photoURL.slice(0, 500);
+        patch.photoURL = nextPhoto;
+      }
       try {
-        await updateDoc(userRef, {
-          photoURL: nextPhoto,
-          lastLoginCairo: stamp.display,
-          updatedAtMs: stamp.ms,
-        });
+        await updateDoc(userRef, patch);
         return {
           ...existing,
           photoURL: nextPhoto,
@@ -574,20 +585,32 @@ export function subscribePortalAuth(
 
 export async function updateMyPortalProfile(
   user: PortalUserDoc,
-  input: { displayName: string; phone: string }
-): Promise<void> {
+  input: { displayName: string; phone: string; preferredAccount?: string }
+): Promise<PortalUserDoc> {
   const cleanName = input.displayName.trim().slice(0, 120);
   const cleanPhone = input.phone.trim().slice(0, 40);
+  const cleanPreferredAccount = (input.preferredAccount ?? '').trim().slice(0, 200);
   if (!cleanName) {
     throw new Error('يرجى إدخال الاسم المعروض');
   }
   const stamp = getCairoNowStamp();
+  const patch: Record<string, unknown> = {
+    displayName: cleanName,
+    phone: cleanPhone,
+    preferredAccount: cleanPreferredAccount,
+    profileUpdatedAtCairo: stamp.display,
+    updatedAtMs: stamp.ms,
+  };
   try {
-    await updateDoc(doc(portalDb, 'portalUsers', user.uid), {
+    await updateDoc(doc(portalDb, 'portalUsers', user.uid), patch);
+    return {
+      ...user,
       displayName: cleanName,
       phone: cleanPhone,
+      preferredAccount: cleanPreferredAccount,
+      profileUpdatedAtCairo: stamp.display,
       updatedAtMs: stamp.ms,
-    });
+    };
   } catch (err) {
     handlePortalFirestoreError(err, OperationType.UPDATE, `portalUsers/${user.uid}`);
   }
@@ -1698,3 +1721,186 @@ export async function deletePortalReview(reviewId: string): Promise<void> {
     handlePortalFirestoreError(err, OperationType.DELETE, `portalReviews/${reviewId}`);
   }
 }
+
+// ==================== INTERNAL MEMBER-SUPERVISOR MESSAGING (/portalThreads) ====================
+
+function mapPortalThread(id: string, d: Record<string, unknown>): PortalThreadDoc {
+  return {
+    memberUid: String(d.memberUid || id),
+    memberName: String(d.memberName || 'عضو'),
+    memberEmail: String(d.memberEmail || ''),
+    lastMessageText: String(d.lastMessageText || ''),
+    lastSenderRole: d.lastSenderRole === 'staff' ? 'staff' : 'member',
+    lastMessageAtCairo: String(d.lastMessageAtCairo || ''),
+    lastMessageAtMs: typeof d.lastMessageAtMs === 'number' ? d.lastMessageAtMs : 0,
+    unreadByStaff: typeof d.unreadByStaff === 'number' ? Math.max(0, Math.trunc(d.unreadByStaff)) : 0,
+    unreadByMember: typeof d.unreadByMember === 'number' ? Math.max(0, Math.trunc(d.unreadByMember)) : 0,
+    updatedAtMs: typeof d.updatedAtMs === 'number' ? d.updatedAtMs : 0,
+  };
+}
+
+function mapPortalMessage(id: string, d: Record<string, unknown>): PortalMessageDoc {
+  return {
+    id,
+    memberUid: String(d.memberUid || ''),
+    senderUid: String(d.senderUid || ''),
+    senderName: String(d.senderName || 'مستخدم'),
+    senderRole: d.senderRole === 'staff' ? 'staff' : 'member',
+    text: String(d.text || ''),
+    createdAtCairo: String(d.createdAtCairo || ''),
+    createdAtMs: typeof d.createdAtMs === 'number' ? d.createdAtMs : 0,
+  };
+}
+
+export function subscribeMyPortalThread(
+  memberUid: string,
+  onData: (thread: PortalThreadDoc | null) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const ref = doc(portalDb, 'portalThreads', memberUid);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(mapPortalThread(snap.id, snap.data() as Record<string, unknown>));
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeAllPortalThreads(
+  onData: (threads: PortalThreadDoc[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const q = query(
+    collection(portalDb, 'portalThreads'),
+    orderBy('lastMessageAtMs', 'desc'),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => mapPortalThread(d.id, d.data() as Record<string, unknown>)));
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribePortalThreadMessages(
+  memberUid: string,
+  onData: (messages: PortalMessageDoc[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const q = query(
+    collection(portalDb, 'portalThreads', memberUid, 'messages'),
+    orderBy('createdAtMs', 'asc'),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => mapPortalMessage(d.id, d.data() as Record<string, unknown>)));
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
+
+export async function sendPortalMessage(params: {
+  memberUid: string;
+  memberName: string;
+  memberEmail: string;
+  sender: PortalUserDoc;
+  senderRole: 'member' | 'staff';
+  text: string;
+}): Promise<PortalMessageDoc> {
+  const cleanText = params.text.trim().slice(0, 2000);
+  if (!cleanText) {
+    throw new Error('يرجى كتابة نص الرسالة.');
+  }
+  const stamp = getCairoNowStamp();
+  const stampMs = Math.max(0, Math.trunc(stamp.ms));
+  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+  const messageId = `msg_${stampMs}_${rand}`;
+  const safeSenderUid = portalAuth.currentUser?.uid || params.sender.uid;
+  const safeSenderName = (params.sender.displayName || params.sender.email || 'عضو').trim().slice(0, 120) || 'عضو';
+  const safeMemberName = (params.memberName || 'عضو').trim().slice(0, 120) || 'عضو';
+  const safeMemberEmail = (params.memberEmail || '').trim().slice(0, 160);
+
+  const threadRef = doc(portalDb, 'portalThreads', params.memberUid);
+  const msgRef = doc(portalDb, 'portalThreads', params.memberUid, 'messages', messageId);
+
+  let prevUnreadByStaff = 0;
+  let prevUnreadByMember = 0;
+  try {
+    const existingSnap = await getDoc(threadRef);
+    if (existingSnap.exists()) {
+      const d = existingSnap.data() as Record<string, unknown>;
+      prevUnreadByStaff = typeof d.unreadByStaff === 'number' ? Math.max(0, Math.trunc(d.unreadByStaff)) : 0;
+      prevUnreadByMember = typeof d.unreadByMember === 'number' ? Math.max(0, Math.trunc(d.unreadByMember)) : 0;
+    }
+  } catch {
+    // proceed with zero baseline if thread is new
+  }
+
+  const nextThread: PortalThreadDoc = {
+    memberUid: params.memberUid,
+    memberName: safeMemberName,
+    memberEmail: safeMemberEmail,
+    lastMessageText: cleanText.slice(0, 280),
+    lastSenderRole: params.senderRole,
+    lastMessageAtCairo: stamp.display.slice(0, 32),
+    lastMessageAtMs: stampMs,
+    unreadByStaff: params.senderRole === 'member' ? Math.min(100000, prevUnreadByStaff + 1) : 0,
+    unreadByMember: params.senderRole === 'staff' ? Math.min(100000, prevUnreadByMember + 1) : 0,
+    updatedAtMs: stampMs,
+  };
+
+  const msgPayload: PortalMessageDoc = {
+    id: messageId,
+    memberUid: params.memberUid,
+    senderUid: safeSenderUid,
+    senderName: safeSenderName,
+    senderRole: params.senderRole,
+    text: cleanText,
+    createdAtCairo: stamp.display.slice(0, 32),
+    createdAtMs: stampMs,
+  };
+
+  try {
+    const batch = writeBatch(portalDb);
+    batch.set(threadRef, nextThread);
+    batch.set(msgRef, msgPayload);
+    await batch.commit();
+    return msgPayload;
+  } catch (err) {
+    handlePortalFirestoreError(err, OperationType.WRITE, `portalThreads/${params.memberUid}/messages/${messageId}`);
+  }
+}
+
+export async function markPortalThreadRead(
+  memberUid: string,
+  readerRole: 'member' | 'staff'
+): Promise<void> {
+  const threadRef = doc(portalDb, 'portalThreads', memberUid);
+  const stamp = getCairoNowStamp();
+  try {
+    await updateDoc(
+      threadRef,
+      readerRole === 'member'
+        ? { unreadByMember: 0, updatedAtMs: Math.max(0, Math.trunc(stamp.ms)) }
+        : { unreadByStaff: 0, updatedAtMs: Math.max(0, Math.trunc(stamp.ms)) }
+    );
+  } catch {
+    // ignore if thread does not exist yet or listener already cleared it
+  }
+}
+

@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  MessageCircle,
   MessageSquareQuote,
   Pause,
   Play,
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
+import { PortalChatPanel } from './PortalChatPanel';
 import { PortalWalletsManager } from './PortalWalletsManager';
 import {
   createAdminPortalReview,
@@ -40,6 +42,7 @@ import {
   subscribeAllPortalPublicFeed,
   subscribeAllPortalRequests,
   subscribeAllPortalReviews,
+  subscribeAllPortalThreads,
   updatePortalRequestStaff,
   updatePortalUserAdmin,
 } from './portalService';
@@ -72,6 +75,7 @@ import {
   type PortalRole,
   type PortalServiceDoc,
   type PortalSettingsDoc,
+  type PortalThreadDoc,
   type PortalTransferType,
   type PortalUserDoc,
 } from './types';
@@ -86,7 +90,7 @@ interface PortalAdminPanelProps {
   onPreviewToast?: () => void;
 }
 
-type AdminTab = 'requests' | 'users' | 'services' | 'reviews' | 'settings';
+type AdminTab = 'requests' | 'messages' | 'users' | 'services' | 'reviews' | 'settings';
 
 export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
   currentUser,
@@ -109,11 +113,16 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
     currentUser.role === 'admin' || canManageStatus || canManageSettings;
   const canManageFeed =
     currentUser.role === 'admin' || canManageStatus || canManageSettings;
+  const canAccessMessages =
+    currentUser.role === 'admin' || canViewRequests || canReply || canManageStatus;
 
   const availableTabs = useMemo<Array<{ id: AdminTab; label: string; icon: React.ElementType }>>(() => {
     const list: Array<{ id: AdminTab; label: string; icon: React.ElementType }> = [];
     if (canViewRequests || canManageStatus || canReply || canDeleteReq) {
       list.push({ id: 'requests', label: 'الطلبات', icon: ClipboardList });
+    }
+    if (canAccessMessages) {
+      list.push({ id: 'messages', label: 'رسائل الأعضاء', icon: MessageCircle });
     }
     if (canViewUsers || canManageUsers) {
       list.push({ id: 'users', label: 'الأعضاء والصلاحيات', icon: Users });
@@ -133,6 +142,7 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
     canManageStatus,
     canReply,
     canDeleteReq,
+    canAccessMessages,
     canViewUsers,
     canManageUsers,
     canManageServices,
@@ -198,6 +208,13 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
   const [feedBusyId, setFeedBusyId] = useState<string | null>(null);
   const [confirmDeleteFeedId, setConfirmDeleteFeedId] = useState<string | null>(null);
 
+  // Unread member messages count for tab badge
+  const [threadItems, setThreadItems] = useState<PortalThreadDoc[]>([]);
+  const unreadMessagesCount = useMemo(
+    () => threadItems.reduce((sum, t) => sum + (t.unreadByStaff || 0), 0),
+    [threadItems]
+  );
+
   useEffect(() => {
     setSettingsDraft(settings);
   }, [settings]);
@@ -259,6 +276,16 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
     );
     return () => unsub();
   }, [canManageFeed]);
+
+  // Subscribe portal threads strictly for staff unread counter badge
+  useEffect(() => {
+    if (!canAccessMessages) return;
+    const unsub = subscribeAllPortalThreads(
+      (list) => setThreadItems(list),
+      (err) => console.warn('Failed to subscribe portalThreads badge:', err)
+    );
+    return () => unsub();
+  }, [canAccessMessages]);
 
   const handleToggleFeedPaused = async (item: PortalPublicFeedDoc) => {
     if (!canManageFeed) return;
@@ -693,7 +720,16 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                {tab.label}
+                <span>{tab.label}</span>
+                {tab.id === 'messages' && unreadMessagesCount > 0 && (
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold font-mono-num ${
+                      active ? 'bg-white text-teal-800' : 'bg-rose-600 text-white'
+                    }`}
+                  >
+                    {unreadMessagesCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -893,6 +929,11 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
             </>
           )}
         </div>
+      )}
+
+      {/* ==================== MESSAGES TAB ==================== */}
+      {activeTab === 'messages' && canAccessMessages && (
+        <PortalChatPanel mode="staff" currentUser={currentUser} />
       )}
 
       {/* ==================== USERS & PERMISSIONS TAB ==================== */}

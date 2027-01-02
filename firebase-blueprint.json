@@ -508,7 +508,9 @@
         "permissions": { "type": "array" },
         "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
         "lastLoginCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
-        "updatedAtMs": { "type": "integer" }
+        "updatedAtMs": { "type": "integer" },
+        "preferredAccount": { "type": "string", "maxLength": 200 },
+        "profileUpdatedAtCairo": { "type": "string", "maxLength": 32 }
       },
       "required": ["uid", "email", "displayName", "photoURL", "phone", "role", "isActive", "permissions", "createdAtCairo", "lastLoginCairo", "updatedAtMs"]
     },
@@ -669,6 +671,40 @@
         "createdAtMs": { "type": "integer" }
       },
       "required": ["id", "requestId", "refCode", "ownerUid", "reviewerName", "fromServiceName", "toServiceName", "amountSummary", "rating", "comment", "isApproved", "createdAtCairo", "createdAtMs"]
+    },
+    "PortalThread": {
+      "title": "PortalThread",
+      "description": "Private 1-to-1 support thread metadata between a /z portal member and authorized staff/supervisors.",
+      "type": "object",
+      "properties": {
+        "memberUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberEmail": { "type": "string", "maxLength": 160 },
+        "lastMessageText": { "type": "string", "maxLength": 300 },
+        "lastSenderRole": { "type": "string", "enum": ["member", "staff"] },
+        "lastMessageAtCairo": { "type": "string", "maxLength": 32 },
+        "lastMessageAtMs": { "type": "integer" },
+        "unreadByStaff": { "type": "integer" },
+        "unreadByMember": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["memberUid", "memberName", "memberEmail", "lastMessageText", "lastSenderRole", "lastMessageAtCairo", "lastMessageAtMs", "unreadByStaff", "unreadByMember", "updatedAtMs"]
+    },
+    "PortalMessage": {
+      "title": "PortalMessage",
+      "description": "Single message inside a private /z portal support thread between a member and authorized staff/supervisors.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["member", "staff"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "createdAtMs": { "type": "integer" }
+      },
+      "required": ["id", "memberUid", "senderUid", "senderName", "senderRole", "text", "createdAtCairo", "createdAtMs"]
     }
   },
   "firestore": {
@@ -783,6 +819,14 @@
     "/portalReviews/{reviewId}": {
       "schema": { "$ref": "#/entities/PortalReview" },
       "description": "Customer reviews linked to real completed requests; moderated by portal staff and publicly readable when approved."
+    },
+    "/portalThreads/{memberUid}": {
+      "schema": { "$ref": "#/entities/PortalThread" },
+      "description": "Private 1-to-1 internal messaging thread between a /z portal member and authorized portal staff/supervisors."
+    },
+    "/portalThreads/{memberUid}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/PortalMessage" },
+      "description": "Individual messages inside a private /z portal support thread between the member and authorized portal staff."
     }
   }
 }

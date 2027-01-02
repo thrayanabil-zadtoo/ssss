@@ -6,6 +6,7 @@ import {
   Download,
   Loader2,
   LogOut,
+  MessageCircle,
   Moon,
   MoreVertical,
   Phone,
@@ -18,9 +19,11 @@ import {
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { PortalAdminPanel } from './PortalAdminPanel';
+import { PortalChatPanel } from './PortalChatPanel';
 import { PortalExchangeWizard } from './PortalExchangeWizard';
 import { PortalLiveActivityToast } from './PortalLiveActivityToast';
 import { PortalMemberPanel } from './PortalMemberPanel';
+import { PortalProfileModal } from './PortalProfileModal';
 import { getServiceIcon } from './PortalRequestForm';
 import { PortalReviewsSection } from './PortalReviewsSection';
 import { portalAuth } from './portalFirebase';
@@ -33,6 +36,7 @@ import {
   signOutPortal,
   subscribeApprovedPortalReviews,
   subscribeMyPortalRequests,
+  subscribeMyPortalThread,
   subscribePortalAuth,
   subscribePortalPublicFeed,
 } from './portalService';
@@ -46,11 +50,12 @@ import {
   type PortalReviewDoc,
   type PortalServiceDoc,
   type PortalSettingsDoc,
+  type PortalThreadDoc,
   type PortalTransferType,
   type PortalUserDoc,
 } from './types';
 
-type PortalView = 'home' | 'request' | 'my-requests' | 'admin';
+type PortalView = 'home' | 'request' | 'my-requests' | 'messages' | 'admin';
 
 export const VisitorPortalApp: React.FC = () => {
   const [dark, setDark] = useState<boolean>(() => {
@@ -98,6 +103,8 @@ export const VisitorPortalApp: React.FC = () => {
 
   const [myRequests, setMyRequests] = useState<PortalRequestDoc[]>([]);
   const [loadingMyRequests, setLoadingMyRequests] = useState(false);
+  const [myThread, setMyThread] = useState<PortalThreadDoc | null>(null);
+  const [showProfileModal, setShowProfileModal] = useState(false);
 
   const [publicFeed, setPublicFeed] = useState<PortalPublicFeedDoc[]>([]);
   const [approvedReviews, setApprovedReviews] = useState<PortalReviewDoc[]>([]);
@@ -209,6 +216,20 @@ export const VisitorPortalApp: React.FC = () => {
     return () => unsub();
   }, [user?.uid]);
 
+  // Subscribe member's 1-to-1 thread for live unread badge
+  useEffect(() => {
+    if (!user?.uid) {
+      setMyThread(null);
+      return;
+    }
+    const unsub = subscribeMyPortalThread(
+      user.uid,
+      (thread) => setMyThread(thread),
+      (err) => console.warn('Could not subscribe my portal thread:', err)
+    );
+    return () => unsub();
+  }, [user?.uid]);
+
   const handleGoogleSignIn = useCallback(async (): Promise<PortalUserDoc | null> => {
     setAuthBusy(true);
     setAuthError(null);
@@ -246,10 +267,19 @@ export const VisitorPortalApp: React.FC = () => {
   }, []);
 
   const handleSignOut = async () => {
-    await signOutPortal();
-    setUser(null);
-    if (view === 'admin' || view === 'my-requests') {
+    try {
+      await signOutPortal();
+    } finally {
+      setUser(null);
+      setMyRequests([]);
+      setMyThread(null);
+      setShowProfileModal(false);
+      setPreselectedService(undefined);
+      setAuthError(null);
       setView('home');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     }
   };
 
@@ -281,10 +311,13 @@ export const VisitorPortalApp: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const navItems: Array<{ id: PortalView; label: string }> = [
+  const memberUnread = myThread?.unreadByMember ?? 0;
+
+  const navItems: Array<{ id: PortalView; label: string; badge?: number }> = [
     { id: 'home', label: 'الخدمات' },
     { id: 'request', label: 'طلب تحويل' },
     { id: 'my-requests', label: 'طلباتي' },
+    ...(user ? [{ id: 'messages' as PortalView, label: 'الرسائل', badge: memberUnread }] : []),
     ...(showAdminTab ? [{ id: 'admin' as PortalView, label: 'الإدارة' }] : []),
   ];
 
@@ -292,11 +325,11 @@ export const VisitorPortalApp: React.FC = () => {
     <div dir="rtl" className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       {/* Clean 3-zone top navigation bar */}
       <header className="sticky top-0 z-40 bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
             onClick={() => setView('home')}
-            className="text-base sm:text-lg font-bold font-display text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+            className="text-sm sm:text-lg font-bold font-display text-slate-900 whitespace-nowrap truncate max-w-[130px] sm:max-w-none shrink cursor-pointer"
           >
             {settings.portalTitle}
           </button>
@@ -309,13 +342,18 @@ export const VisitorPortalApp: React.FC = () => {
                   key={item.id}
                   type="button"
                   onClick={() => setView(item.id)}
-                  className={`px-3.5 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition cursor-pointer ${
                     active
                       ? 'text-teal-800 dark:text-teal-300 bg-teal-50/80 dark:bg-teal-950/40'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'
                   }`}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  {item.badge && item.badge > 0 ? (
+                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
+                      {item.badge}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
@@ -355,31 +393,32 @@ export const VisitorPortalApp: React.FC = () => {
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               </div>
             ) : user ? (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
-                  onClick={() => setView('my-requests')}
-                  className="hidden sm:inline-flex items-center gap-2 h-9 pl-3 pr-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-800 cursor-pointer"
+                  onClick={() => setShowProfileModal(true)}
+                  title="تعديل الملف الشخصي"
+                  className="inline-flex items-center gap-1.5 sm:gap-2 h-9 pl-2.5 pr-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-teal-500/50 text-xs font-semibold text-slate-800 cursor-pointer transition"
                 >
                   {user.photoURL ? (
                     <img
                       src={user.photoURL}
                       alt={user.displayName}
-                      className="w-6 h-6 rounded-full object-cover"
+                      className="w-6 h-6 rounded-full object-cover shrink-0"
                       referrerPolicy="no-referrer"
                     />
                   ) : (
-                    <span className="w-6 h-6 rounded-full bg-teal-50 text-teal-800 flex items-center justify-center font-bold">
+                    <span className="w-6 h-6 rounded-full bg-teal-50 text-teal-800 flex items-center justify-center font-bold shrink-0">
                       {user.displayName.slice(0, 1)}
                     </span>
                   )}
-                  <span className="max-w-[110px] truncate">{user.displayName}</span>
+                  <span className="max-w-[92px] sm:max-w-[130px] truncate">{user.displayName}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleSignOut}
                   title="تسجيل الخروج"
-                  className="w-9 h-9 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 flex items-center justify-center transition cursor-pointer"
+                  className="w-9 h-9 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 flex items-center justify-center transition cursor-pointer shrink-0"
                 >
                   <LogOut className="w-4 h-4" />
                 </button>
@@ -407,13 +446,22 @@ export const VisitorPortalApp: React.FC = () => {
                 key={item.id}
                 type="button"
                 onClick={() => setView(item.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
                   active
                     ? 'bg-teal-700 text-white'
                     : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                {item.label}
+                <span>{item.label}</span>
+                {item.badge && item.badge > 0 ? (
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-bold font-mono-num ${
+                      active ? 'bg-white text-teal-800' : 'bg-rose-600 text-white'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -668,6 +716,33 @@ export const VisitorPortalApp: React.FC = () => {
             />
           ))}
 
+        {/* ==================== MESSAGES VIEW ==================== */}
+        {view === 'messages' &&
+          (!user ? (
+            <div className="max-w-md mx-auto bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
+              <MessageCircle className="w-8 h-8 text-teal-700 mx-auto" />
+              <h2 className="text-lg font-bold text-slate-900">مراسلة المشرف</h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                سجّل دخولك بحساب Google للتواصل المباشر مع المشرف عبر الرسائل الداخلية.
+              </p>
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                disabled={authBusy}
+                className="w-full h-11 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                {authBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                تسجيل الدخول بحساب Google
+              </button>
+            </div>
+          ) : (
+            <PortalChatPanel
+              mode="member"
+              currentUser={user}
+              memberThread={myThread}
+            />
+          ))}
+
         {/* ==================== ADMIN PANEL VIEW ==================== */}
         {view === 'admin' && user && showAdminTab && (
           <PortalAdminPanel
@@ -729,6 +804,15 @@ export const VisitorPortalApp: React.FC = () => {
         onPauseItem={handlePauseFeedItem}
         onDeleteItem={handleDeleteFeedItem}
       />
+
+      {showProfileModal && user && (
+        <PortalProfileModal
+          user={user}
+          onClose={() => setShowProfileModal(false)}
+          onUpdated={(updated) => setUser(updated)}
+          onOpenMessages={() => setView('messages')}
+        />
+      )}
 
       {showInstallGuide && (
         <div

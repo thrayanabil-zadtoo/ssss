@@ -258,12 +258,38 @@ export interface PortalUserDoc {
   displayName: string;
   photoURL: string;
   phone: string;
+  preferredAccount?: string;
+  profileUpdatedAtCairo?: string;
   role: PortalRole;
   isActive: boolean;
   permissions: PortalPermission[];
   createdAtCairo: string;
   lastLoginCairo: string;
   updatedAtMs: number;
+}
+
+export interface PortalThreadDoc {
+  memberUid: string;
+  memberName: string;
+  memberEmail: string;
+  lastMessageText: string;
+  lastSenderRole: 'member' | 'staff';
+  lastMessageAtCairo: string;
+  lastMessageAtMs: number;
+  unreadByStaff: number;
+  unreadByMember: number;
+  updatedAtMs: number;
+}
+
+export interface PortalMessageDoc {
+  id: string;
+  memberUid: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: 'member' | 'staff';
+  text: string;
+  createdAtCairo: string;
+  createdAtMs: number;
 }
 
 export interface PortalServiceDoc {

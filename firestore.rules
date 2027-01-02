@@ -1507,7 +1507,8 @@ service cloud.firestore {
         ])
         && d.keys().hasOnly([
           'uid', 'email', 'displayName', 'photoURL', 'phone',
-          'role', 'isActive', 'permissions', 'createdAtCairo', 'lastLoginCairo', 'updatedAtMs'
+          'role', 'isActive', 'permissions', 'createdAtCairo', 'lastLoginCairo', 'updatedAtMs',
+          'preferredAccount', 'profileUpdatedAtCairo'
         ])
         && d.uid == uid
         && d.email is string && d.email.size() <= 160
@@ -1519,7 +1520,9 @@ service cloud.firestore {
         && isValidPortalPermList(d.permissions)
         && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
         && d.lastLoginCairo is string && d.lastLoginCairo.size() >= 1 && d.lastLoginCairo.size() <= 32
-        && d.updatedAtMs is int && d.updatedAtMs >= 0;
+        && d.updatedAtMs is int && d.updatedAtMs >= 0
+        && (!('preferredAccount' in d) || (d.preferredAccount is string && d.preferredAccount.size() <= 200))
+        && (!('profileUpdatedAtCairo' in d) || (d.profileUpdatedAtCairo is string && d.profileUpdatedAtCairo.size() <= 32));
     }
 
     function isValidPortalSettings(d) {
@@ -1674,7 +1677,7 @@ service cloud.firestore {
         && (!('netAmount' in d) || ((d.netAmount is int || d.netAmount is float) && d.netAmount >= 0 && d.netAmount <= 100000000))
         && (!('targetPartyName' in d) || (d.targetPartyName is string && d.targetPartyName.size() <= 120))
         && (!('targetAccounts' in d) || (d.targetAccounts is list && d.targetAccounts.size() <= 10 && (d.targetAccounts.size() == 0 || isValidPortalReceiverAccount(d.targetAccounts[0]))))
-        && (!('proofImageData' in d) || (d.proofImageData is string && d.proofImageData.size() <= 600000 && (d.proofImageData == '' || d.proofImageData.matches('^data:image/(jpeg|jpg|png|webp);base64,.*'))))
+        && (!('proofImageData' in d) || (d.proofImageData is string && (d.proofImageData.size() == 0 || (d.proofImageData.size() <= 600000 && d.proofImageData.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))))
         && (!('proofUploadedAtCairo' in d) || (d.proofUploadedAtCairo is string && d.proofUploadedAtCairo.size() <= 32))
         && (!('fromBankCurrency' in d) || isValidPortalBankCurrency(d.fromBankCurrency))
         && (!('fromBankName' in d) || (d.fromBankName is string && d.fromBankName.size() <= 120))
@@ -1715,7 +1718,7 @@ service cloud.firestore {
             && uid == request.auth.uid
             && incoming().role == 'admin'
             && incoming().isActive == true
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoURL', 'role', 'isActive', 'permissions', 'lastLoginCairo', 'updatedAtMs'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'preferredAccount', 'profileUpdatedAtCairo', 'photoURL', 'role', 'isActive', 'permissions', 'lastLoginCairo', 'updatedAtMs'])
           )
           || (
             uid == request.auth.uid
@@ -1723,7 +1726,7 @@ service cloud.firestore {
             && incoming().role == existing().role
             && incoming().isActive == existing().isActive
             && incoming().permissions == existing().permissions
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoURL', 'lastLoginCairo', 'updatedAtMs'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'preferredAccount', 'profileUpdatedAtCairo', 'photoURL', 'lastLoginCairo', 'updatedAtMs'])
           )
           || (
             isPortalAdmin()
@@ -1942,6 +1945,99 @@ service cloud.firestore {
           || hasPortalPerm('portal.requests.delete')
           || (isSignedIn() && existing().ownerUid == request.auth.uid)
         );
+    }
+
+    function isValidPortalThread(d, memberUid) {
+      return d.keys().hasAll([
+          'memberUid', 'memberName', 'memberEmail',
+          'lastMessageText', 'lastSenderRole', 'lastMessageAtCairo', 'lastMessageAtMs',
+          'unreadByStaff', 'unreadByMember', 'updatedAtMs'
+        ])
+        && d.keys().hasOnly([
+          'memberUid', 'memberName', 'memberEmail',
+          'lastMessageText', 'lastSenderRole', 'lastMessageAtCairo', 'lastMessageAtMs',
+          'unreadByStaff', 'unreadByMember', 'updatedAtMs'
+        ])
+        && d.memberUid == memberUid
+        && d.memberName is string && d.memberName.size() >= 1 && d.memberName.size() <= 120
+        && d.memberEmail is string && d.memberEmail.size() <= 160
+        && d.lastMessageText is string && d.lastMessageText.size() <= 300
+        && d.lastSenderRole in ['member', 'staff']
+        && d.lastMessageAtCairo is string && d.lastMessageAtCairo.size() <= 32
+        && d.lastMessageAtMs is int && d.lastMessageAtMs >= 0
+        && d.unreadByStaff is int && d.unreadByStaff >= 0 && d.unreadByStaff <= 100000
+        && d.unreadByMember is int && d.unreadByMember >= 0 && d.unreadByMember <= 100000
+        && d.updatedAtMs is int && d.updatedAtMs >= 0;
+    }
+
+    function isValidPortalMessage(d, memberUid, messageId) {
+      return d.keys().hasAll([
+          'id', 'memberUid', 'senderUid', 'senderName', 'senderRole',
+          'text', 'createdAtCairo', 'createdAtMs'
+        ])
+        && d.keys().hasOnly([
+          'id', 'memberUid', 'senderUid', 'senderName', 'senderRole',
+          'text', 'createdAtCairo', 'createdAtMs'
+        ])
+        && d.id == messageId
+        && d.memberUid == memberUid
+        && d.senderUid is string && isValidId(d.senderUid)
+        && d.senderName is string && d.senderName.size() >= 1 && d.senderName.size() <= 120
+        && d.senderRole in ['member', 'staff']
+        && d.text is string && d.text.size() >= 1 && d.text.size() <= 2000
+        && d.createdAtCairo is string && d.createdAtCairo.size() >= 1 && d.createdAtCairo.size() <= 32
+        && d.createdAtMs is int && d.createdAtMs >= 0;
+    }
+
+    function isPortalStaffMessenger() {
+      return isPortalAdmin() || hasAnyPortalPerm(['portal.requests.view', 'portal.requests.reply', 'portal.requests.manage_status']);
+    }
+
+    // Isolated 1-to-1 internal messaging threads between /z portal members and supervisors/admins
+    match /portalThreads/{memberUid} {
+      allow get: if isValidId(memberUid) && isSignedIn() && (
+        memberUid == request.auth.uid
+        || isPortalStaffMessenger()
+      );
+      allow list: if isPortalStaffMessenger();
+      allow create: if isValidId(memberUid)
+        && isValidPortalThread(incoming(), memberUid)
+        && (
+          (isPortalActive() && memberUid == request.auth.uid)
+          || isPortalStaffMessenger()
+        );
+      allow update: if isValidId(memberUid)
+        && isValidPortalThread(incoming(), memberUid)
+        && incoming().memberUid == existing().memberUid
+        && (
+          (
+            isPortalActive()
+            && memberUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberName', 'memberEmail', 'lastMessageText', 'lastSenderRole', 'lastMessageAtCairo', 'lastMessageAtMs', 'unreadByStaff', 'unreadByMember', 'updatedAtMs'])
+          )
+          || (
+            isPortalStaffMessenger()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberName', 'memberEmail', 'lastMessageText', 'lastSenderRole', 'lastMessageAtCairo', 'lastMessageAtMs', 'unreadByStaff', 'unreadByMember', 'updatedAtMs'])
+          )
+        );
+      allow delete: if isValidId(memberUid) && isPortalAdmin();
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(memberUid) && isSignedIn() && (
+          memberUid == request.auth.uid
+          || isPortalStaffMessenger()
+        );
+        allow create: if isValidId(memberUid)
+          && isValidId(messageId)
+          && isValidPortalMessage(incoming(), memberUid, messageId)
+          && incoming().senderUid == request.auth.uid
+          && (
+            (isPortalActive() && memberUid == request.auth.uid && incoming().senderRole == 'member')
+            || (isPortalStaffMessenger() && incoming().senderRole == 'staff')
+          );
+        allow update: if false;
+        allow delete: if isValidId(memberUid) && isValidId(messageId) && isPortalAdmin();
+      }
     }
   }
 }
