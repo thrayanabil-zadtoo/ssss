@@ -8,6 +8,8 @@ import {
   EyeOff,
   Loader2,
   MessageSquareQuote,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   Save,
@@ -26,34 +28,43 @@ import { PortalWalletsManager } from './PortalWalletsManager';
 import {
   createAdminPortalReview,
   deletePortalRequest,
+  deletePortalPublicFeed,
   deletePortalReview,
   deletePortalService,
   fetchAllPortalUsers,
   savePortalService,
   savePortalSettings,
   seedDefaultPortalServices,
+  setPortalPublicFeedPaused,
   setPortalReviewApproved,
+  subscribeAllPortalPublicFeed,
   subscribeAllPortalRequests,
   subscribeAllPortalReviews,
   updatePortalRequestStaff,
   updatePortalUserAdmin,
 } from './portalService';
 import {
+  BANK_PALESTINE_COMMISSION_PERCENT,
   DEFAULT_COMMISSION_PERCENT,
   DEFAULT_DISCLAIMER_TEXT,
   DEFAULT_MIN_AMOUNT_EGP,
   DEFAULT_MIN_COMMISSION_EGP,
   PORTAL_BOOT_ADMIN_EMAIL,
+  PORTAL_BOP_METHOD_LABELS,
   PORTAL_DIRECTION_LABELS,
   PORTAL_PERMISSION_META,
   PORTAL_PERMISSIONS,
   PORTAL_ROLE_LABELS,
   PORTAL_STATUS_META,
   PORTAL_TRANSFER_TYPE_LABELS,
+  WALLET_TO_INSTAPAY_COMMISSION_PERCENT,
+  WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP,
+  WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP,
   formatReceiverAccountsText,
   getRequestReceivers,
   hasPortalPermission,
   type PortalPermission,
+  type PortalPublicFeedDoc,
   type PortalRequestDirection,
   type PortalRequestDoc,
   type PortalRequestStatus,
@@ -95,6 +106,8 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
   const canManageUsers = hasPortalPermission(currentUser, 'portal.users.manage');
   const canManageSettings = hasPortalPermission(currentUser, 'portal.settings.manage');
   const canModerateReviews =
+    currentUser.role === 'admin' || canManageStatus || canManageSettings;
+  const canManageFeed =
     currentUser.role === 'admin' || canManageStatus || canManageSettings;
 
   const availableTabs = useMemo<Array<{ id: AdminTab; label: string; icon: React.ElementType }>>(() => {
@@ -179,6 +192,12 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
   const [newReviewApproved, setNewReviewApproved] = useState(true);
   const [savingNewReview, setSavingNewReview] = useState(false);
 
+  // Side-toast feed moderation state
+  const [feedItems, setFeedItems] = useState<PortalPublicFeedDoc[]>([]);
+  const [loadingFeed, setLoadingFeed] = useState(false);
+  const [feedBusyId, setFeedBusyId] = useState<string | null>(null);
+  const [confirmDeleteFeedId, setConfirmDeleteFeedId] = useState<string | null>(null);
+
   useEffect(() => {
     setSettingsDraft(settings);
   }, [settings]);
@@ -223,6 +242,57 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
     );
     return () => unsub();
   }, [canModerateReviews]);
+
+  // Subscribe all side-toast feed items (including paused) for moderation
+  useEffect(() => {
+    if (!canManageFeed) return;
+    setLoadingFeed(true);
+    const unsub = subscribeAllPortalPublicFeed(
+      (list) => {
+        setFeedItems(list);
+        setLoadingFeed(false);
+      },
+      (err) => {
+        console.warn('Failed to subscribe portalPublicFeed:', err);
+        setLoadingFeed(false);
+      }
+    );
+    return () => unsub();
+  }, [canManageFeed]);
+
+  const handleToggleFeedPaused = async (item: PortalPublicFeedDoc) => {
+    if (!canManageFeed) return;
+    setFeedBusyId(item.id);
+    setNotice(null);
+    try {
+      await setPortalPublicFeedPaused(item.id, !item.isPaused);
+      setNotice({
+        type: 'ok',
+        text: item.isPaused
+          ? 'تم إعادة إظهار الإشعار للزوار.'
+          : 'تم تعليق الإشعار وإخفاؤه مؤقتاً عن الزوار.',
+      });
+    } catch {
+      setNotice({ type: 'err', text: 'تعذر تحديث حالة الإشعار الجانبي.' });
+    } finally {
+      setFeedBusyId(null);
+    }
+  };
+
+  const handleDeleteFeed = async (feedId: string) => {
+    if (!canManageFeed) return;
+    setFeedBusyId(feedId);
+    setNotice(null);
+    try {
+      await deletePortalPublicFeed(feedId);
+      setConfirmDeleteFeedId(null);
+      setNotice({ type: 'ok', text: 'تم حذف الإشعار الجانبي نهائياً.' });
+    } catch {
+      setNotice({ type: 'err', text: 'تعذر حذف الإشعار الجانبي.' });
+    } finally {
+      setFeedBusyId(null);
+    }
+  };
 
   const loadUsers = async () => {
     if (!canViewUsers && !canManageUsers) return;
@@ -545,6 +615,31 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
         showLiveFeedToasts: settingsDraft.showLiveFeedToasts !== false,
         liveFeedIntervalSec: Math.max(15, Math.min(600, Math.round(Number(settingsDraft.liveFeedIntervalSec ?? 45) || 45))),
         liveFeedSoundEnabled: settingsDraft.liveFeedSoundEnabled !== false,
+        adibIban: (settingsDraft.adibIban ?? '').trim(),
+        adibBeneficiaryName: (settingsDraft.adibBeneficiaryName ?? '').trim(),
+        bopAccountIls: (settingsDraft.bopAccountIls ?? '').trim(),
+        bopAccountUsd: (settingsDraft.bopAccountUsd ?? '').trim(),
+        bopPhone: (settingsDraft.bopPhone ?? '').trim(),
+        bopBeneficiaryName: (settingsDraft.bopBeneficiaryName ?? '').trim(),
+        bankPalestineCommissionPercent: Math.max(
+          0,
+          Math.min(50, Number(settingsDraft.bankPalestineCommissionPercent ?? BANK_PALESTINE_COMMISSION_PERCENT) || 0)
+        ),
+        walletToInstapayCommissionPercent: Math.max(
+          0,
+          Math.min(50, Number(settingsDraft.walletToInstapayCommissionPercent ?? WALLET_TO_INSTAPAY_COMMISSION_PERCENT) || 0)
+        ),
+        walletToInstapayMinAmountEgp: Math.max(
+          0,
+          Math.min(1000000, Number(settingsDraft.walletToInstapayMinAmountEgp ?? WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP) || 0)
+        ),
+        walletToInstapayMinCommissionEgp: Math.max(
+          0,
+          Math.min(100000, Number(settingsDraft.walletToInstapayMinCommissionEgp ?? WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP) || 0)
+        ),
+        useLiveFxRates: settingsDraft.useLiveFxRates !== false,
+        usdToEgpRate: Math.max(0, Math.min(10000, Number(settingsDraft.usdToEgpRate ?? 0) || 0)),
+        ilsToEgpRate: Math.max(0, Math.min(10000, Number(settingsDraft.ilsToEgpRate ?? 0) || 0)),
       });
       onSettingsUpdated(saved);
       setNotice({ type: 'ok', text: 'تم حفظ إعدادات البوابة بنجاح.' });
@@ -1084,9 +1179,10 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
 
       {/* ==================== SETTINGS TAB ==================== */}
       {activeTab === 'settings' && (
+        <div className="space-y-6 max-w-2xl">
         <form
           onSubmit={handleSaveSettings}
-          className="max-w-2xl bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4"
+          className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4"
         >
           <div className="flex items-center justify-between p-3.5 rounded-lg bg-slate-50 border border-slate-200">
             <div>
@@ -1240,6 +1336,250 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
             </div>
           </div>
 
+          <div className="pt-4 border-t border-slate-100 space-y-4">
+            <div>
+              <h4 className="text-sm font-bold text-slate-900">
+                إعدادات البنوك (أبوظبي الإسلامي / بنك فلسطين) والعمولات الثابتة وأسعار الصرف
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                تظهر بيانات بنك أبوظبي الإسلامي (IBAN) عند اختيار الجنيه المصري، وبيانات بنك فلسطين (حساب شيكل / دولار أو رقم هاتف) عند اختيار الشيكل أو الدولار.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+              <div className="sm:col-span-2 text-xs font-bold text-slate-800">
+                بنك أبوظبي الإسلامي (ADIB) — جنيه مصري (EGP)
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  رقم الآيبان (IBAN)
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  dir="ltr"
+                  placeholder="EG..."
+                  value={settingsDraft.adibIban ?? ''}
+                  onChange={(e) => setSettingsDraft((d) => ({ ...d, adibIban: e.target.value }))}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono-num text-left"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  اسم المستفيد (اختياري)
+                </label>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={settingsDraft.adibBeneficiaryName ?? ''}
+                  onChange={(e) => setSettingsDraft((d) => ({ ...d, adibBeneficiaryName: e.target.value }))}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+              <div className="sm:col-span-2 text-xs font-bold text-slate-800">
+                بنك فلسطين — شيكل (ILS) أو دولار (USD)
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  رقم الحساب بالشيكل (ILS)
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  dir="ltr"
+                  value={settingsDraft.bopAccountIls ?? ''}
+                  onChange={(e) => setSettingsDraft((d) => ({ ...d, bopAccountIls: e.target.value }))}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono-num text-left"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  رقم الحساب بالدولار (USD)
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  dir="ltr"
+                  value={settingsDraft.bopAccountUsd ?? ''}
+                  onChange={(e) => setSettingsDraft((d) => ({ ...d, bopAccountUsd: e.target.value }))}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono-num text-left"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  رقم هاتف التحويل لبنك فلسطين
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  dir="ltr"
+                  placeholder="059..."
+                  value={settingsDraft.bopPhone ?? ''}
+                  onChange={(e) => setSettingsDraft((d) => ({ ...d, bopPhone: e.target.value }))}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono-num text-left"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  اسم المستفيد (اختياري)
+                </label>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={settingsDraft.bopBeneficiaryName ?? ''}
+                  onChange={(e) => setSettingsDraft((d) => ({ ...d, bopBeneficiaryName: e.target.value }))}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  عمولة بنك فلسطين (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={50}
+                  value={settingsDraft.bankPalestineCommissionPercent ?? BANK_PALESTINE_COMMISSION_PERCENT}
+                  onChange={(e) =>
+                    setSettingsDraft((d) => ({
+                      ...d,
+                      bankPalestineCommissionPercent: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  ثابتة في الاتجاهين (تُخصم بعملة الإرسال).
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  محافظ ← إنستا باي (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={50}
+                  value={settingsDraft.walletToInstapayCommissionPercent ?? WALLET_TO_INSTAPAY_COMMISSION_PERCENT}
+                  onChange={(e) =>
+                    setSettingsDraft((d) => ({
+                      ...d,
+                      walletToInstapayCommissionPercent: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  الحد الأدنى محافظ ← إنستا باي (ج.م)
+                </label>
+                <input
+                  type="number"
+                  step="1"
+                  min={0}
+                  max={1000000}
+                  value={settingsDraft.walletToInstapayMinAmountEgp ?? WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP}
+                  onChange={(e) =>
+                    setSettingsDraft((d) => ({
+                      ...d,
+                      walletToInstapayMinAmountEgp: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  أقل عمولة محافظ ← إنستا باي (ج.م)
+                </label>
+                <input
+                  type="number"
+                  step="1"
+                  min={0}
+                  max={100000}
+                  value={settingsDraft.walletToInstapayMinCommissionEgp ?? WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP}
+                  onChange={(e) =>
+                    setSettingsDraft((d) => ({
+                      ...d,
+                      walletToInstapayMinCommissionEgp: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono-num"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end bg-teal-50/40 border border-teal-200/70 rounded-lg p-3.5">
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer pb-2">
+                <input
+                  type="checkbox"
+                  checked={settingsDraft.useLiveFxRates !== false}
+                  onChange={(e) =>
+                    setSettingsDraft((d) => ({
+                      ...d,
+                      useLiveFxRates: e.target.checked,
+                    }))
+                  }
+                  className="w-4 h-4 accent-teal-700"
+                />
+                استخدام سعر الصرف الفوري المباشر
+              </label>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  تثبيت سعر الدولار (EGP) — اختياري
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  max={10000}
+                  value={settingsDraft.usdToEgpRate ?? 0}
+                  onChange={(e) =>
+                    setSettingsDraft((d) => ({
+                      ...d,
+                      usdToEgpRate: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono-num"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  اتركه 0 لاستخدام السعر المباشر تلقائياً.
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  تثبيت سعر الشيكل (EGP) — اختياري
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  max={10000}
+                  value={settingsDraft.ilsToEgpRate ?? 0}
+                  onChange={(e) =>
+                    setSettingsDraft((d) => ({
+                      ...d,
+                      ilsToEgpRate: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono-num"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  اتركه 0 لاستخدام السعر المباشر تلقائياً.
+                </p>
+              </div>
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
               نص التنويه وإخلاء المسؤولية
@@ -1331,6 +1671,124 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
             </button>
           </div>
         </form>
+
+        {/* Side-toast feed moderation card */}
+        <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h4 className="text-sm font-bold text-slate-900">
+                إدارة الإشعارات الجانبية الظاهرة ({feedItems.length})
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                يمكنك تعليق أي إشعار مؤقتاً لإخفائه عن الزوار، أو إعادة تفعيله، أو حذفه نهائياً.
+              </p>
+            </div>
+            {loadingFeed && <Loader2 className="w-4 h-4 animate-spin text-teal-700" />}
+          </div>
+
+          {!loadingFeed && feedItems.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-8 text-center text-xs text-slate-500">
+              لا توجد إشعارات جانبية مسجلة حالياً.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {feedItems.map((item) => {
+                const isBusy = feedBusyId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-lg border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      item.isPaused
+                        ? 'border-amber-200 bg-amber-50/40'
+                        : 'border-slate-200 bg-slate-50/60'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono-num font-bold text-slate-900" dir="ltr">
+                          {item.maskedNumber}
+                        </span>
+                        <span className="font-mono-num font-semibold text-teal-800">
+                          {item.amountValue.toLocaleString('en-US')} {item.currency}
+                        </span>
+                        <span
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                            item.isPaused
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          {item.isPaused ? 'معلّق' : 'ظاهر للزوار'}
+                        </span>
+                      </div>
+                      <div className="text-slate-600">
+                        من <strong className="text-slate-800">{item.fromServiceName}</strong> إلى{' '}
+                        <strong className="text-slate-800">{item.toServiceName}</strong>
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-mono-num">
+                        {item.completedAtCairo}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleToggleFeedPaused(item)}
+                        className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                          item.isPaused
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                            : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        }`}
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : item.isPaused ? (
+                          <Play className="w-3.5 h-3.5" />
+                        ) : (
+                          <Pause className="w-3.5 h-3.5" />
+                        )}
+                        {item.isPaused ? 'تفعيل' : 'تعليق'}
+                      </button>
+
+                      {confirmDeleteFeedId === item.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteFeed(item.id)}
+                            className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            تأكيد
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteFeedId(null)}
+                            className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-100 cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setConfirmDeleteFeedId(item.id)}
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          حذف
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        </div>
       )}
 
       {/* ==================== REQUEST EDITOR MODAL ==================== */}
@@ -1371,7 +1829,8 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
                 <div className="flex flex-wrap justify-between gap-2 text-teal-800 dark:text-teal-300 font-medium">
                   <span>
                     العمولة ({selectedReq.feePercent ?? 0}%):{' '}
-                    <span className="font-mono-num">{selectedReq.feeAmount?.toLocaleString('en-US')}</span>
+                    <span className="font-mono-num">{selectedReq.feeAmount?.toLocaleString('en-US')}</span>{' '}
+                    {selectedReq.currency}
                   </span>
                   <span>
                     صافي المستحق للزائر:{' '}
@@ -1381,16 +1840,82 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
                   </span>
                 </div>
               )}
-              <div>
-                المُحوّل منه: <span className="font-mono-num text-slate-900 break-all">{selectedReq.accountOrWallet}</span>
-                {selectedReq.partyName ? ` — باسم: ${selectedReq.partyName}` : ''}
+              {selectedReq.targetCurrency &&
+                selectedReq.targetCurrency !== selectedReq.currency &&
+                typeof selectedReq.convertedNetAmount === 'number' &&
+                selectedReq.convertedNetAmount > 0 && (
+                  <div className="flex flex-wrap justify-between gap-2 rounded-md border border-teal-200 bg-teal-50/70 px-2.5 py-2 text-teal-900">
+                    <span>
+                      صافي التسليم بعد الصرف:{' '}
+                      <strong className="font-mono-num">
+                        {selectedReq.convertedNetAmount.toLocaleString('en-US')} {selectedReq.targetCurrency}
+                      </strong>
+                    </span>
+                    {typeof selectedReq.exchangeRate === 'number' && selectedReq.exchangeRate > 0 && (
+                      <span className="text-[11px] text-slate-700">
+                        سعر الصرف:{' '}
+                        <span className="font-mono-num font-semibold">
+                          1 {selectedReq.targetCurrency === 'EGP' ? selectedReq.currency : selectedReq.targetCurrency} ≈{' '}
+                          {selectedReq.exchangeRate.toLocaleString('en-US', { maximumFractionDigits: 4 })} EGP
+                        </span>
+                        {selectedReq.exchangeRateSource === 'manual'
+                          ? ' (يدوي من الإدارة)'
+                          : selectedReq.exchangeRateSource === 'live'
+                            ? ' (مباشر فوري)'
+                            : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-2">
+                <div className="min-w-0">
+                  {(selectedReq.fromBankName || selectedReq.fromBankCurrency || selectedReq.fromBankMethod) && (
+                    <div className="text-[11px] font-semibold text-teal-800 mb-0.5">
+                      {selectedReq.fromBankName || 'بنك'}
+                      {selectedReq.fromBankCurrency ? ` (${selectedReq.fromBankCurrency})` : ''}
+                      {selectedReq.fromBankMethod ? ` — ${PORTAL_BOP_METHOD_LABELS[selectedReq.fromBankMethod]}` : ''}
+                    </div>
+                  )}
+                  <span className="text-slate-600">المُحوّل منه: </span>
+                  <span className="font-mono-num font-semibold text-slate-900 break-all">
+                    {selectedReq.accountOrWallet}
+                  </span>
+                  {selectedReq.partyName ? (
+                    <span className="text-slate-600"> — باسم: {selectedReq.partyName}</span>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const srcKey = `adm-src-${selectedReq.id}`;
+                    navigator.clipboard?.writeText(selectedReq.accountOrWallet).catch(() => {});
+                    setCopiedAdminKey(srcKey);
+                    setTimeout(() => setCopiedAdminKey((k) => (k === srcKey ? null : k)), 1500);
+                  }}
+                  className="px-2 py-1 rounded border border-slate-200 hover:bg-slate-100 text-[11px] font-medium text-slate-700 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {copiedAdminKey === `adm-src-${selectedReq.id}` ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-600" />
+                      تم النسخ
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      نسخ
+                    </>
+                  )}
+                </button>
               </div>
               {selectedReq.direction === 'exchange' && selectedReq.targetServiceType && (() => {
                 const recvList = getRequestReceivers(selectedReq);
+                const receiveCurrency = selectedReq.targetCurrency || selectedReq.currency;
                 return (
                   <div className="space-y-1.5 pt-1">
                     <div className="font-semibold text-slate-800">
-                      المُستقبَل عليه ({PORTAL_TRANSFER_TYPE_LABELS[selectedReq.targetServiceType]})
+                      المُستقبَل عليه ({selectedReq.toBankName || PORTAL_TRANSFER_TYPE_LABELS[selectedReq.targetServiceType]}
+                      {selectedReq.toBankCurrency ? ` — ${selectedReq.toBankCurrency}` : ''}
+                      {selectedReq.toBankMethod ? ` — ${PORTAL_BOP_METHOD_LABELS[selectedReq.toBankMethod]}` : ''})
                       {recvList.length > 1 ? ` — ${recvList.length} أرقام` : ''}
                     </div>
                     <div className="space-y-1.5">
@@ -1410,7 +1935,7 @@ export const PortalAdminPanel: React.FC<PortalAdminPanelProps> = ({
                                 {rec.partyName && <span>باسم: {rec.partyName}</span>}
                                 {typeof rec.amount === 'number' && rec.amount > 0 && (
                                   <span className="font-mono-num font-bold text-teal-800 dark:text-teal-300">
-                                    {rec.amount.toLocaleString('en-US')} {selectedReq.currency}
+                                    {rec.amount.toLocaleString('en-US')} {receiveCurrency}
                                   </span>
                                 )}
                               </div>

@@ -8,31 +8,49 @@ import {
   Clock,
   Copy,
   ImagePlus,
+  Landmark,
   Loader2,
   Plus,
+  RefreshCw,
   ShieldAlert,
   Trash2,
   Upload,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getServiceIcon } from './PortalRequestForm';
 import {
   compressReceiptImage,
   createPortalRequest,
+  fetchLiveFxRates,
   uploadPortalRequestProof,
+  type LiveFxRates,
 } from './portalService';
 import {
+  BANK_PALESTINE_COMMISSION_PERCENT,
   DEFAULT_COMMISSION_PERCENT,
   DEFAULT_DISCLAIMER_TEXT,
+  DEFAULT_ILS_TO_EGP_RATE,
   DEFAULT_MIN_AMOUNT_EGP,
   DEFAULT_MIN_COMMISSION_EGP,
+  DEFAULT_USD_TO_EGP_RATE,
   MAX_RECEIVER_ACCOUNTS,
+  PORTAL_BANK_CURRENCIES,
+  PORTAL_BANK_CURRENCY_LABELS,
+  PORTAL_BOP_METHOD_LABELS,
   PORTAL_CURRENCIES,
   PORTAL_CURRENCY_LABELS,
   PORTAL_TRANSFER_TYPE_LABELS,
+  WALLET_TO_INSTAPAY_COMMISSION_PERCENT,
+  WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP,
+  WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP,
+  getBankCrossCurrencyMode,
+  getBankNameForCurrency,
   getRequestReceivers,
   getServiceAvailableLimit,
   isWalletPairAllowed,
+  isWalletToInstapayPair,
+  type PortalBankCurrency,
+  type PortalBopMethod,
   type PortalCurrency,
   type PortalReceiverAccount,
   type PortalRequestDoc,
@@ -107,8 +125,35 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
   // Step 1 state
   const [fromType, setFromType] = useState<PortalTransferType>(initialPair.from);
   const [toType, setToType] = useState<PortalTransferType>(initialPair.to);
+  const [fromBankCurrency, setFromBankCurrency] = useState<PortalBankCurrency>('EGP');
+  const [fromBankMethod, setFromBankMethod] = useState<PortalBopMethod>('account');
+  const [toBankCurrency, setToBankCurrency] = useState<PortalBankCurrency>('USD');
+  const [toBankMethod, setToBankMethod] = useState<PortalBopMethod>('account');
   const [amountInput, setAmountInput] = useState('');
   const [currency, setCurrency] = useState<PortalCurrency>('EGP');
+
+  // Live FX state
+  const [fxRates, setFxRates] = useState<LiveFxRates>({
+    usdToEgp: DEFAULT_USD_TO_EGP_RATE,
+    ilsToEgp: DEFAULT_ILS_TO_EGP_RATE,
+    updatedAtMs: 0,
+    isLive: false,
+  });
+  const [loadingFx, setLoadingFx] = useState(false);
+
+  const loadFxRates = useCallback(async (force = false) => {
+    setLoadingFx(true);
+    try {
+      const data = await fetchLiveFxRates(force);
+      setFxRates(data);
+    } finally {
+      setLoadingFx(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadFxRates(false);
+  }, [loadFxRates]);
 
   // Step 2 state
   const [senderAccount, setSenderAccount] = useState('');
@@ -169,9 +214,11 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
   );
 
   const allowedTargetServices = useMemo(() => {
-    return enabledServices.filter(
-      (svc) => svc.shortCode !== fromType && isWalletPairAllowed(fromService, svc.shortCode)
-    );
+    return enabledServices.filter((svc) => {
+      // Allow cross-currency bank-to-bank (ADIB EGP <-> Bank of Palestine ILS/USD)
+      if (fromType === 'bank_account' && svc.shortCode === 'bank_account') return true;
+      return svc.shortCode !== fromType && isWalletPairAllowed(fromService, svc.shortCode);
+    });
   }, [enabledServices, fromService, fromType]);
 
   // Keep toType valid whenever admin routing rules or fromType change
@@ -182,11 +229,112 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
     }
   }, [allowedTargetServices, toType]);
 
+  const isBankToBank = fromType === 'bank_account' && toType === 'bank_account';
+  const crossMode = useMemo(
+    () =>
+      getBankCrossCurrencyMode(
+        fromType,
+        fromType === 'bank_account' ? fromBankCurrency : '',
+        toType,
+        toType === 'bank_account' ? toBankCurrency : ''
+      ),
+    [fromType, fromBankCurrency, toType, toBankCurrency]
+  );
+
+  const isWalletToInstapay = useMemo(
+    () => isWalletToInstapayPair(fromType, toType),
+    [fromType, toType]
+  );
+
+  // Auto-sync locked currency when bank cross-currency or wallet->instapay is active
+  useEffect(() => {
+    if (crossMode === 'egp_to_bop' && currency !== 'EGP') {
+      setCurrency('EGP');
+    } else if (crossMode === 'bop_to_egp' && currency !== fromBankCurrency) {
+      setCurrency(fromBankCurrency);
+    } else if (isWalletToInstapay && currency !== 'EGP') {
+      setCurrency('EGP');
+    } else if (fromType === 'bank_account' && toType === 'bank_account' && fromBankCurrency === toBankCurrency) {
+      setToBankCurrency(fromBankCurrency === 'EGP' ? 'USD' : 'EGP');
+    } else if (fromType === 'bank_account' && crossMode === 'none' && currency !== fromBankCurrency) {
+      setCurrency(fromBankCurrency);
+    }
+  }, [crossMode, fromBankCurrency, toBankCurrency, fromType, toType, isWalletToInstapay, currency]);
+
+  const effectiveSendCurrency: PortalCurrency =
+    crossMode === 'egp_to_bop'
+      ? 'EGP'
+      : crossMode === 'bop_to_egp'
+      ? fromBankCurrency
+      : isWalletToInstapay
+      ? 'EGP'
+      : currency;
+
+  const effectiveReceiveCurrency: PortalCurrency =
+    crossMode === 'egp_to_bop'
+      ? toBankCurrency
+      : crossMode === 'bop_to_egp'
+      ? 'EGP'
+      : effectiveSendCurrency;
+
+  const bopFeePercent = useMemo(() => {
+    const val = settings.bankPalestineCommissionPercent;
+    return typeof val === 'number' && Number.isFinite(val) && val >= 0
+      ? val
+      : BANK_PALESTINE_COMMISSION_PERCENT;
+  }, [settings.bankPalestineCommissionPercent]);
+
+  const w2iFeePercent = useMemo(() => {
+    const val = settings.walletToInstapayCommissionPercent;
+    return typeof val === 'number' && Number.isFinite(val) && val >= 0
+      ? val
+      : WALLET_TO_INSTAPAY_COMMISSION_PERCENT;
+  }, [settings.walletToInstapayCommissionPercent]);
+
+  const w2iMinAmountEgp = useMemo(() => {
+    const val = settings.walletToInstapayMinAmountEgp;
+    return typeof val === 'number' && Number.isFinite(val) && val > 0
+      ? val
+      : WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP;
+  }, [settings.walletToInstapayMinAmountEgp]);
+
+  const w2iMinCommissionEgp = useMemo(() => {
+    const val = settings.walletToInstapayMinCommissionEgp;
+    return typeof val === 'number' && Number.isFinite(val) && val >= 0
+      ? val
+      : WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP;
+  }, [settings.walletToInstapayMinCommissionEgp]);
+
+  // Active FX rate for cross-currency BOP transfers (how many EGP per 1 USD or 1 ILS)
+  const fxPairForeignCur: 'USD' | 'ILS' | null =
+    crossMode === 'egp_to_bop'
+      ? (toBankCurrency === 'ILS' ? 'ILS' : 'USD')
+      : crossMode === 'bop_to_egp'
+      ? (fromBankCurrency === 'ILS' ? 'ILS' : 'USD')
+      : null;
+
+  const activeFxInfo = useMemo(() => {
+    if (!fxPairForeignCur) return { egpPerUnit: 1, sourceLabel: '' };
+    const manualRate =
+      fxPairForeignCur === 'USD' ? Number(settings.usdToEgpRate || 0) : Number(settings.ilsToEgpRate || 0);
+    if (manualRate > 0) {
+      return { egpPerUnit: manualRate, sourceLabel: 'سعر معتمد من الإدارة' };
+    }
+    const liveVal = fxPairForeignCur === 'USD' ? fxRates.usdToEgp : fxRates.ilsToEgp;
+    return {
+      egpPerUnit: liveVal > 0 ? liveVal : fxPairForeignCur === 'USD' ? DEFAULT_USD_TO_EGP_RATE : DEFAULT_ILS_TO_EGP_RATE,
+      sourceLabel: fxRates.isLive ? 'سعر الصرف الفوري' : 'سعر صرف تقديري',
+    };
+  }, [fxPairForeignCur, settings.usdToEgpRate, settings.ilsToEgpRate, fxRates]);
+
   const canSwapReverse = useMemo(() => {
+    if (isBankToBank) return true;
     return toType !== fromType && isWalletPairAllowed(toService, fromType);
-  }, [fromType, toType, toService]);
+  }, [fromType, toType, toService, isBankToBank]);
 
   const commissionPercent = useMemo(() => {
+    if (crossMode !== 'none') return bopFeePercent;
+    if (isWalletToInstapay) return w2iFeePercent;
     const toPct = toService?.commissionPercent;
     const fromPct = fromService?.commissionPercent;
     const globalPct = settings.defaultCommissionPercent;
@@ -194,31 +342,43 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
     if (typeof fromPct === 'number' && !Number.isNaN(fromPct)) return fromPct;
     if (typeof globalPct === 'number' && !Number.isNaN(globalPct)) return globalPct;
     return DEFAULT_COMMISSION_PERCENT;
-  }, [toService?.commissionPercent, fromService?.commissionPercent, settings.defaultCommissionPercent]);
+  }, [
+    crossMode,
+    bopFeePercent,
+    isWalletToInstapay,
+    w2iFeePercent,
+    toService?.commissionPercent,
+    fromService?.commissionPercent,
+    settings.defaultCommissionPercent,
+  ]);
 
   const minAmount = useMemo(() => {
+    if (isWalletToInstapay) return w2iMinAmountEgp;
+    if (crossMode === 'bop_to_egp') return 1;
     const destMin = toService?.minAmountValue;
     if (typeof destMin === 'number' && Number.isFinite(destMin) && destMin > 0) {
       return destMin;
     }
-    if (currency !== 'EGP') return 1;
+    if (effectiveSendCurrency !== 'EGP') return 1;
     const globalMin = settings.defaultMinAmountEgp;
     if (typeof globalMin === 'number' && globalMin > 0) return globalMin;
     return DEFAULT_MIN_AMOUNT_EGP;
-  }, [currency, toService?.minAmountValue, settings.defaultMinAmountEgp]);
+  }, [isWalletToInstapay, w2iMinAmountEgp, crossMode, effectiveSendCurrency, toService?.minAmountValue, settings.defaultMinAmountEgp]);
 
   const maxAvailableAmount = useMemo(
-    () => getServiceAvailableLimit(toService),
-    [toService]
+    () => (crossMode !== 'none' ? null : getServiceAvailableLimit(toService)),
+    [toService, crossMode]
   );
 
   const minCommissionEgp = useMemo(() => {
+    if (isWalletToInstapay) return w2iMinCommissionEgp;
+    if (crossMode !== 'none') return 0;
     const globalMinFee = settings.defaultMinCommissionEgp;
     if (typeof globalMinFee === 'number' && !Number.isNaN(globalMinFee) && globalMinFee >= 0) {
       return globalMinFee;
     }
     return DEFAULT_MIN_COMMISSION_EGP;
-  }, [settings.defaultMinCommissionEgp]);
+  }, [isWalletToInstapay, w2iMinCommissionEgp, crossMode, settings.defaultMinCommissionEgp]);
 
   const parsedAmount = Number(amountInput);
   const hasValidAmount = Number.isFinite(parsedAmount) && parsedAmount > 0;
@@ -229,12 +389,39 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
   const rawPercentFee = hasValidAmount ? roundMoney((parsedAmount * commissionPercent) / 100) : 0;
   const minFeeApplies =
     hasValidAmount &&
-    currency === 'EGP' &&
+    crossMode === 'none' &&
+    effectiveSendCurrency === 'EGP' &&
     commissionPercent > 0 &&
     minCommissionEgp > 0 &&
     rawPercentFee < minCommissionEgp;
   const feeAmount = minFeeApplies ? roundMoney(minCommissionEgp) : rawPercentFee;
   const netAmount = hasValidAmount ? Math.max(0, roundMoney(parsedAmount - feeAmount)) : 0;
+
+  // Converted net payout in destination currency for cross-currency Bank of Palestine flows
+  const convertedNetAmount = useMemo(() => {
+    if (!hasValidAmount || netAmount <= 0) return 0;
+    if (crossMode === 'egp_to_bop') {
+      return roundMoney(netAmount / activeFxInfo.egpPerUnit);
+    }
+    if (crossMode === 'bop_to_egp') {
+      return roundMoney(netAmount * activeFxInfo.egpPerUnit);
+    }
+    return netAmount;
+  }, [hasValidAmount, netAmount, crossMode, activeFxInfo.egpPerUnit]);
+
+  const payoutTotal = crossMode !== 'none' ? convertedNetAmount : netAmount;
+  const sendCurLabel = effectiveSendCurrency === 'EGP' ? 'ج.م' : effectiveSendCurrency;
+  const receiveCurLabel = effectiveReceiveCurrency === 'EGP' ? 'ج.م' : effectiveReceiveCurrency;
+
+  const fromDisplayName =
+    fromType === 'bank_account'
+      ? `${getBankNameForCurrency(fromBankCurrency)} (${fromBankCurrency})`
+      : fromService?.name || PORTAL_TRANSFER_TYPE_LABELS[fromType];
+
+  const toDisplayName =
+    toType === 'bank_account'
+      ? `${getBankNameForCurrency(toBankCurrency)} (${toBankCurrency})`
+      : toService?.name || PORTAL_TRANSFER_TYPE_LABELS[toType];
 
   const disclaimerText = settings.disclaimerText?.trim() || DEFAULT_DISCLAIMER_TEXT;
   const availableLabel =
@@ -255,36 +442,46 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
   const handleSwapChannels = () => {
     if (!canSwapReverse) {
       setErrorMsg(
-        `التحويل العكسي من ${toService?.name || PORTAL_TRANSFER_TYPE_LABELS[toType]} إلى ${fromService?.name || PORTAL_TRANSFER_TYPE_LABELS[fromType]} غير متاح حالياً.`
+        `التحويل العكسي من ${toDisplayName} إلى ${fromDisplayName} غير متاح حالياً.`
       );
       return;
     }
     setErrorMsg(null);
     setFromType(toType);
     setToType(fromType);
+    const prevFromCur = fromBankCurrency;
+    const prevFromMethod = fromBankMethod;
+    setFromBankCurrency(toBankCurrency);
+    setFromBankMethod(toBankMethod);
+    setToBankCurrency(prevFromCur);
+    setToBankMethod(prevFromMethod);
   };
 
   const handleSelectFrom = (type: PortalTransferType) => {
     setErrorMsg(null);
     setFromType(type);
     const nextFromSvc = enabledServices.find((s) => s.shortCode === type);
-    const nextAllowed = enabledServices.filter(
-      (s) => s.shortCode !== type && isWalletPairAllowed(nextFromSvc, s.shortCode)
-    );
+    const nextAllowed = enabledServices.filter((s) => {
+      if (type === 'bank_account' && s.shortCode === 'bank_account') return true;
+      return s.shortCode !== type && isWalletPairAllowed(nextFromSvc, s.shortCode);
+    });
     if (nextAllowed.length > 0 && !nextAllowed.some((s) => s.shortCode === toType)) {
       setToType(nextAllowed[0].shortCode);
     }
   };
 
   const handleSelectTo = (type: PortalTransferType) => {
-    if (!isWalletPairAllowed(fromService, type)) {
+    if (!(fromType === 'bank_account' && type === 'bank_account') && !isWalletPairAllowed(fromService, type)) {
       setErrorMsg(
-        `التبديل من ${fromService?.name || PORTAL_TRANSFER_TYPE_LABELS[fromType]} إلى ${PORTAL_TRANSFER_TYPE_LABELS[type]} غير متاح حالياً.`
+        `التبديل من ${fromDisplayName} إلى ${PORTAL_TRANSFER_TYPE_LABELS[type]} غير متاح حالياً.`
       );
       return;
     }
     setErrorMsg(null);
     setToType(type);
+    if (fromType === 'bank_account' && type === 'bank_account' && toBankCurrency === fromBankCurrency) {
+      setToBankCurrency(fromBankCurrency === 'EGP' ? 'USD' : 'EGP');
+    }
   };
 
   const handleStep1Next = () => {
@@ -300,7 +497,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
       setErrorMsg('لا توجد محافظ استلام مرتبطة بهذه القناة حالياً. يرجى اختيار قناة دفع أخرى.');
       return;
     }
-    if (fromType === toType || !isWalletPairAllowed(fromService, toType)) {
+    if (!isBankToBank && (fromType === toType || !isWalletPairAllowed(fromService, toType))) {
       setErrorMsg('يرجى اختيار قناة استلام متاحة ومرتبطة بقناة الدفع المختارة.');
       return;
     }
@@ -309,25 +506,27 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
       return;
     }
     if (isOutOfStock) {
-      setErrorMsg(
-        `لا يوجد رصيد متوفر حالياً للاستلام عبر ${toService?.name || PORTAL_TRANSFER_TYPE_LABELS[toType]}.`
-      );
+      setErrorMsg(`لا يوجد رصيد متوفر حالياً للاستلام عبر ${toDisplayName}.`);
       return;
     }
     if (exceedsAvailable && maxAvailableAmount !== null) {
       setErrorMsg(
-        `لا يمكن تجاوز المبلغ المتوفر في ${toService?.name || PORTAL_TRANSFER_TYPE_LABELS[toType]} (${fmtMoney(maxAvailableAmount)} ${currency}).`
+        `لا يمكن تجاوز المبلغ المتوفر في ${toDisplayName} (${fmtMoney(maxAvailableAmount)} ${sendCurLabel}).`
       );
       return;
     }
     if (parsedAmount < minAmount) {
       setErrorMsg(
-        `أقل مبلغ مسموح للاستلام عبر ${toService?.name || PORTAL_TRANSFER_TYPE_LABELS[toType]} هو ${fmtMoney(minAmount)} ${currency === 'EGP' ? 'ج.م' : currency}.`
+        `أقل مبلغ مسموح للتحويل إلى ${toDisplayName} هو ${fmtMoney(minAmount)} ${sendCurLabel}.`
       );
       return;
     }
-    if (currency === 'EGP' && parsedAmount <= feeAmount) {
+    if (effectiveSendCurrency === 'EGP' && parsedAmount <= feeAmount) {
       setErrorMsg(`المبلغ يجب أن يكون أكبر من الحد الأدنى للعمولة (${fmtMoney(feeAmount)} ج.م).`);
+      return;
+    }
+    if (crossMode !== 'none' && convertedNetAmount <= 0) {
+      setErrorMsg('المبلغ الصافي بعد العمولة وسعر الصرف يجب أن يكون أكبر من صفر.');
       return;
     }
     goToStep(2);
@@ -350,8 +549,8 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
   );
 
   const receiverSplitMatchesNet = useMemo(
-    () => !anyReceiverAmountEntered || Math.abs(allocatedReceiversTotal - netAmount) <= 0.01,
-    [anyReceiverAmountEntered, allocatedReceiversTotal, netAmount]
+    () => !anyReceiverAmountEntered || Math.abs(allocatedReceiversTotal - payoutTotal) <= 0.01,
+    [anyReceiverAmountEntered, allocatedReceiversTotal, payoutTotal]
   );
 
   const handleAddReceiver = () => {
@@ -380,10 +579,10 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
   };
 
   const handleSplitReceiversEqually = () => {
-    if (receivers.length <= 1 || netAmount <= 0) return;
+    if (receivers.length <= 1 || payoutTotal <= 0) return;
     setErrorMsg(null);
     const count = receivers.length;
-    const totalCents = Math.round(netAmount * 100);
+    const totalCents = Math.round(payoutTotal * 100);
     const baseCents = Math.floor(totalCents / count);
     const remainderCents = totalCents - baseCents * count;
     setReceivers((prev) =>
@@ -430,9 +629,9 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
           return;
         }
       }
-      if (Math.abs(allocatedReceiversTotal - netAmount) > 0.01) {
+      if (Math.abs(allocatedReceiversTotal - payoutTotal) > 0.01) {
         setErrorMsg(
-          `مجموع المبالغ الموزّعة (${fmtMoney(allocatedReceiversTotal)} ${currency}) لا يساوي صافي المبلغ المستحق (${fmtMoney(netAmount)} ${currency}).`
+          `مجموع المبالغ الموزّعة (${fmtMoney(allocatedReceiversTotal)} ${receiveCurLabel}) لا يساوي صافي المبلغ المستحق (${fmtMoney(payoutTotal)} ${receiveCurLabel}).`
         );
         return;
       }
@@ -488,10 +687,10 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
     try {
       const created = await createPortalRequest(activeUser, {
         serviceType: fromType,
-        serviceName: fromService?.name || PORTAL_TRANSFER_TYPE_LABELS[fromType],
+        serviceName: fromDisplayName,
         direction: 'exchange',
         amountValue: roundMoney(parsedAmount),
-        currency,
+        currency: effectiveSendCurrency,
         accountOrWallet: senderAccount,
         partyName: senderName,
         ownerPhone: ownerPhone || activeUser.phone || '',
@@ -503,6 +702,28 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
         feeAmount,
         netAmount,
         notes,
+        ...(fromType === 'bank_account'
+          ? {
+              fromBankCurrency,
+              fromBankName: getBankNameForCurrency(fromBankCurrency),
+              fromBankMethod: fromBankCurrency === 'EGP' ? '' : fromBankMethod,
+            }
+          : {}),
+        ...(toType === 'bank_account'
+          ? {
+              toBankCurrency,
+              toBankName: getBankNameForCurrency(toBankCurrency),
+              toBankMethod: toBankCurrency === 'EGP' ? '' : toBankMethod,
+            }
+          : {}),
+        ...(crossMode !== 'none'
+          ? {
+              targetCurrency: effectiveReceiveCurrency,
+              exchangeRate: activeFxInfo.egpPerUnit,
+              exchangeRateSource: activeFxInfo.sourceLabel,
+              convertedNetAmount,
+            }
+          : {}),
       });
       setCreatedReq(created);
       setProofSubmitted(false);
@@ -662,10 +883,21 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
             </div>
             <span className="text-xs font-medium text-teal-800 dark:text-teal-300 bg-teal-50/80 dark:bg-teal-950/40 px-2.5 py-1 rounded-lg self-start sm:self-auto">
               العمولة <span className="font-mono-num font-bold">{commissionPercent}%</span>
-              {currency === 'EGP' && commissionPercent > 0 && minCommissionEgp > 0 && (
+              {crossMode !== 'none' ? (
+                <span> · تحويل فوري ({effectiveSendCurrency} ← {effectiveReceiveCurrency})</span>
+              ) : isWalletToInstapay ? (
                 <span>
-                  {' '}· حد أدنى <span className="font-mono-num font-bold">{fmtMoney(minCommissionEgp)}</span> ج.م
+                  {' '}· حد أدنى مبلغ <span className="font-mono-num font-bold">{fmtMoney(w2iMinAmountEgp)}</span> · أقل عمولة{' '}
+                  <span className="font-mono-num font-bold">{fmtMoney(w2iMinCommissionEgp)}</span> ج.م
                 </span>
+              ) : (
+                effectiveSendCurrency === 'EGP' &&
+                commissionPercent > 0 &&
+                minCommissionEgp > 0 && (
+                  <span>
+                    {' '}· حد أدنى <span className="font-mono-num font-bold">{fmtMoney(minCommissionEgp)}</span> ج.م
+                  </span>
+                )
               )}
             </span>
           </div>
@@ -710,6 +942,86 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                   );
                 })}
               </div>
+
+              {fromType === 'bank_account' && (
+                <div className="rounded-xl border border-teal-200 bg-teal-50/40 dark:bg-teal-950/30 p-3 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <Landmark className="w-3.5 h-3.5 text-teal-700" />
+                    <span>اختر عملة البنك (الدفع من)</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {PORTAL_BANK_CURRENCIES.map((cur) => {
+                      const selected = fromBankCurrency === cur;
+                      return (
+                        <button
+                          key={`from-bcur-${cur}`}
+                          type="button"
+                          onClick={() => {
+                            setErrorMsg(null);
+                            setFromBankCurrency(cur);
+                          }}
+                          className={`py-2 px-2 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                            selected
+                              ? 'border-teal-700 bg-teal-700 text-white'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {PORTAL_BANK_CURRENCY_LABELS[cur]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {fromBankCurrency === 'EGP' ? (
+                    <div className="rounded-lg bg-white border border-slate-200 p-2.5 text-xs space-y-1">
+                      <div className="font-bold text-slate-900">
+                        {getBankNameForCurrency('EGP')}
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        التحويل بالجنيه المصري عبر رقم <strong>IBAN (آيبان)</strong>.
+                      </div>
+                      {settings.adibIban && (
+                        <div className="pt-1 flex items-center justify-between gap-2">
+                          <span className="font-mono-num text-[11px] text-slate-800 break-all" dir="ltr">
+                            {settings.adibIban}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy('adib-s1', settings.adibIban || '')}
+                            className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            {copiedKey === 'adib-s1' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                            {copiedKey === 'adib-s1' ? 'تم' : 'نسخ'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-lg bg-white border border-slate-200 p-2.5 text-xs space-y-2">
+                      <div className="font-bold text-slate-900">
+                        {getBankNameForCurrency(fromBankCurrency)} — {fromBankCurrency === 'ILS' ? 'شيكل' : 'دولار'}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(['account', 'phone'] as PortalBopMethod[]).map((m) => (
+                          <button
+                            key={`from-bmeth-${m}`}
+                            type="button"
+                            onClick={() => setFromBankMethod(m)}
+                            className={`py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                              fromBankMethod === m
+                                ? 'border-teal-700 bg-teal-50 text-teal-800'
+                                : 'border-slate-200 bg-white text-slate-600'
+                            }`}
+                          >
+                            {m === 'account'
+                              ? `رقم حساب (${fromBankCurrency === 'ILS' ? 'شيكل' : 'دولار'})`
+                              : 'رقم هاتف للتحويل'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* SWAP BUTTON */}
@@ -755,7 +1067,8 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 {enabledServices.map((svc) => {
                   const Icon = getServiceIcon(svc.shortCode);
-                  const allowed = svc.shortCode !== fromType && isWalletPairAllowed(fromService, svc.shortCode);
+                  const isBankCross = fromType === 'bank_account' && svc.shortCode === 'bank_account';
+                  const allowed = isBankCross || (svc.shortCode !== fromType && isWalletPairAllowed(fromService, svc.shortCode));
                   const active = allowed && toType === svc.shortCode;
                   return (
                     <button
@@ -764,7 +1077,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                       disabled={!allowed}
                       onClick={() => handleSelectTo(svc.shortCode)}
                       title={
-                        svc.shortCode === fromType
+                        !isBankCross && svc.shortCode === fromType
                           ? 'نفس قناة الدفع'
                           : !allowed
                           ? `غير متاح مع ${fromService?.name || PORTAL_TRANSFER_TYPE_LABELS[fromType]}`
@@ -791,6 +1104,75 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                   );
                 })}
               </div>
+
+              {toType === 'bank_account' && (
+                <div className="rounded-xl border border-teal-200 bg-teal-50/40 dark:bg-teal-950/30 p-3 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <Landmark className="w-3.5 h-3.5 text-teal-700" />
+                    <span>اختر عملة البنك (الاستلام على)</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {PORTAL_BANK_CURRENCIES.map((cur) => {
+                      const disabledSame = isBankToBank && fromBankCurrency === cur;
+                      const selected = toBankCurrency === cur;
+                      return (
+                        <button
+                          key={`to-bcur-${cur}`}
+                          type="button"
+                          disabled={disabledSame}
+                          onClick={() => {
+                            setErrorMsg(null);
+                            setToBankCurrency(cur);
+                          }}
+                          className={`py-2 px-2 rounded-lg border text-xs font-semibold transition ${
+                            disabledSame
+                              ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-60'
+                              : selected
+                              ? 'border-teal-700 bg-teal-700 text-white cursor-pointer'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer'
+                          }`}
+                        >
+                          {PORTAL_BANK_CURRENCY_LABELS[cur]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {toBankCurrency === 'EGP' ? (
+                    <div className="rounded-lg bg-white border border-slate-200 p-2.5 text-xs space-y-1">
+                      <div className="font-bold text-slate-900">
+                        {getBankNameForCurrency('EGP')}
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        الاستلام بالجنيه المصري عبر رقم <strong>IBAN (آيبان)</strong> الخاص بك.
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-lg bg-white border border-slate-200 p-2.5 text-xs space-y-2">
+                      <div className="font-bold text-slate-900">
+                        {getBankNameForCurrency(toBankCurrency)} — {toBankCurrency === 'ILS' ? 'شيكل' : 'دولار'}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(['account', 'phone'] as PortalBopMethod[]).map((m) => (
+                          <button
+                            key={`to-bmeth-${m}`}
+                            type="button"
+                            onClick={() => setToBankMethod(m)}
+                            className={`py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                              toBankMethod === m
+                                ? 'border-teal-700 bg-teal-50 text-teal-800'
+                                : 'border-slate-200 bg-white text-slate-600'
+                            }`}
+                          >
+                            {m === 'account'
+                              ? `رقم حساب (${toBankCurrency === 'ILS' ? 'شيكل' : 'دولار'})`
+                              : 'رقم هاتف للتحويل'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -798,7 +1180,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
               <ToIcon className="w-4 h-4 text-teal-700" />
-              <span>تفاصيل التوفر لـ {toService?.name || PORTAL_TRANSFER_TYPE_LABELS[toType]}</span>
+              <span>تفاصيل التوفر لـ {toDisplayName}</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="bg-white border border-slate-200 rounded-lg p-3">
@@ -812,24 +1194,32 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
               <div className="bg-white border border-slate-200 rounded-lg p-3">
                 <div className="text-[11px] text-slate-500">العمولة وأقل مبلغ</div>
                 <div className="text-sm font-bold text-teal-800 dark:text-teal-300 mt-1 font-mono-num">
-                  {commissionPercent}% · {currency === 'EGP' ? `${fmtMoney(minAmount)} ج.م` : `${fmtMoney(minAmount)} ${currency}`}
+                  {commissionPercent}% · {fmtMoney(minAmount)} {sendCurLabel}
                 </div>
-                {currency === 'EGP' && commissionPercent > 0 && minCommissionEgp > 0 && (
-                  <div className="text-[11px] text-slate-600 mt-0.5">
-                    الحد الأدنى للعمولة: <span className="font-mono-num font-semibold">{fmtMoney(minCommissionEgp)} ج.م</span>
+                {crossMode === 'none' &&
+                  effectiveSendCurrency === 'EGP' &&
+                  commissionPercent > 0 &&
+                  minCommissionEgp > 0 && (
+                    <div className="text-[11px] text-slate-600 mt-0.5">
+                      الحد الأدنى للعمولة: <span className="font-mono-num font-semibold">{fmtMoney(minCommissionEgp)} ج.م</span>
+                    </div>
+                  )}
+                {crossMode !== 'none' && (
+                  <div className="text-[11px] text-teal-700 mt-0.5">
+                    عمولة ثابتة لبنك فلسطين تُخصم من ({sendCurLabel})
                   </div>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Amount + Currency + Live Commission Calculation */}
+          {/* Amount + Currency + Live Commission & FX Calculation */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">
               <label className="block text-sm font-bold text-slate-900 mb-1.5">
-                المبلغ المراد تحويله
+                المبلغ المراد تحويله ({sendCurLabel})
                 <span className="text-xs font-normal text-slate-500 mr-2">
-                  (أقل مبلغ للاستلام {fmtMoney(minAmount)} {currency === 'EGP' ? 'ج.م' : currency})
+                  (أقل مبلغ {fmtMoney(minAmount)} {sendCurLabel})
                 </span>
               </label>
               <input
@@ -842,7 +1232,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                   setErrorMsg(null);
                   setAmountInput(e.target.value);
                 }}
-                placeholder={`أدخل المبلغ (الحد الأدنى ${fmtMoney(minAmount)}${maxAvailableAmount !== null ? ` — المتاح ${fmtMoney(maxAvailableAmount)}` : ''})`}
+                placeholder={`أدخل المبلغ بعملة ${sendCurLabel} (الحد الأدنى ${fmtMoney(minAmount)}${maxAvailableAmount !== null ? ` — المتاح ${fmtMoney(maxAvailableAmount)}` : ''})`}
                 className={`w-full h-12 px-4 rounded-lg border bg-white text-base font-bold font-mono-num text-slate-900 ${
                   exceedsAvailable || isOutOfStock || belowMinAmount
                     ? 'border-rose-400 focus:ring-rose-200'
@@ -851,37 +1241,38 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
               />
               {maxAvailableAmount !== null && !isOutOfStock && !exceedsAvailable && (
                 <div className="text-[11px] text-slate-500 mt-1">
-                  الحد الأقصى المتوفر الآن في {toService?.name}:{' '}
+                  الحد الأقصى المتوفر الآن في {toDisplayName}:{' '}
                   <span className="font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
-                    {fmtMoney(maxAvailableAmount)} {currency}
+                    {fmtMoney(maxAvailableAmount)} {sendCurLabel}
                   </span>
                 </div>
               )}
               {isOutOfStock && (
                 <div className="text-xs font-semibold text-rose-700 dark:text-rose-400 mt-1">
-                  لا يوجد رصيد متوفر حالياً للاستلام عبر {toService?.name}. يرجى اختيار محفظة أخرى.
+                  لا يوجد رصيد متوفر حالياً للاستلام عبر {toDisplayName}. يرجى اختيار محفظة أخرى.
                 </div>
               )}
               {exceedsAvailable && maxAvailableAmount !== null && !isOutOfStock && (
                 <div className="text-xs font-semibold text-rose-700 dark:text-rose-400 mt-1">
-                  تجاوزت المبلغ المتوفر ({fmtMoney(maxAvailableAmount)} {currency}). لا يمكن المتابعة بمبلغ أكبر.
+                  تجاوزت المبلغ المتوفر ({fmtMoney(maxAvailableAmount)} {sendCurLabel}). لا يمكن المتابعة بمبلغ أكبر.
                 </div>
               )}
               {belowMinAmount && !exceedsAvailable && !isOutOfStock && (
                 <div className="text-xs font-semibold text-amber-800 dark:text-amber-300 mt-1">
-                  أقل مبلغ للاستلام عبر {toService?.name} هو {fmtMoney(minAmount)} {currency === 'EGP' ? 'ج.م' : currency}.
+                  أقل مبلغ للتحويل إلى {toDisplayName} هو {fmtMoney(minAmount)} {sendCurLabel}.
                 </div>
               )}
             </div>
             <div>
-              <label className="block text-sm font-bold text-slate-900 mb-1.5">العملة</label>
+              <label className="block text-sm font-bold text-slate-900 mb-1.5">عملة الإرسال</label>
               <select
-                value={currency}
+                value={effectiveSendCurrency}
+                disabled={crossMode !== 'none' || isWalletToInstapay || fromType === 'bank_account'}
                 onChange={(e) => {
                   setErrorMsg(null);
                   setCurrency(e.target.value as PortalCurrency);
                 }}
-                className="w-full h-12 px-3 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-900"
+                className="w-full h-12 px-3 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-900 disabled:bg-slate-100 disabled:text-slate-600"
               >
                 {PORTAL_CURRENCIES.map((cur) => (
                   <option key={cur} value={cur}>
@@ -895,9 +1286,9 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
           {/* Live Breakdown */}
           <div className="rounded-xl border border-teal-200 dark:border-teal-800/60 bg-teal-50/50 dark:bg-teal-950/30 p-4 space-y-2 text-sm">
             <div className="flex items-center justify-between text-slate-700">
-              <span>المبلغ الذي ستدفعه ({fromService?.name})</span>
+              <span>المبلغ الذي ستدفعه ({fromDisplayName})</span>
               <span className="font-mono-num font-semibold text-slate-900">
-                {hasValidAmount ? `${fmtMoney(parsedAmount)} ${currency}` : `0 ${currency}`}
+                {hasValidAmount ? `${fmtMoney(parsedAmount)} ${effectiveSendCurrency}` : `0 ${effectiveSendCurrency}`}
               </span>
             </div>
             <div className="flex items-start justify-between gap-2 text-slate-700">
@@ -905,6 +1296,8 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                 <span>
                   {minFeeApplies
                     ? `العمولة (حد أدنى ${fmtMoney(minCommissionEgp)} ج.م)`
+                    : crossMode !== 'none'
+                    ? `عمولة بنك فلسطين الثابتة (${commissionPercent}%)`
                     : `العمولة (${commissionPercent}%)`}
                 </span>
                 {minFeeApplies ? (
@@ -913,7 +1306,8 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                     <span className="font-mono-num font-semibold">{fmtMoney(minCommissionEgp)}</span> ج.م
                   </div>
                 ) : (
-                  currency === 'EGP' &&
+                  crossMode === 'none' &&
+                  effectiveSendCurrency === 'EGP' &&
                   commissionPercent > 0 &&
                   minCommissionEgp > 0 && (
                     <div className="text-[11px] text-slate-500 mt-0.5">
@@ -923,13 +1317,42 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                 )}
               </div>
               <span className="font-mono-num font-semibold text-amber-800 dark:text-amber-300 shrink-0">
-                {hasValidAmount ? `- ${fmtMoney(feeAmount)} ${currency}` : `0 ${currency}`}
+                {hasValidAmount ? `- ${fmtMoney(feeAmount)} ${effectiveSendCurrency}` : `0 ${effectiveSendCurrency}`}
               </span>
             </div>
+
+            {crossMode !== 'none' && fxPairForeignCur && (
+              <>
+                <div className="flex items-center justify-between text-slate-700">
+                  <span>الصافي بعد خصم العمولة ({effectiveSendCurrency})</span>
+                  <span className="font-mono-num font-semibold text-slate-900">
+                    {hasValidAmount ? `${fmtMoney(netAmount)} ${effectiveSendCurrency}` : `0 ${effectiveSendCurrency}`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 py-1.5 px-2.5 rounded-lg bg-white border border-teal-200/80 text-xs">
+                  <div className="text-slate-700">
+                    <span className="font-semibold">{activeFxInfo.sourceLabel}:</span>{' '}
+                    <span className="font-mono-num font-bold text-slate-900" dir="ltr">
+                      1 {fxPairForeignCur} = {activeFxInfo.egpPerUnit.toLocaleString('en-US', { maximumFractionDigits: 4 })} EGP
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadFxRates(true)}
+                    disabled={loadingFx}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loadingFx ? 'animate-spin' : ''}`} />
+                    تحديث السعر
+                  </button>
+                </div>
+              </>
+            )}
+
             <div className="pt-2 border-t border-teal-200/80 dark:border-teal-800/50 flex items-center justify-between">
-              <span className="font-bold text-slate-900">صافي المبلغ الذي ستستلمه ({toService?.name})</span>
+              <span className="font-bold text-slate-900">صافي المبلغ الذي ستستلمه ({toDisplayName})</span>
               <span className="font-mono-num text-lg font-bold text-teal-800 dark:text-teal-300">
-                {hasValidAmount ? `${fmtMoney(netAmount)} ${currency}` : `0 ${currency}`}
+                {hasValidAmount ? `${fmtMoney(payoutTotal)} ${effectiveReceiveCurrency}` : `0 ${effectiveReceiveCurrency}`}
               </span>
             </div>
             <div className="text-xs text-slate-500 flex items-center gap-1.5 pt-1">
@@ -966,15 +1389,15 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
           {/* Compact summary bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs sm:text-sm">
             <div className="flex flex-wrap items-center gap-2 text-slate-800">
-              <span className="font-bold">{fromService?.name}</span>
+              <span className="font-bold">{fromDisplayName}</span>
               <ArrowLeft className="w-3.5 h-3.5 text-teal-700" />
-              <span className="font-bold">{toService?.name}</span>
+              <span className="font-bold">{toDisplayName}</span>
               <span aria-hidden="true" className="text-slate-300">|</span>
               <span className="font-mono-num font-bold text-slate-900">
-                {fmtMoney(parsedAmount)} {currency}
+                {fmtMoney(parsedAmount)} {effectiveSendCurrency}
               </span>
               <span className="text-slate-500">
-                (صافي: <span className="font-mono-num font-bold text-teal-800 dark:text-teal-300">{fmtMoney(netAmount)} {currency}</span>)
+                (صافي: <span className="font-mono-num font-bold text-teal-800 dark:text-teal-300">{fmtMoney(payoutTotal)} {effectiveReceiveCurrency}</span>)
               </span>
             </div>
             <button
@@ -998,11 +1421,17 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
             <div className="rounded-xl border border-slate-200 p-4 space-y-3 bg-slate-50/50">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                 <FromIcon className="w-4 h-4 text-teal-700" />
-                <span>سوف تحوّل من ({fromService?.name})</span>
+                <span>سوف تحوّل من ({fromDisplayName})</span>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  الرقم / المحفظة / الحساب الذي سوف تحوّل منه *
+                  {fromType === 'bank_account'
+                    ? fromBankCurrency === 'EGP'
+                      ? 'رقم IBAN (آيبان بنك أبوظبي الإسلامي) الذي سوف تحوّل منه *'
+                      : fromBankMethod === 'phone'
+                      ? `رقم الهاتف المسجل في بنك فلسطين (${fromBankCurrency === 'ILS' ? 'شيكل' : 'دولار'}) *`
+                      : `رقم حسابك في بنك فلسطين (${fromBankCurrency === 'ILS' ? 'شيكل' : 'دولار'}) *`
+                    : 'الرقم / المحفظة / الحساب الذي سوف تحوّل منه *'}
                 </label>
                 <input
                   type="text"
@@ -1010,7 +1439,15 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                   maxLength={200}
                   value={senderAccount}
                   onChange={(e) => setSenderAccount(e.target.value)}
-                  placeholder="مثال: 010xxxxxxxx أو عنوان المحفظة"
+                  placeholder={
+                    fromType === 'bank_account'
+                      ? fromBankCurrency === 'EGP'
+                        ? 'مثال: EGxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+                        : fromBankMethod === 'phone'
+                        ? 'مثال: 059xxxxxxx أو +97059xxxxxxx'
+                        : 'أدخل رقم حساب بنك فلسطين'
+                      : 'مثال: 010xxxxxxxx أو عنوان المحفظة'
+                  }
                   className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono-num"
                 />
               </div>
@@ -1035,7 +1472,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                   <ToIcon className="w-4 h-4 text-teal-700 shrink-0" />
-                  <span>سوف تستقبل على ({toService?.name})</span>
+                  <span>سوف تستقبل على ({toDisplayName})</span>
                 </div>
                 {receivers.length > 1 && (
                   <span className="text-[11px] font-semibold text-teal-800 dark:text-teal-300 font-mono-num shrink-0">
@@ -1072,7 +1509,13 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                     )}
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">
-                        الرقم / الحساب / العنوان الذي سوف تستقبل عليه *
+                        {toType === 'bank_account'
+                          ? toBankCurrency === 'EGP'
+                            ? 'رقم IBAN (آيبان بنك أبوظبي الإسلامي) الذي سوف تستقبل عليه *'
+                            : toBankMethod === 'phone'
+                            ? `رقم الهاتف للتحويل لبنك فلسطين (${toBankCurrency === 'ILS' ? 'شيكل' : 'دولار'}) *`
+                            : `رقم حساب بنك فلسطين (${toBankCurrency === 'ILS' ? 'شيكل' : 'دولار'}) *`
+                          : 'الرقم / الحساب / العنوان الذي سوف تستقبل عليه *'}
                       </label>
                       <input
                         type="text"
@@ -1080,7 +1523,15 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                         maxLength={200}
                         value={row.account}
                         onChange={(e) => handleUpdateReceiver(idx, 'account', e.target.value)}
-                        placeholder="مثال: name@instapay أو رقم المحفظة"
+                        placeholder={
+                          toType === 'bank_account'
+                            ? toBankCurrency === 'EGP'
+                              ? 'مثال: EGxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+                              : toBankMethod === 'phone'
+                              ? 'مثال: 059xxxxxxx أو +97059xxxxxxx'
+                              : 'أدخل رقم حساب بنك فلسطين'
+                            : 'مثال: name@instapay أو رقم المحفظة'
+                        }
                         className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono-num"
                       />
                     </div>
@@ -1101,7 +1552,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                     {receivers.length > 1 && (
                       <div>
                         <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          المبلغ لهذا الرقم ({currency}) — اختياري لتقسيم الصافي
+                          المبلغ لهذا الرقم ({effectiveReceiveCurrency}) — اختياري لتقسيم الصافي
                         </label>
                         <input
                           type="number"
@@ -1110,7 +1561,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                           min={0}
                           value={row.amount}
                           onChange={(e) => handleUpdateReceiver(idx, 'amount', e.target.value)}
-                          placeholder={`اتركه فارغاً أو أدخل حصة من ${fmtMoney(netAmount)}`}
+                          placeholder={`اتركه فارغاً أو أدخل حصة من ${fmtMoney(payoutTotal)}`}
                           className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono-num"
                         />
                       </div>
@@ -1125,7 +1576,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                     <span className="text-slate-600">
                       صافي للتوزيع:{' '}
                       <strong className="font-mono-num text-slate-900">
-                        {fmtMoney(netAmount)} {currency}
+                        {fmtMoney(payoutTotal)} {effectiveReceiveCurrency}
                       </strong>
                     </span>
                     <button
@@ -1144,7 +1595,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                           : 'text-rose-700 dark:text-rose-400'
                       }`}
                     >
-                      مجموع الموزّع: {fmtMoney(allocatedReceiversTotal)} / {fmtMoney(netAmount)} {currency}
+                      مجموع الموزّع: {fmtMoney(allocatedReceiversTotal)} / {fmtMoney(payoutTotal)} {effectiveReceiveCurrency}
                       {receiverSplitMatchesNet ? ' — مطابق' : ' — غير مطابق للصافي'}
                     </div>
                   )}
@@ -1249,7 +1700,12 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-1">
               <div className="text-xs text-slate-500">سوف تحوّل من</div>
-              <div className="font-bold text-slate-900">{fromService?.name}</div>
+              <div className="font-bold text-slate-900">{fromDisplayName}</div>
+              {fromType === 'bank_account' && fromBankCurrency !== 'EGP' && (
+                <div className="text-[11px] text-teal-800 font-medium">
+                  الطريقة: {PORTAL_BOP_METHOD_LABELS[fromBankMethod]}
+                </div>
+              )}
               <div className="font-mono-num text-xs text-slate-800 break-all">{senderAccount}</div>
               <div className="text-xs text-slate-600">باسم: {senderName}</div>
             </div>
@@ -1262,7 +1718,12 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                   </span>
                 )}
               </div>
-              <div className="font-bold text-slate-900">{toService?.name}</div>
+              <div className="font-bold text-slate-900">{toDisplayName}</div>
+              {toType === 'bank_account' && toBankCurrency !== 'EGP' && (
+                <div className="text-[11px] text-teal-800 font-medium">
+                  الطريقة: {PORTAL_BOP_METHOD_LABELS[toBankMethod]}
+                </div>
+              )}
               <div className="space-y-1.5">
                 {receivers.map((row, idx) => {
                   const amtNum = Number(row.amount);
@@ -1283,7 +1744,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                         </span>
                         {hasAmt && (
                           <span className="font-mono-num font-bold text-teal-800 dark:text-teal-300 shrink-0">
-                            {fmtMoney(amtNum)} {currency}
+                            {fmtMoney(amtNum)} {effectiveReceiveCurrency}
                           </span>
                         )}
                       </div>
@@ -1299,7 +1760,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
             <div className="p-3.5 flex items-center justify-between">
               <span className="text-slate-600">المبلغ المُرسل</span>
               <span className="font-mono-num font-bold text-slate-900">
-                {fmtMoney(parsedAmount)} {currency}
+                {fmtMoney(parsedAmount)} {effectiveSendCurrency}
               </span>
             </div>
             <div className="p-3.5 flex items-start justify-between gap-2">
@@ -1316,13 +1777,21 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                 )}
               </div>
               <span className="font-mono-num font-semibold text-amber-800 dark:text-amber-300 shrink-0">
-                - {fmtMoney(feeAmount)} {currency}
+                - {fmtMoney(feeAmount)} {effectiveSendCurrency}
               </span>
             </div>
+            {crossMode !== 'none' && fxPairForeignCur && (
+              <div className="p-3.5 flex items-center justify-between text-xs bg-slate-50/70">
+                <span className="text-slate-600">{activeFxInfo.sourceLabel}</span>
+                <span className="font-mono-num font-bold text-slate-900" dir="ltr">
+                  1 {fxPairForeignCur} = {activeFxInfo.egpPerUnit.toLocaleString('en-US', { maximumFractionDigits: 4 })} EGP
+                </span>
+              </div>
+            )}
             <div className="p-3.5 flex items-center justify-between bg-teal-50/50 dark:bg-teal-950/30">
               <span className="font-bold text-slate-900">صافي المبلغ المستحق لك</span>
               <span className="font-mono-num text-lg font-bold text-teal-800 dark:text-teal-300">
-                {fmtMoney(netAmount)} {currency}
+                {fmtMoney(payoutTotal)} {effectiveReceiveCurrency}
               </span>
             </div>
             <div className="p-3.5 flex items-center justify-between">
@@ -1466,52 +1935,93 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs sm:text-sm">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-600">
-                    المبلغ المطلوب تحويله عبر <strong className="text-slate-900">{fromService?.name}</strong>
+                    المبلغ المطلوب تحويله عبر <strong className="text-slate-900">{fromDisplayName}</strong>
                   </span>
                   <span className="font-mono-num font-bold text-slate-900">
                     {fmtMoney(createdReq.amountValue)} {createdReq.currency}
                   </span>
                 </div>
 
-                {fromService?.receivingAccount?.trim() ? (
-                  <div className="flex items-center justify-between gap-2 p-3 rounded-lg bg-white border border-slate-200">
-                    <div>
-                      <div className="text-[11px] text-slate-500">حوّل المبلغ إلى حسابنا:</div>
-                      <div className="font-mono-num font-bold text-slate-900 text-sm break-all mt-0.5">
-                        {fromService.receivingAccount}
+                {(() => {
+                  let payAccount = fromService?.receivingAccount?.trim() || '';
+                  let payLabel = 'حوّل المبلغ إلى حسابنا:';
+                  let payBeneficiary = '';
+                  if (fromType === 'bank_account') {
+                    if (fromBankCurrency === 'EGP' && settings.adibIban?.trim()) {
+                      payAccount = settings.adibIban.trim();
+                      payLabel = 'حوّل إلى رقم IBAN (بنك أبوظبي الإسلامي):';
+                      payBeneficiary = settings.adibBeneficiaryName?.trim() || '';
+                    } else if (fromBankCurrency === 'ILS') {
+                      if (fromBankMethod === 'phone' && settings.bopPhone?.trim()) {
+                        payAccount = settings.bopPhone.trim();
+                        payLabel = 'حوّل إلى رقم هاتف بنك فلسطين (شيكل):';
+                        payBeneficiary = settings.bopBeneficiaryName?.trim() || '';
+                      } else if (settings.bopAccountIls?.trim()) {
+                        payAccount = settings.bopAccountIls.trim();
+                        payLabel = 'حوّل إلى حساب بنك فلسطين (شيكل):';
+                        payBeneficiary = settings.bopBeneficiaryName?.trim() || '';
+                      }
+                    } else if (fromBankCurrency === 'USD') {
+                      if (fromBankMethod === 'phone' && settings.bopPhone?.trim()) {
+                        payAccount = settings.bopPhone.trim();
+                        payLabel = 'حوّل إلى رقم هاتف بنك فلسطين (دولار):';
+                        payBeneficiary = settings.bopBeneficiaryName?.trim() || '';
+                      } else if (settings.bopAccountUsd?.trim()) {
+                        payAccount = settings.bopAccountUsd.trim();
+                        payLabel = 'حوّل إلى حساب بنك فلسطين (دولار):';
+                        payBeneficiary = settings.bopBeneficiaryName?.trim() || '';
+                      }
+                    }
+                  }
+                  if (!payAccount) {
+                    return (
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        حوّل المبلغ إلى الحساب المعتمد من الإدارة (أو انتظر رد المشرف برقم الحساب في «طلباتي»)، ثم أرفق صورة التحويل هنا.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="flex items-center justify-between gap-2 p-3 rounded-lg bg-white border border-slate-200">
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-slate-500">{payLabel}</div>
+                        <div className="font-mono-num font-bold text-slate-900 text-sm break-all mt-0.5" dir="ltr">
+                          {payAccount}
+                        </div>
+                        {payBeneficiary && (
+                          <div className="text-[11px] text-slate-600 mt-0.5">
+                            باسم: <strong>{payBeneficiary}</strong>
+                          </div>
+                        )}
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy('recv', payAccount)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedKey === 'recv' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            تم النسخ
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            نسخ
+                          </>
+                        )}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy('recv', fromService.receivingAccount || '')}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                    >
-                      {copiedKey === 'recv' ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          تم النسخ
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          نسخ
-                        </>
-                      )}
-                    </button>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    حوّل المبلغ إلى الحساب المعتمد من الإدارة (أو انتظر رد المشرف برقم الحساب في «طلباتي»)، ثم أرفق صورة التحويل هنا.
-                  </p>
-                )}
+                  );
+                })()}
 
                 <div className="text-xs text-slate-600 space-y-1">
                   <div>
                     ستستلم صافي:{' '}
                     <span className="font-mono-num font-bold text-teal-800 dark:text-teal-300">
-                      {fmtMoney(createdReq.netAmount ?? netAmount)} {createdReq.currency}
+                      {fmtMoney(createdReq.convertedNetAmount ?? createdReq.netAmount ?? payoutTotal)}{' '}
+                      {createdReq.targetCurrency || createdReq.currency}
                     </span>{' '}
-                    على <strong className="text-slate-900">{toService?.name}</strong> ({executionTimeLabel})
+                    على <strong className="text-slate-900">{toDisplayName}</strong> ({executionTimeLabel})
                   </div>
                   {(() => {
                     const list = getRequestReceivers(createdReq);
@@ -1527,7 +2037,7 @@ export const PortalExchangeWizard: React.FC<PortalExchangeWizardProps> = ({
                             <span className="font-sans text-slate-500">({r.partyName})</span>
                             {typeof r.amount === 'number' && r.amount > 0 && (
                               <span className="font-semibold text-teal-800 dark:text-teal-300">
-                                {fmtMoney(r.amount)} {createdReq.currency}
+                                {fmtMoney(r.amount)} {createdReq.targetCurrency || createdReq.currency}
                               </span>
                             )}
                           </div>

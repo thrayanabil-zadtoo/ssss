@@ -26,18 +26,26 @@ import { OperationType } from '../lib/firebase';
 import { handlePortalFirestoreError, portalAuth, portalDb } from './portalFirebase';
 import {
   ALL_PORTAL_TRANSFER_TYPES,
+  BANK_PALESTINE_COMMISSION_PERCENT,
   DEFAULT_COMMISSION_PERCENT,
   DEFAULT_DISCLAIMER_TEXT,
+  DEFAULT_ILS_TO_EGP_RATE,
   DEFAULT_MIN_AMOUNT_EGP,
   DEFAULT_MIN_COMMISSION_EGP,
   DEFAULT_PORTAL_SERVICES,
   DEFAULT_PORTAL_SETTINGS,
+  DEFAULT_USD_TO_EGP_RATE,
   MAX_RECEIVER_ACCOUNTS,
   PORTAL_BOOT_ADMIN_EMAIL,
   PORTAL_PERMISSIONS,
   PORTAL_TRANSFER_TYPE_LABELS,
+  WALLET_TO_INSTAPAY_COMMISSION_PERCENT,
+  WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP,
+  WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP,
   maskAccountIdentifier,
   maskReviewerName,
+  type PortalBankCurrency,
+  type PortalBopMethod,
   type PortalCurrency,
   type PortalPermission,
   type PortalPublicFeedDoc,
@@ -52,6 +60,103 @@ import {
   type PortalTransferType,
   type PortalUserDoc,
 } from './types';
+
+function sanitizePortalCurrency(val: unknown): PortalCurrency {
+  if (val === 'ILS' || val === 'USD' || val === 'USDT' || val === 'EUR') return val;
+  return 'EGP';
+}
+
+function sanitizeBankCurrency(val: unknown): PortalBankCurrency | '' {
+  if (val === 'EGP' || val === 'ILS' || val === 'USD') return val;
+  return '';
+}
+
+function sanitizeBopMethod(val: unknown): PortalBopMethod | '' {
+  if (val === 'account' || val === 'phone') return val;
+  return '';
+}
+
+export interface LiveFxRates {
+  usdToEgp: number;
+  ilsToEgp: number;
+  updatedAtMs: number;
+  isLive: boolean;
+}
+
+const FX_CACHE_KEY = 'portal_live_fx_rates_v1';
+const FX_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export async function fetchLiveFxRates(forceRefresh = false): Promise<LiveFxRates> {
+  if (!forceRefresh) {
+    try {
+      const raw = localStorage.getItem(FX_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as LiveFxRates;
+        if (
+          typeof parsed.usdToEgp === 'number' &&
+          parsed.usdToEgp > 0 &&
+          typeof parsed.ilsToEgp === 'number' &&
+          parsed.ilsToEgp > 0 &&
+          Date.now() - (parsed.updatedAtMs || 0) < FX_CACHE_TTL_MS
+        ) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    const res = await fetch('https://open.er-api.com/v6/latest/USD', {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error('fx http error');
+    const json = (await res.json()) as { rates?: { EGP?: number; ILS?: number } };
+    const egpPerUsd = Number(json?.rates?.EGP);
+    const ilsPerUsd = Number(json?.rates?.ILS);
+    if (
+      !Number.isFinite(egpPerUsd) ||
+      egpPerUsd <= 0 ||
+      !Number.isFinite(ilsPerUsd) ||
+      ilsPerUsd <= 0
+    ) {
+      throw new Error('fx payload invalid');
+    }
+    const result: LiveFxRates = {
+      usdToEgp: Math.round(egpPerUsd * 10000) / 10000,
+      ilsToEgp: Math.round((egpPerUsd / ilsPerUsd) * 10000) / 10000,
+      updatedAtMs: Date.now(),
+      isLive: true,
+    };
+    try {
+      localStorage.setItem(FX_CACHE_KEY, JSON.stringify(result));
+    } catch {
+      // ignore
+    }
+    return result;
+  } catch {
+    try {
+      const raw = localStorage.getItem(FX_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as LiveFxRates;
+        if (parsed.usdToEgp > 0 && parsed.ilsToEgp > 0) {
+          return { ...parsed, isLive: false };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      usdToEgp: DEFAULT_USD_TO_EGP_RATE,
+      ilsToEgp: DEFAULT_ILS_TO_EGP_RATE,
+      updatedAtMs: 0,
+      isLive: false,
+    };
+  }
+}
 
 function getCairoNowStamp(): { display: string; datePart: string; ms: number } {
   const now = new Date();
@@ -200,9 +305,7 @@ function mapPortalRequest(id: string, d: Record<string, unknown>): PortalRequest
   const dirRaw = String(d.direction || 'receive');
   const direction: PortalRequestDirection =
     dirRaw === 'send' || dirRaw === 'exchange' ? dirRaw : 'receive';
-  const curRaw = String(d.currency || 'EGP');
-  const currency: PortalCurrency =
-    curRaw === 'USD' || curRaw === 'USDT' || curRaw === 'EUR' ? curRaw : 'EGP';
+  const currency = sanitizePortalCurrency(d.currency);
   const mappedReceivers = sanitizeTargetAccounts(d.targetAccounts);
 
   return {
@@ -240,6 +343,22 @@ function mapPortalRequest(id: string, d: Record<string, unknown>): PortalRequest
     targetPartyName: typeof d.targetPartyName === 'string' ? d.targetPartyName : '',
     proofImageData: typeof d.proofImageData === 'string' ? d.proofImageData : '',
     proofUploadedAtCairo: typeof d.proofUploadedAtCairo === 'string' ? d.proofUploadedAtCairo : '',
+    fromBankCurrency: sanitizeBankCurrency(d.fromBankCurrency),
+    fromBankName: typeof d.fromBankName === 'string' ? d.fromBankName : '',
+    fromBankMethod: sanitizeBopMethod(d.fromBankMethod),
+    toBankCurrency: sanitizeBankCurrency(d.toBankCurrency),
+    toBankName: typeof d.toBankName === 'string' ? d.toBankName : '',
+    toBankMethod: sanitizeBopMethod(d.toBankMethod),
+    ...(d.targetCurrency ? { targetCurrency: sanitizePortalCurrency(d.targetCurrency) } : {}),
+    ...(typeof d.exchangeRate === 'number' && Number.isFinite(d.exchangeRate)
+      ? { exchangeRate: d.exchangeRate }
+      : {}),
+    ...(typeof d.exchangeRateSource === 'string'
+      ? { exchangeRateSource: d.exchangeRateSource }
+      : {}),
+    ...(typeof d.convertedNetAmount === 'number' && Number.isFinite(d.convertedNetAmount)
+      ? { convertedNetAmount: d.convertedNetAmount }
+      : {}),
   };
 }
 
@@ -511,6 +630,37 @@ export async function fetchPortalSettings(): Promise<PortalSettingsDoc> {
           ? Math.max(15, Math.min(600, Math.round(d.liveFeedIntervalSec)))
           : 45,
       liveFeedSoundEnabled: d.liveFeedSoundEnabled !== false,
+      adibIban: typeof d.adibIban === 'string' ? d.adibIban : '',
+      adibBeneficiaryName: typeof d.adibBeneficiaryName === 'string' ? d.adibBeneficiaryName : '',
+      bopAccountIls: typeof d.bopAccountIls === 'string' ? d.bopAccountIls : '',
+      bopAccountUsd: typeof d.bopAccountUsd === 'string' ? d.bopAccountUsd : '',
+      bopPhone: typeof d.bopPhone === 'string' ? d.bopPhone : '',
+      bopBeneficiaryName: typeof d.bopBeneficiaryName === 'string' ? d.bopBeneficiaryName : '',
+      bankPalestineCommissionPercent:
+        typeof d.bankPalestineCommissionPercent === 'number'
+          ? Math.max(0, Math.min(50, d.bankPalestineCommissionPercent))
+          : BANK_PALESTINE_COMMISSION_PERCENT,
+      walletToInstapayCommissionPercent:
+        typeof d.walletToInstapayCommissionPercent === 'number'
+          ? Math.max(0, Math.min(50, d.walletToInstapayCommissionPercent))
+          : WALLET_TO_INSTAPAY_COMMISSION_PERCENT,
+      walletToInstapayMinAmountEgp:
+        typeof d.walletToInstapayMinAmountEgp === 'number'
+          ? Math.max(0, Math.min(1000000, d.walletToInstapayMinAmountEgp))
+          : WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP,
+      walletToInstapayMinCommissionEgp:
+        typeof d.walletToInstapayMinCommissionEgp === 'number'
+          ? Math.max(0, Math.min(100000, d.walletToInstapayMinCommissionEgp))
+          : WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP,
+      useLiveFxRates: d.useLiveFxRates !== false,
+      usdToEgpRate:
+        typeof d.usdToEgpRate === 'number' && Number.isFinite(d.usdToEgpRate) && d.usdToEgpRate >= 0
+          ? d.usdToEgpRate
+          : 0,
+      ilsToEgpRate:
+        typeof d.ilsToEgpRate === 'number' && Number.isFinite(d.ilsToEgpRate) && d.ilsToEgpRate >= 0
+          ? d.ilsToEgpRate
+          : 0,
     };
   } catch (err) {
     console.warn('Could not load portal settings, using defaults:', err);
@@ -541,6 +691,31 @@ export async function savePortalSettings(settings: Omit<PortalSettingsDoc, 'upda
     showLiveFeedToasts: settings.showLiveFeedToasts !== false,
     liveFeedIntervalSec: safeInterval,
     liveFeedSoundEnabled: settings.liveFeedSoundEnabled !== false,
+    adibIban: (settings.adibIban || '').trim().slice(0, 120),
+    adibBeneficiaryName: (settings.adibBeneficiaryName || '').trim().slice(0, 120),
+    bopAccountIls: (settings.bopAccountIls || '').trim().slice(0, 120),
+    bopAccountUsd: (settings.bopAccountUsd || '').trim().slice(0, 120),
+    bopPhone: (settings.bopPhone || '').trim().slice(0, 60),
+    bopBeneficiaryName: (settings.bopBeneficiaryName || '').trim().slice(0, 120),
+    bankPalestineCommissionPercent: Math.round(
+      Math.max(0, Math.min(50, Number(settings.bankPalestineCommissionPercent ?? BANK_PALESTINE_COMMISSION_PERCENT) || 0)) * 100
+    ) / 100,
+    walletToInstapayCommissionPercent: Math.round(
+      Math.max(0, Math.min(50, Number(settings.walletToInstapayCommissionPercent ?? WALLET_TO_INSTAPAY_COMMISSION_PERCENT) || 0)) * 100
+    ) / 100,
+    walletToInstapayMinAmountEgp: Math.round(
+      Math.max(0, Math.min(1000000, Number(settings.walletToInstapayMinAmountEgp ?? WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP) || 0)) * 100
+    ) / 100,
+    walletToInstapayMinCommissionEgp: Math.round(
+      Math.max(0, Math.min(100000, Number(settings.walletToInstapayMinCommissionEgp ?? WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP) || 0)) * 100
+    ) / 100,
+    useLiveFxRates: settings.useLiveFxRates !== false,
+    usdToEgpRate: Math.round(
+      Math.max(0, Math.min(10000, Number(settings.usdToEgpRate ?? 0) || 0)) * 10000
+    ) / 10000,
+    ilsToEgpRate: Math.round(
+      Math.max(0, Math.min(10000, Number(settings.ilsToEgpRate ?? 0) || 0)) * 10000
+    ) / 10000,
   };
   try {
     await setDoc(doc(portalDb, 'portalSettings', 'config'), payload);
@@ -668,6 +843,16 @@ export interface CreatePortalRequestInput {
   notes?: string;
   proofSummary?: string;
   proofImageData?: string;
+  fromBankCurrency?: PortalBankCurrency | '';
+  fromBankName?: string;
+  fromBankMethod?: PortalBopMethod | '';
+  toBankCurrency?: PortalBankCurrency | '';
+  toBankName?: string;
+  toBankMethod?: PortalBopMethod | '';
+  targetCurrency?: PortalCurrency;
+  exchangeRate?: number;
+  exchangeRateSource?: string;
+  convertedNetAmount?: number;
 }
 
 export async function createPortalRequest(
@@ -733,6 +918,20 @@ export async function createPortalRequest(
     createdAtCairo: stamp.display,
     createdAtMs: stamp.ms,
     updatedAtMs: stamp.ms,
+    ...(input.fromBankCurrency ? { fromBankCurrency: input.fromBankCurrency } : {}),
+    ...(input.fromBankName ? { fromBankName: input.fromBankName.trim().slice(0, 120) } : {}),
+    ...(input.fromBankMethod ? { fromBankMethod: input.fromBankMethod } : {}),
+    ...(input.toBankCurrency ? { toBankCurrency: input.toBankCurrency } : {}),
+    ...(input.toBankName ? { toBankName: input.toBankName.trim().slice(0, 120) } : {}),
+    ...(input.toBankMethod ? { toBankMethod: input.toBankMethod } : {}),
+    ...(input.targetCurrency ? { targetCurrency: input.targetCurrency } : {}),
+    ...(typeof input.exchangeRate === 'number' && Number.isFinite(input.exchangeRate) && input.exchangeRate >= 0
+      ? { exchangeRate: Math.round(Math.min(100000, input.exchangeRate) * 10000) / 10000 }
+      : {}),
+    ...(input.exchangeRateSource ? { exchangeRateSource: input.exchangeRateSource.trim().slice(0, 60) } : {}),
+    ...(typeof input.convertedNetAmount === 'number' && Number.isFinite(input.convertedNetAmount) && input.convertedNetAmount >= 0
+      ? { convertedNetAmount: Math.round(Math.min(100000000, input.convertedNetAmount) * 100) / 100 }
+      : {}),
   };
 
   try {
@@ -994,6 +1193,7 @@ export async function updatePortalRequestStaff(
       currency: fullReq.currency,
       completedAtCairo: stamp.display,
       completedAtMs: stamp.ms,
+      isPaused: false,
     };
     try {
       await setDoc(doc(portalDb, 'portalPublicFeed', reqId), feedItem);
@@ -1058,9 +1258,7 @@ export async function updatePortalUserAdmin(
 }
 
 function mapPortalPublicFeed(id: string, d: Record<string, unknown>): PortalPublicFeedDoc {
-  const curRaw = String(d.currency || 'EGP');
-  const currency: PortalCurrency =
-    curRaw === 'USD' || curRaw === 'USDT' || curRaw === 'EUR' ? curRaw : 'EGP';
+  const currency = sanitizePortalCurrency(d.currency);
   return {
     id,
     maskedNumber: String(d.maskedNumber || '****'),
@@ -1070,6 +1268,7 @@ function mapPortalPublicFeed(id: string, d: Record<string, unknown>): PortalPubl
     currency,
     completedAtCairo: String(d.completedAtCairo || ''),
     completedAtMs: typeof d.completedAtMs === 'number' ? d.completedAtMs : 0,
+    isPaused: d.isPaused === true,
   };
 }
 
@@ -1104,13 +1303,59 @@ export function subscribePortalPublicFeed(
   return onSnapshot(
     q,
     (snap) => {
-      const list = snap.docs.map((d) => mapPortalPublicFeed(d.id, d.data() as Record<string, unknown>));
+      const list = snap.docs
+        .map((d) => mapPortalPublicFeed(d.id, d.data() as Record<string, unknown>))
+        .filter((item) => !item.isPaused);
       onData(list);
     },
     (err) => {
       onError?.(err);
     }
   );
+}
+
+export function subscribeAllPortalPublicFeed(
+  onData: (items: PortalPublicFeedDoc[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const q = query(
+    collection(portalDb, 'portalPublicFeed'),
+    orderBy('completedAtMs', 'desc'),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) =>
+        mapPortalPublicFeed(d.id, d.data() as Record<string, unknown>)
+      );
+      onData(list);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
+
+export async function setPortalPublicFeedPaused(
+  feedId: string,
+  isPaused: boolean
+): Promise<void> {
+  try {
+    await updateDoc(doc(portalDb, 'portalPublicFeed', feedId), {
+      isPaused: Boolean(isPaused),
+    });
+  } catch (err) {
+    handlePortalFirestoreError(err, OperationType.UPDATE, `portalPublicFeed/${feedId}`);
+  }
+}
+
+export async function deletePortalPublicFeed(feedId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(portalDb, 'portalPublicFeed', feedId));
+  } catch (err) {
+    handlePortalFirestoreError(err, OperationType.DELETE, `portalPublicFeed/${feedId}`);
+  }
 }
 
 export function subscribeApprovedPortalReviews(

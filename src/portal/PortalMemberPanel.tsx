@@ -25,6 +25,7 @@ import {
 } from './portalService';
 import {
   MAX_RECEIVER_ACCOUNTS,
+  PORTAL_BOP_METHOD_LABELS,
   PORTAL_DIRECTION_LABELS,
   PORTAL_ROLE_LABELS,
   PORTAL_STATUS_META,
@@ -563,7 +564,8 @@ export const PortalMemberPanel: React.FC<PortalMemberPanelProps> = ({
                     {Boolean(req.feeAmount && req.feeAmount > 0) && (
                       <div className="text-[11px] text-slate-600 mt-0.5">
                         عمولة {req.feePercent ?? 0}%:{' '}
-                        <span className="font-mono-num">{req.feeAmount?.toLocaleString('en-US')}</span>
+                        <span className="font-mono-num">{req.feeAmount?.toLocaleString('en-US')}</span>{' '}
+                        {req.currency}
                         <span aria-hidden="true"> · </span>
                         صافي:{' '}
                         <span className="font-mono-num font-semibold text-teal-800 dark:text-teal-300">
@@ -571,34 +573,119 @@ export const PortalMemberPanel: React.FC<PortalMemberPanelProps> = ({
                         </span>
                       </div>
                     )}
+                    {req.targetCurrency &&
+                      req.targetCurrency !== req.currency &&
+                      typeof req.convertedNetAmount === 'number' &&
+                      req.convertedNetAmount > 0 && (
+                        <div className="text-[11px] text-teal-800 dark:text-teal-300 mt-1 rounded-md border border-teal-200 bg-teal-50/70 px-2 py-1 space-y-0.5">
+                          <div className="font-semibold">
+                            المبلغ بعد التحويل:{' '}
+                            <span className="font-mono-num">
+                              {req.convertedNetAmount.toLocaleString('en-US')} {req.targetCurrency}
+                            </span>
+                          </div>
+                          {typeof req.exchangeRate === 'number' && req.exchangeRate > 0 && (
+                            <div className="text-[10px] text-slate-600">
+                              سعر الصرف الفوري:{' '}
+                              <span className="font-mono-num">
+                                1 {req.targetCurrency === 'EGP' ? req.currency : req.targetCurrency} ≈{' '}
+                                {req.exchangeRate.toLocaleString('en-US', { maximumFractionDigits: 4 })} EGP
+                              </span>
+                              {req.exchangeRateSource === 'manual'
+                                ? ' (سعر محدد من الإدارة)'
+                                : req.exchangeRateSource === 'live'
+                                  ? ' (سعر فوري مباشر)'
+                                  : ''}
+                            </div>
+                          )}
+                        </div>
+                      )}
                   </div>
                   <div>
                     <div className="text-xs text-slate-500">الحساب / المحفظة</div>
                     <div className="text-slate-800 font-mono-num text-xs mt-1 break-all">
-                      {req.accountOrWallet || '-'}
+                      {(req.fromBankName || req.fromBankCurrency || req.fromBankMethod) && (
+                        <div className="font-sans text-[11px] font-semibold text-slate-700 mb-1">
+                          {req.fromBankName || 'بنك'}
+                          {req.fromBankCurrency ? ` (${req.fromBankCurrency})` : ''}
+                          {req.fromBankMethod ? ` — ${PORTAL_BOP_METHOD_LABELS[req.fromBankMethod]}` : ''}
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>{req.accountOrWallet || '-'}</span>
+                        {req.accountOrWallet && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(`${req.id}-src`, req.accountOrWallet)}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] font-sans font-medium text-slate-600 cursor-pointer shrink-0"
+                            title="نسخ رقم المحفظة أو الحساب"
+                          >
+                            {copiedId === `${req.id}-src` ? (
+                              <>
+                                <Check className="w-2.5 h-2.5 text-emerald-600" />
+                                تم النسخ
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-2.5 h-2.5 text-slate-400" />
+                                نسخ
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
                       {req.partyName && (
                         <span className="block text-slate-500 mt-0.5 font-sans">باسم: {req.partyName}</span>
                       )}
                       {req.direction === 'exchange' && req.targetServiceType && (() => {
                         const recvList = getRequestReceivers(req);
+                        const receiveCurrency = req.targetCurrency || req.currency;
                         return (
-                          <span className="block text-slate-600 mt-1 font-sans space-y-0.5">
+                          <span className="block text-slate-600 mt-1 font-sans space-y-1">
                             <span className="block font-medium text-slate-700">
-                              إلى: {PORTAL_TRANSFER_TYPE_LABELS[req.targetServiceType]}
+                              إلى: {req.toBankName || PORTAL_TRANSFER_TYPE_LABELS[req.targetServiceType]}
+                              {req.toBankCurrency ? ` (${req.toBankCurrency})` : ''}
+                              {req.toBankMethod ? ` — ${PORTAL_BOP_METHOD_LABELS[req.toBankMethod]}` : ''}
                               {recvList.length > 1 ? ` (${recvList.length} أرقام)` : ''}
                             </span>
-                            {recvList.map((rec, idx) => (
-                              <span key={`${req.id}-rec-${idx}`} className="block text-[11px] text-slate-600">
-                                {recvList.length > 1 ? `#${idx + 1}: ` : ''}
-                                <span className="font-mono-num text-slate-800">{rec.account}</span>
-                                {rec.partyName ? ` — باسم: ${rec.partyName}` : ''}
-                                {typeof rec.amount === 'number' && rec.amount > 0 ? (
-                                  <span className="font-mono-num font-semibold text-teal-800 dark:text-teal-300">
-                                    {' '}({rec.amount.toLocaleString('en-US')} {req.currency})
+                            {recvList.map((rec, idx) => {
+                              const recCopyKey = `${req.id}-rec-${idx}`;
+                              return (
+                                <span
+                                  key={recCopyKey}
+                                  className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"
+                                >
+                                  <span>
+                                    {recvList.length > 1 ? `#${idx + 1}: ` : ''}
+                                    <span className="font-mono-num text-slate-800">{rec.account}</span>
+                                    {rec.partyName ? ` — باسم: ${rec.partyName}` : ''}
+                                    {typeof rec.amount === 'number' && rec.amount > 0 ? (
+                                      <span className="font-mono-num font-semibold text-teal-800 dark:text-teal-300">
+                                        {' '}({rec.amount.toLocaleString('en-US')} {receiveCurrency})
+                                      </span>
+                                    ) : null}
                                   </span>
-                                ) : null}
-                              </span>
-                            ))}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(recCopyKey, rec.account)}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] font-sans font-medium text-slate-600 cursor-pointer shrink-0"
+                                    title="نسخ رقم الاستلام"
+                                  >
+                                    {copiedId === recCopyKey ? (
+                                      <>
+                                        <Check className="w-2.5 h-2.5 text-emerald-600" />
+                                        تم النسخ
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-2.5 h-2.5 text-slate-400" />
+                                        نسخ
+                                      </>
+                                    )}
+                                  </button>
+                                </span>
+                              );
+                            })}
                           </span>
                         );
                       })()}

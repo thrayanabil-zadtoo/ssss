@@ -141,15 +141,101 @@ export const PORTAL_STATUS_META: Record<
   },
 };
 
-export const PORTAL_CURRENCIES = ['EGP', 'USD', 'USDT', 'EUR'] as const;
+export const PORTAL_CURRENCIES = ['EGP', 'ILS', 'USD', 'USDT', 'EUR'] as const;
 export type PortalCurrency = (typeof PORTAL_CURRENCIES)[number];
 
 export const PORTAL_CURRENCY_LABELS: Record<PortalCurrency, string> = {
-  EGP: 'ج.م (EGP)',
+  EGP: 'جنيه مصري (EGP)',
+  ILS: 'شيكل (ILS)',
   USD: 'دولار (USD)',
   USDT: 'USDT',
   EUR: 'يورو (EUR)',
 };
+
+export const PORTAL_BANK_CURRENCIES = ['EGP', 'ILS', 'USD'] as const;
+export type PortalBankCurrency = (typeof PORTAL_BANK_CURRENCIES)[number];
+
+export type PortalBopMethod = 'account' | 'phone';
+
+export const PORTAL_BANK_CURRENCY_LABELS: Record<PortalBankCurrency, string> = {
+  EGP: 'الجنيه المصري',
+  ILS: 'الشيكل',
+  USD: 'الدولار',
+};
+
+export const PORTAL_BANK_NAMES: Record<PortalBankCurrency, string> = {
+  EGP: 'بنك أبوظبي الإسلامي (ADIB)',
+  ILS: 'بنك فلسطين',
+  USD: 'بنك فلسطين',
+};
+
+export const PORTAL_BOP_METHOD_LABELS: Record<PortalBopMethod, string> = {
+  account: 'رقم الحساب',
+  phone: 'رقم هاتف للتحويل',
+};
+
+export function getBankNameForCurrency(cur: PortalBankCurrency): string {
+  return PORTAL_BANK_NAMES[cur] || 'تحويل بنكي';
+}
+
+export const E_WALLET_TYPES: PortalTransferType[] = [
+  'vodafone_cash',
+  'orange_cash',
+  'etisalat_cash',
+];
+
+export const BANK_PALESTINE_COMMISSION_PERCENT = 5;
+export const WALLET_TO_INSTAPAY_COMMISSION_PERCENT = 1.5;
+export const WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP = 500;
+export const WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP = 30;
+export const DEFAULT_USD_TO_EGP_RATE = 50;
+export const DEFAULT_ILS_TO_EGP_RATE = 13.5;
+
+export function isWalletToInstapayPair(
+  fromType: PortalTransferType,
+  toType: PortalTransferType
+): boolean {
+  return E_WALLET_TYPES.includes(fromType) && toType === 'instapay';
+}
+
+export function isEgyptianEgpChannel(
+  type: PortalTransferType,
+  bankCurrency?: PortalBankCurrency | ''
+): boolean {
+  if (E_WALLET_TYPES.includes(type) || type === 'instapay') return true;
+  if (type === 'bank_account' && (!bankCurrency || bankCurrency === 'EGP')) return true;
+  return false;
+}
+
+export function isBankOfPalestineChannel(
+  type: PortalTransferType,
+  bankCurrency?: PortalBankCurrency | ''
+): boolean {
+  return type === 'bank_account' && (bankCurrency === 'ILS' || bankCurrency === 'USD');
+}
+
+export type BankCrossCurrencyMode = 'none' | 'egp_to_bop' | 'bop_to_egp';
+
+export function getBankCrossCurrencyMode(
+  fromType: PortalTransferType,
+  fromBankCurrency: PortalBankCurrency | '',
+  toType: PortalTransferType,
+  toBankCurrency: PortalBankCurrency | ''
+): BankCrossCurrencyMode {
+  if (
+    isEgyptianEgpChannel(fromType, fromBankCurrency) &&
+    isBankOfPalestineChannel(toType, toBankCurrency)
+  ) {
+    return 'egp_to_bop';
+  }
+  if (
+    isBankOfPalestineChannel(fromType, fromBankCurrency) &&
+    isEgyptianEgpChannel(toType, toBankCurrency)
+  ) {
+    return 'bop_to_egp';
+  }
+  return 'none';
+}
 
 export const PORTAL_TRANSFER_TYPE_LABELS: Record<PortalTransferType, string> = {
   vodafone_cash: 'فودافون كاش',
@@ -218,6 +304,19 @@ export interface PortalSettingsDoc {
   showLiveFeedToasts?: boolean;
   liveFeedIntervalSec?: number;
   liveFeedSoundEnabled?: boolean;
+  adibIban?: string;
+  adibBeneficiaryName?: string;
+  bopAccountIls?: string;
+  bopAccountUsd?: string;
+  bopPhone?: string;
+  bopBeneficiaryName?: string;
+  bankPalestineCommissionPercent?: number;
+  walletToInstapayCommissionPercent?: number;
+  walletToInstapayMinAmountEgp?: number;
+  walletToInstapayMinCommissionEgp?: number;
+  useLiveFxRates?: boolean;
+  usdToEgpRate?: number;
+  ilsToEgpRate?: number;
 }
 
 export interface PortalReceiverAccount {
@@ -263,6 +362,16 @@ export interface PortalRequestDoc {
   targetPartyName?: string;
   proofImageData?: string;
   proofUploadedAtCairo?: string;
+  fromBankCurrency?: PortalBankCurrency | '';
+  fromBankName?: string;
+  fromBankMethod?: PortalBopMethod | '';
+  toBankCurrency?: PortalBankCurrency | '';
+  toBankName?: string;
+  toBankMethod?: PortalBopMethod | '';
+  targetCurrency?: PortalCurrency;
+  exchangeRate?: number;
+  exchangeRateSource?: string;
+  convertedNetAmount?: number;
 }
 
 export function getRequestReceivers(
@@ -324,6 +433,19 @@ export const DEFAULT_PORTAL_SETTINGS: PortalSettingsDoc = {
   showLiveFeedToasts: true,
   liveFeedIntervalSec: 45,
   liveFeedSoundEnabled: true,
+  adibIban: '',
+  adibBeneficiaryName: '',
+  bopAccountIls: '',
+  bopAccountUsd: '',
+  bopPhone: '',
+  bopBeneficiaryName: '',
+  bankPalestineCommissionPercent: BANK_PALESTINE_COMMISSION_PERCENT,
+  walletToInstapayCommissionPercent: WALLET_TO_INSTAPAY_COMMISSION_PERCENT,
+  walletToInstapayMinAmountEgp: WALLET_TO_INSTAPAY_MIN_AMOUNT_EGP,
+  walletToInstapayMinCommissionEgp: WALLET_TO_INSTAPAY_MIN_COMMISSION_EGP,
+  useLiveFxRates: true,
+  usdToEgpRate: 0,
+  ilsToEgpRate: 0,
 };
 
 export const DEFAULT_PORTAL_SERVICES: PortalServiceDoc[] = [
@@ -400,12 +522,12 @@ export const DEFAULT_PORTAL_SERVICES: PortalServiceDoc[] = [
     name: 'تحويل بنكي',
     shortCode: 'bank_account',
     category: 'banking',
-    description: 'تحويلات داخلية ودولية عبر الحسابات البنكية ورقم IBAN.',
-    feeLabel: 'حسب البنك والمبلغ',
+    description: 'تحويلات بالجنيه (بنك أبوظبي الإسلامي IBAN) أو بالشيكل والدولار (بنك فلسطين - حساب أو هاتف).',
+    feeLabel: '5% لبنك فلسطين',
     minAmountText: '500 ج.م',
     maxAmountText: 'حسب حدود الحساب',
     processingTime: 'خلال ساعات العمل',
-    instructions: 'اذكر اسم البنك واسم المستفيد الكامل ورقم الحساب أو IBAN.',
+    instructions: 'اختر عملة البنك: جنيه (أبوظبي الإسلامي - IBAN)، أو شيكل / دولار (بنك فلسطين - رقم حساب أو رقم هاتف).',
     supportedDirections: ['receive', 'send', 'exchange'],
     isEnabled: true,
     sortOrder: 5,
@@ -533,6 +655,7 @@ export interface PortalPublicFeedDoc {
   currency: PortalCurrency;
   completedAtCairo: string;
   completedAtMs: number;
+  isPaused?: boolean;
 }
 
 export interface PortalReviewDoc {

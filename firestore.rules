@@ -1474,7 +1474,15 @@ service cloud.firestore {
     }
 
     function isValidPortalCurrency(cur) {
-      return cur in ['EGP', 'USD', 'USDT', 'EUR'];
+      return cur in ['EGP', 'ILS', 'USD', 'USDT', 'EUR'];
+    }
+
+    function isValidPortalBankCurrency(cur) {
+      return cur in ['', 'EGP', 'ILS', 'USD'];
+    }
+
+    function isValidPortalBopMethod(m) {
+      return m in ['', 'account', 'phone'];
     }
 
     function isValidPortalPermList(perms) {
@@ -1525,7 +1533,11 @@ service cloud.firestore {
           'contactWhatsApp', 'contactPhone', 'noticeBanner',
           'isOpen', 'updatedAtCairo', 'updatedAtMs',
           'defaultCommissionPercent', 'defaultMinCommissionEgp', 'defaultMinAmountEgp', 'disclaimerText',
-          'showLiveFeedToasts', 'liveFeedIntervalSec', 'liveFeedSoundEnabled'
+          'showLiveFeedToasts', 'liveFeedIntervalSec', 'liveFeedSoundEnabled',
+          'adibIban', 'adibBeneficiaryName', 'bopAccountIls', 'bopAccountUsd', 'bopPhone', 'bopBeneficiaryName',
+          'bankPalestineCommissionPercent', 'walletToInstapayCommissionPercent',
+          'walletToInstapayMinAmountEgp', 'walletToInstapayMinCommissionEgp',
+          'useLiveFxRates', 'usdToEgpRate', 'ilsToEgpRate'
         ])
         && d.portalTitle is string && d.portalTitle.size() >= 1 && d.portalTitle.size() <= 120
         && d.welcomeMessage is string && d.welcomeMessage.size() <= 500
@@ -1542,7 +1554,20 @@ service cloud.firestore {
         && (!('disclaimerText' in d) || (d.disclaimerText is string && d.disclaimerText.size() <= 1000))
         && (!('showLiveFeedToasts' in d) || d.showLiveFeedToasts is bool)
         && (!('liveFeedIntervalSec' in d) || (d.liveFeedIntervalSec is int && d.liveFeedIntervalSec >= 15 && d.liveFeedIntervalSec <= 600))
-        && (!('liveFeedSoundEnabled' in d) || d.liveFeedSoundEnabled is bool);
+        && (!('liveFeedSoundEnabled' in d) || d.liveFeedSoundEnabled is bool)
+        && (!('adibIban' in d) || (d.adibIban is string && d.adibIban.size() <= 120))
+        && (!('adibBeneficiaryName' in d) || (d.adibBeneficiaryName is string && d.adibBeneficiaryName.size() <= 120))
+        && (!('bopAccountIls' in d) || (d.bopAccountIls is string && d.bopAccountIls.size() <= 120))
+        && (!('bopAccountUsd' in d) || (d.bopAccountUsd is string && d.bopAccountUsd.size() <= 120))
+        && (!('bopPhone' in d) || (d.bopPhone is string && d.bopPhone.size() <= 60))
+        && (!('bopBeneficiaryName' in d) || (d.bopBeneficiaryName is string && d.bopBeneficiaryName.size() <= 120))
+        && (!('bankPalestineCommissionPercent' in d) || ((d.bankPalestineCommissionPercent is int || d.bankPalestineCommissionPercent is float) && d.bankPalestineCommissionPercent >= 0 && d.bankPalestineCommissionPercent <= 50))
+        && (!('walletToInstapayCommissionPercent' in d) || ((d.walletToInstapayCommissionPercent is int || d.walletToInstapayCommissionPercent is float) && d.walletToInstapayCommissionPercent >= 0 && d.walletToInstapayCommissionPercent <= 50))
+        && (!('walletToInstapayMinAmountEgp' in d) || ((d.walletToInstapayMinAmountEgp is int || d.walletToInstapayMinAmountEgp is float) && d.walletToInstapayMinAmountEgp >= 0 && d.walletToInstapayMinAmountEgp <= 1000000))
+        && (!('walletToInstapayMinCommissionEgp' in d) || ((d.walletToInstapayMinCommissionEgp is int || d.walletToInstapayMinCommissionEgp is float) && d.walletToInstapayMinCommissionEgp >= 0 && d.walletToInstapayMinCommissionEgp <= 100000))
+        && (!('useLiveFxRates' in d) || d.useLiveFxRates is bool)
+        && (!('usdToEgpRate' in d) || ((d.usdToEgpRate is int || d.usdToEgpRate is float) && d.usdToEgpRate >= 0 && d.usdToEgpRate <= 10000))
+        && (!('ilsToEgpRate' in d) || ((d.ilsToEgpRate is int || d.ilsToEgpRate is float) && d.ilsToEgpRate >= 0 && d.ilsToEgpRate <= 10000));
     }
 
     function isValidPortalService(d, serviceId) {
@@ -1611,7 +1636,10 @@ service cloud.firestore {
           'referenceNumber', 'notes', 'proofSummary', 'status',
           'adminReply', 'assignedToName', 'handledByUid', 'handledAtCairo', 'repliedAtCairo',
           'createdAtCairo', 'createdAtMs', 'updatedAtMs',
-          'feePercent', 'feeAmount', 'netAmount', 'targetPartyName', 'proofImageData', 'proofUploadedAtCairo'
+          'feePercent', 'feeAmount', 'netAmount', 'targetPartyName', 'proofImageData', 'proofUploadedAtCairo',
+          'fromBankCurrency', 'fromBankName', 'fromBankMethod',
+          'toBankCurrency', 'toBankName', 'toBankMethod',
+          'targetCurrency', 'exchangeRate', 'exchangeRateSource', 'convertedNetAmount'
         ])
         && d.id == requestId
         && d.refCode is string && d.refCode.size() >= 1 && d.refCode.size() <= 40
@@ -1647,7 +1675,17 @@ service cloud.firestore {
         && (!('targetPartyName' in d) || (d.targetPartyName is string && d.targetPartyName.size() <= 120))
         && (!('targetAccounts' in d) || (d.targetAccounts is list && d.targetAccounts.size() <= 10 && (d.targetAccounts.size() == 0 || isValidPortalReceiverAccount(d.targetAccounts[0]))))
         && (!('proofImageData' in d) || (d.proofImageData is string && d.proofImageData.size() <= 600000 && (d.proofImageData == '' || d.proofImageData.matches('^data:image/(jpeg|jpg|png|webp);base64,.*'))))
-        && (!('proofUploadedAtCairo' in d) || (d.proofUploadedAtCairo is string && d.proofUploadedAtCairo.size() <= 32));
+        && (!('proofUploadedAtCairo' in d) || (d.proofUploadedAtCairo is string && d.proofUploadedAtCairo.size() <= 32))
+        && (!('fromBankCurrency' in d) || isValidPortalBankCurrency(d.fromBankCurrency))
+        && (!('fromBankName' in d) || (d.fromBankName is string && d.fromBankName.size() <= 120))
+        && (!('fromBankMethod' in d) || isValidPortalBopMethod(d.fromBankMethod))
+        && (!('toBankCurrency' in d) || isValidPortalBankCurrency(d.toBankCurrency))
+        && (!('toBankName' in d) || (d.toBankName is string && d.toBankName.size() <= 120))
+        && (!('toBankMethod' in d) || isValidPortalBopMethod(d.toBankMethod))
+        && (!('targetCurrency' in d) || isValidPortalCurrency(d.targetCurrency))
+        && (!('exchangeRate' in d) || ((d.exchangeRate is int || d.exchangeRate is float) && d.exchangeRate >= 0 && d.exchangeRate <= 100000))
+        && (!('exchangeRateSource' in d) || (d.exchangeRateSource is string && d.exchangeRateSource.size() <= 60))
+        && (!('convertedNetAmount' in d) || ((d.convertedNetAmount is int || d.convertedNetAmount is float) && d.convertedNetAmount >= 0 && d.convertedNetAmount <= 100000000));
     }
 
     // Isolated Google-authenticated accounts for /z visitor portal (completely separate from /users)
@@ -1808,7 +1846,7 @@ service cloud.firestore {
         ])
         && d.keys().hasOnly([
           'id', 'maskedNumber', 'fromServiceName', 'toServiceName',
-          'amountValue', 'currency', 'completedAtCairo', 'completedAtMs'
+          'amountValue', 'currency', 'completedAtCairo', 'completedAtMs', 'isPaused'
         ])
         && d.id == feedId
         && d.maskedNumber is string && d.maskedNumber.size() >= 1 && d.maskedNumber.size() <= 80
@@ -1818,7 +1856,8 @@ service cloud.firestore {
         && d.amountValue > 0 && d.amountValue <= 100000000
         && isValidPortalCurrency(d.currency)
         && d.completedAtCairo is string && d.completedAtCairo.size() >= 1 && d.completedAtCairo.size() <= 32
-        && d.completedAtMs is int && d.completedAtMs >= 0;
+        && d.completedAtMs is int && d.completedAtMs >= 0
+        && (!('isPaused' in d) || d.isPaused is bool);
     }
 
     function isValidPortalReview(d, reviewId) {
@@ -1853,10 +1892,10 @@ service cloud.firestore {
       allow get: if isValidId(feedId);
       allow list: if true;
       allow create, update: if isValidId(feedId)
-        && (isPortalAdmin() || hasPortalPerm('portal.requests.manage_status'))
+        && (isPortalAdmin() || hasAnyPortalPerm(['portal.requests.manage_status', 'portal.settings.manage']))
         && isValidPortalPublicFeed(incoming(), feedId);
       allow delete: if isValidId(feedId)
-        && (isPortalAdmin() || hasPortalPerm('portal.requests.manage_status') || hasPortalPerm('portal.requests.delete'));
+        && (isPortalAdmin() || hasAnyPortalPerm(['portal.requests.manage_status', 'portal.settings.manage', 'portal.requests.delete']));
     }
 
     // Verified customer reviews (linked to real completed requests) and clearly-labeled admin-entered feedback

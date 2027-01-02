@@ -1,14 +1,22 @@
 import {
   ArrowLeft,
+  CheckCircle2,
   Clock,
+  Copy,
+  Download,
   Loader2,
   LogOut,
   Moon,
+  MoreVertical,
   Phone,
+  Share,
   ShieldCheck,
+  Smartphone,
   Sun,
+  X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { PortalAdminPanel } from './PortalAdminPanel';
 import { PortalExchangeWizard } from './PortalExchangeWizard';
 import { PortalLiveActivityToast } from './PortalLiveActivityToast';
@@ -17,8 +25,10 @@ import { getServiceIcon } from './PortalRequestForm';
 import { PortalReviewsSection } from './PortalReviewsSection';
 import { portalAuth } from './portalFirebase';
 import {
+  deletePortalPublicFeed,
   fetchPortalServices,
   fetchPortalSettings,
+  setPortalPublicFeedPaused,
   signInPortalWithGoogle,
   signOutPortal,
   subscribeApprovedPortalReviews,
@@ -30,6 +40,7 @@ import {
   DEFAULT_PORTAL_SERVICES,
   DEFAULT_PORTAL_SETTINGS,
   canAccessPortalAdmin,
+  hasPortalPermission,
   type PortalPublicFeedDoc,
   type PortalRequestDoc,
   type PortalReviewDoc,
@@ -78,6 +89,8 @@ export const VisitorPortalApp: React.FC = () => {
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   const [settings, setSettings] = useState<PortalSettingsDoc>(DEFAULT_PORTAL_SETTINGS);
   const [services, setServices] = useState<PortalServiceDoc[]>(DEFAULT_PORTAL_SERVICES);
@@ -91,6 +104,16 @@ export const VisitorPortalApp: React.FC = () => {
   const [loadingReviews, setLoadingReviews] = useState(true);
   const [previewToastItem, setPreviewToastItem] = useState<PortalPublicFeedDoc | null>(null);
   const handleClearPreview = useCallback(() => setPreviewToastItem(null), []);
+  const { isInstallable, isInstalled, isIOS, isAndroid, promptInstall } = usePWAInstall();
+  const [showInstallGuide, setShowInstallGuide] = useState(false);
+
+  const handleInstallClick = async () => {
+    if (!isInstalled && isInstallable) {
+      await promptInstall();
+      return;
+    }
+    setShowInstallGuide(true);
+  };
 
   useEffect(() => {
     document.title = settings.portalTitle || 'بوابة خدمات التحويلات';
@@ -193,6 +216,7 @@ export const VisitorPortalApp: React.FC = () => {
       const profile = await signInPortalWithGoogle();
       setUser(profile);
       setAuthError(null);
+      setUnauthorizedHost(null);
       return profile;
     } catch (err) {
       if (portalAuth.currentUser) {
@@ -206,8 +230,13 @@ export const VisitorPortalApp: React.FC = () => {
       } else if (msg.includes('operation-not-allowed')) {
         setAuthError('تسجيل الدخول بحساب Google غير مفعّل بعد في إعدادات Firebase Authentication.');
       } else if (msg.includes('unauthorized-domain')) {
-        setAuthError('هذا النطاق غير مصرح له بتسجيل الدخول عبر Google في إعدادات Firebase.');
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setUnauthorizedHost(host || null);
+        setAuthError(
+          'هذا النطاق غير مصرح له بتسجيل الدخول عبر Google في إعدادات Firebase.'
+        );
       } else {
+        setUnauthorizedHost(null);
         setAuthError('تعذر تسجيل الدخول بحساب Google حالياً. يرجى إعادة المحاولة.');
       }
       return null;
@@ -226,6 +255,25 @@ export const VisitorPortalApp: React.FC = () => {
 
   const enabledServices = useMemo(() => services.filter((s) => s.isEnabled), [services]);
   const showAdminTab = canAccessPortalAdmin(user);
+  const canManageFeed =
+    hasPortalPermission(user, 'portal.requests.manage_status') ||
+    hasPortalPermission(user, 'portal.settings.manage');
+
+  const handlePauseFeedItem = useCallback(async (feedId: string) => {
+    try {
+      await setPortalPublicFeedPaused(feedId, true);
+    } catch (err) {
+      console.warn('Could not pause feed notification:', err);
+    }
+  }, []);
+
+  const handleDeleteFeedItem = useCallback(async (feedId: string) => {
+    try {
+      await deletePortalPublicFeed(feedId);
+    } catch (err) {
+      console.warn('Could not delete feed notification:', err);
+    }
+  }, []);
 
   const openRequestForService = (type: PortalTransferType) => {
     setPreselectedService(type);
@@ -274,6 +322,25 @@ export const VisitorPortalApp: React.FC = () => {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleInstallClick()}
+              title={isInstalled ? 'الصفحة مثبّتة كتطبيق' : 'تثبيت الصفحة على جهازك'}
+              aria-label={isInstalled ? 'الصفحة مثبّتة كتطبيق' : 'تثبيت الصفحة'}
+              className={`h-9 px-2.5 rounded-lg border flex items-center justify-center gap-1.5 text-xs font-semibold transition cursor-pointer ${
+                isInstalled
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+                  : 'border-teal-200 bg-teal-50/70 hover:bg-teal-100/80 text-teal-800 dark:border-teal-800/60 dark:bg-teal-950/40 dark:text-teal-300'
+              }`}
+            >
+              {isInstalled ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <Download className="w-4 h-4 shrink-0" />
+              )}
+              <span className="hidden sm:inline">{isInstalled ? 'مثبّت' : 'تثبيت'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setDark((d) => !d)}
@@ -356,8 +423,32 @@ export const VisitorPortalApp: React.FC = () => {
       {/* Main Content */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
         {authError && (
-          <div className="p-3.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-800 text-sm">
-            {authError}
+          <div className="p-3.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-800 text-sm space-y-2">
+            <div>{authError}</div>
+            {unauthorizedHost && (
+              <div className="text-xs text-rose-900 bg-white/80 border border-rose-200 rounded-lg p-2.5 space-y-1.5">
+                <div>
+                  أضف النطاق التالي في لوحة <strong>Firebase Console ← Authentication ← Settings ← Authorized domains</strong> (مشروع <span className="font-mono-num">ssss-35f83</span>):
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="font-mono-num text-[11px] bg-rose-50 px-2 py-1 rounded border border-rose-200 break-all" dir="ltr">
+                    {unauthorizedHost}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(unauthorizedHost).catch(() => {});
+                      setCopiedHost(true);
+                      setTimeout(() => setCopiedHost(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-rose-300 bg-white hover:bg-rose-100 text-[11px] font-semibold text-rose-800 cursor-pointer"
+                  >
+                    {copiedHost ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedHost ? 'تم النسخ' : 'نسخ النطاق'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -634,7 +725,94 @@ export const VisitorPortalApp: React.FC = () => {
         soundEnabled={settings.liveFeedSoundEnabled !== false}
         previewItem={previewToastItem}
         onClearPreview={handleClearPreview}
+        canManage={canManageFeed}
+        onPauseItem={handlePauseFeedItem}
+        onDeleteItem={handleDeleteFeedItem}
       />
+
+      {showInstallGuide && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-900/55 flex items-center justify-center p-4"
+          onClick={() => setShowInstallGuide(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="تثبيت الصفحة"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-sm p-6 space-y-4 shadow-2xl text-right"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
+              <div className="flex items-center gap-2">
+                {isInstalled ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <Smartphone className="w-4 h-4 text-teal-700 shrink-0" />
+                )}
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  {isInstalled
+                    ? 'الصفحة مثبّتة بالفعل'
+                    : isIOS
+                    ? 'تثبيت الصفحة على الآيفون'
+                    : 'تثبيت الصفحة على جهازك'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInstallGuide(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {isInstalled ? (
+              <p className="text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 rounded-xl p-3 leading-relaxed">
+                أنت تستخدم الآن النسخة المثبّتة من البوابة. يمكنك تثبيتها على جهاز آخر باتباع الخطوات التالية:
+              </p>
+            ) : null}
+
+            {isIOS ? (
+              <ol className="text-sm text-slate-700 dark:text-slate-200 space-y-2.5 list-decimal list-inside leading-relaxed">
+                <li>
+                  اضغط على زر المشاركة <Share className="w-4 h-4 inline-block mx-1 text-teal-700" /> في شريط Safari بالأسفل.
+                </li>
+                <li>
+                  مرّر للأسفل واختر <strong>إضافة إلى الشاشة الرئيسية</strong> (Add to Home Screen).
+                </li>
+                <li>اضغط <strong>إضافة</strong> لتظهر الصفحة كأيقونة مباشرة على جهازك.</li>
+              </ol>
+            ) : isAndroid ? (
+              <ol className="text-sm text-slate-700 dark:text-slate-200 space-y-2.5 list-decimal list-inside leading-relaxed">
+                <li>
+                  اضغط على قائمة الثلاث نقاط <MoreVertical className="w-4 h-4 inline-block mx-0.5 text-teal-700" /> أعلى المتصفح.
+                </li>
+                <li>
+                  اختر <strong>تثبيت التطبيق</strong> أو <strong>الإضافة إلى الشاشة الرئيسية</strong>.
+                </li>
+                <li>اضغط <strong>تثبيت</strong> للوصول السريع في أي وقت.</li>
+              </ol>
+            ) : (
+              <ol className="text-sm text-slate-700 dark:text-slate-200 space-y-2.5 list-decimal list-inside leading-relaxed">
+                <li>اضغط على أيقونة التثبيت في شريط العنوان أو قائمة المتصفح (الثلاث نقاط).</li>
+                <li>
+                  اختر <strong>تثبيت</strong> أو <strong>إضافة إلى الشاشة الرئيسية</strong>.
+                </li>
+                <li>ستعمل الصفحة بعدها كنافذة مستقلة وسريعة على جهازك.</li>
+              </ol>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowInstallGuide(false)}
+              className="w-full py-2.5 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+            >
+              فهمت
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

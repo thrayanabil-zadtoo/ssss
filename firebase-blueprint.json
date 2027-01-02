@@ -532,7 +532,20 @@
         "disclaimerText": { "type": "string", "maxLength": 1000 },
         "showLiveFeedToasts": { "type": "boolean" },
         "liveFeedIntervalSec": { "type": "integer" },
-        "liveFeedSoundEnabled": { "type": "boolean" }
+        "liveFeedSoundEnabled": { "type": "boolean" },
+        "adibIban": { "type": "string", "maxLength": 120 },
+        "adibBeneficiaryName": { "type": "string", "maxLength": 120 },
+        "bopAccountIls": { "type": "string", "maxLength": 120 },
+        "bopAccountUsd": { "type": "string", "maxLength": 120 },
+        "bopPhone": { "type": "string", "maxLength": 60 },
+        "bopBeneficiaryName": { "type": "string", "maxLength": 120 },
+        "bankPalestineCommissionPercent": { "type": "number" },
+        "walletToInstapayCommissionPercent": { "type": "number" },
+        "walletToInstapayMinAmountEgp": { "type": "number" },
+        "walletToInstapayMinCommissionEgp": { "type": "number" },
+        "useLiveFxRates": { "type": "boolean" },
+        "usdToEgpRate": { "type": "number" },
+        "ilsToEgpRate": { "type": "number" }
       },
       "required": ["portalTitle", "welcomeMessage", "workingHours", "contactWhatsApp", "contactPhone", "noticeBanner", "isOpen", "updatedAtCairo", "updatedAtMs"]
     },
@@ -581,7 +594,7 @@
         "serviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "direction": { "type": "string", "enum": ["receive", "send", "exchange"] },
         "amountValue": { "type": "number" },
-        "currency": { "type": "string", "enum": ["EGP", "USD", "USDT", "EUR"] },
+        "currency": { "type": "string", "enum": ["EGP", "ILS", "USD", "USDT", "EUR"] },
         "accountOrWallet": { "type": "string", "maxLength": 200 },
         "partyName": { "type": "string", "maxLength": 120 },
         "targetServiceType": { "type": "string", "maxLength": 40 },
@@ -604,7 +617,17 @@
         "netAmount": { "type": "number" },
         "targetPartyName": { "type": "string", "maxLength": 120 },
         "proofImageData": { "type": "string", "maxLength": 600000 },
-        "proofUploadedAtCairo": { "type": "string", "maxLength": 32 }
+        "proofUploadedAtCairo": { "type": "string", "maxLength": 32 },
+        "fromBankCurrency": { "type": "string", "enum": ["", "EGP", "ILS", "USD"] },
+        "fromBankName": { "type": "string", "maxLength": 120 },
+        "fromBankMethod": { "type": "string", "enum": ["", "account", "phone"] },
+        "toBankCurrency": { "type": "string", "enum": ["", "EGP", "ILS", "USD"] },
+        "toBankName": { "type": "string", "maxLength": 120 },
+        "toBankMethod": { "type": "string", "enum": ["", "account", "phone"] },
+        "targetCurrency": { "type": "string", "enum": ["EGP", "ILS", "USD", "USDT", "EUR"] },
+        "exchangeRate": { "type": "number" },
+        "exchangeRateSource": { "type": "string", "maxLength": 60 },
+        "convertedNetAmount": { "type": "number" }
       },
       "required": ["id", "refCode", "ownerUid", "ownerEmail", "ownerName", "ownerPhone", "serviceType", "serviceName", "direction", "amountValue", "currency", "accountOrWallet", "partyName", "targetServiceType", "targetAccount", "referenceNumber", "notes", "proofSummary", "status", "adminReply", "assignedToName", "handledByUid", "handledAtCairo", "repliedAtCairo", "createdAtCairo", "createdAtMs", "updatedAtMs"]
     },
@@ -618,9 +641,10 @@
         "fromServiceName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "toServiceName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "amountValue": { "type": "number" },
-        "currency": { "type": "string", "enum": ["EGP", "USD", "USDT", "EUR"] },
+        "currency": { "type": "string", "enum": ["EGP", "ILS", "USD", "USDT", "EUR"] },
         "completedAtCairo": { "type": "string", "minLength": 1, "maxLength": 32 },
-        "completedAtMs": { "type": "integer" }
+        "completedAtMs": { "type": "integer" },
+        "isPaused": { "type": "boolean", "description": "When true, hides this side-toast notification from visitors while keeping it visible to admins for resumption or deletion." }
       },
       "required": ["id", "maskedNumber", "fromServiceName", "toServiceName", "amountValue", "currency", "completedAtCairo", "completedAtMs"]
     },

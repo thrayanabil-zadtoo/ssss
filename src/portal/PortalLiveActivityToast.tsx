@@ -1,5 +1,5 @@
-import { CheckCircle2, Volume2, VolumeX, X } from 'lucide-react';
-import React, { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Pause, Trash2, Volume2, VolumeX, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { PortalPublicFeedDoc } from './types';
 
 const MUTE_STORAGE_KEY = 'portal_toast_muted';
@@ -54,6 +54,9 @@ interface PortalLiveActivityToastProps {
   soundEnabled: boolean;
   previewItem?: PortalPublicFeedDoc | null;
   onClearPreview?: () => void;
+  canManage?: boolean;
+  onPauseItem?: (feedId: string) => void | Promise<void>;
+  onDeleteItem?: (feedId: string) => void | Promise<void>;
 }
 
 export const PortalLiveActivityToast: React.FC<PortalLiveActivityToastProps> = ({
@@ -63,7 +66,11 @@ export const PortalLiveActivityToast: React.FC<PortalLiveActivityToastProps> = (
   soundEnabled,
   previewItem,
   onClearPreview,
+  canManage = false,
+  onPauseItem,
+  onDeleteItem,
 }) => {
+  const visibleItems = useMemo(() => items.filter((it) => !it.isPaused), [items]);
   const [muted, setMuted] = useState<boolean>(() => {
     try {
       return localStorage.getItem(MUTE_STORAGE_KEY) === '1';
@@ -114,9 +121,9 @@ export const PortalLiveActivityToast: React.FC<PortalLiveActivityToastProps> = (
     };
   }, [previewItem, muted, onClearPreview]);
 
-  // Periodic cycling strictly through REAL completed items from Firestore
+  // Periodic cycling strictly through REAL non-paused completed items from Firestore
   useEffect(() => {
-    if (!enabled || items.length === 0 || dismissedCycle || previewItem) {
+    if (!enabled || visibleItems.length === 0 || dismissedCycle || previewItem) {
       if (!previewItem) {
         setActiveItem(null);
         setIsPreview(false);
@@ -129,10 +136,10 @@ export const PortalLiveActivityToast: React.FC<PortalLiveActivityToastProps> = (
     let repeatTimer: number | null = null;
 
     const showNext = () => {
-      if (cancelled || items.length === 0) return;
-      const nextIdx = indexRef.current % items.length;
-      indexRef.current = (nextIdx + 1) % items.length;
-      const item = items[nextIdx];
+      if (cancelled || visibleItems.length === 0) return;
+      const nextIdx = indexRef.current % visibleItems.length;
+      indexRef.current = (nextIdx + 1) % visibleItems.length;
+      const item = visibleItems[nextIdx];
       setActiveItem(item);
       setIsPreview(false);
       if (soundEnabled && !muted) {
@@ -162,7 +169,7 @@ export const PortalLiveActivityToast: React.FC<PortalLiveActivityToastProps> = (
         hideTimerRef.current = null;
       }
     };
-  }, [enabled, items, intervalSec, soundEnabled, muted, dismissedCycle, previewItem]);
+  }, [enabled, visibleItems, intervalSec, soundEnabled, muted, dismissedCycle, previewItem]);
 
   if (!activeItem) return null;
 
@@ -202,7 +209,45 @@ export const PortalLiveActivityToast: React.FC<PortalLiveActivityToastProps> = (
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
+            {canManage && !isPreview && onPauseItem && (
+              <button
+                type="button"
+                onClick={() => {
+                  const id = activeItem.id;
+                  if (hideTimerRef.current) {
+                    window.clearTimeout(hideTimerRef.current);
+                    hideTimerRef.current = null;
+                  }
+                  setActiveItem(null);
+                  void onPauseItem(id);
+                }}
+                title="تعليق هذا الإشعار وإخفاؤه عن الزوار"
+                aria-label="تعليق هذا الإشعار"
+                className="w-6 h-6 rounded-md text-amber-600 hover:text-amber-700 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center justify-center cursor-pointer"
+              >
+                <Pause className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {canManage && !isPreview && onDeleteItem && (
+              <button
+                type="button"
+                onClick={() => {
+                  const id = activeItem.id;
+                  if (hideTimerRef.current) {
+                    window.clearTimeout(hideTimerRef.current);
+                    hideTimerRef.current = null;
+                  }
+                  setActiveItem(null);
+                  void onDeleteItem(id);
+                }}
+                title="حذف هذا الإشعار نهائياً"
+                aria-label="حذف هذا الإشعار"
+                className="w-6 h-6 rounded-md text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleMute}
